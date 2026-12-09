@@ -137,6 +137,9 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     parseV2ModelList,
     toV2Rules,
     permissionRulesForMode,
+    toolDisplayLabel,
+    thoughtPreviewLine,
+    toolInputDetail,
   } = await import("./src/agent");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
@@ -331,6 +334,26 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     permission: "edit",
     patterns: ["probe-x.txt"],
   });
+  // Work-row labels (original presentation verbs) + thought preview.
+  expect(toolDisplayLabel("bash", "bash", "ls -la", "running")).toBe("Running command");
+  expect(toolDisplayLabel("bash", "bash", "ls -la", "completed")).toBe("Ran command");
+  expect(toolDisplayLabel("read", "read", "src/a.ts", "completed")).toBe(
+    "Read file src/a.ts",
+  );
+  expect(toolDisplayLabel("edit", "edit", undefined, "pending")).toBe("Editing file");
+  expect(toolDisplayLabel("Read package.json", "Read package.json", undefined, "completed")).toBe(
+    "Read package.json",
+  );
+  expect(toolInputDetail({ command: "ls -la" })).toBe("ls -la");
+  expect(toolInputDetail({ filePath: "/x/y.ts" })).toBe("/x/y.ts");
+  expect(toolInputDetail("nope")).toBeUndefined();
+  expect(thoughtPreviewLine("**Checking the files**\nthen more detail here")).toBe(
+    "Checking the files",
+  );
+  expect(thoughtPreviewLine("First sentence. Second one.")).toBe("First sentence.");
+  expect(thoughtPreviewLine("plain thought without terminator")).toBe(
+    "plain thought without terminator",
+  );
   // Model catalog parsing + permission mode rulesets.
   const catalog = parseProviderCatalog({
     all: [
@@ -475,12 +498,12 @@ test("replay approval scenario asks then resumes", async () => {
   await app.type("Ask anything. @ files, $ skills, / commands", "go");
   await app.press("Send message");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("APPROVAL NEEDED")),
+    () => app.texts().some((t) => t.includes("Waiting for approval")),
     { timeout: 20000 },
   );
-  await app.press("Allow once");
+  await app.press("Approve");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Allowed once")),
+    () => app.texts().some((t) => t.includes("Approved once")),
     { timeout: 15000 },
   );
 });

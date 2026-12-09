@@ -383,6 +383,58 @@ export interface StreamToolPart {
   id: string;
   label: string;
   text: string;
+  /** Raw tool name when known (bash/read/edit/...); label may be a human title. */
+  tool?: string;
+  /** Input summary (command / file path / pattern) for the expanded row. */
+  detail?: string;
+}
+
+/** Summarize a tool part's state.input into the detail line shown when a
+ * tool row is expanded (command, file path, search pattern, ...). */
+export function toolInputDetail(input: unknown): string | undefined {
+  const rec = asRecord(input);
+  if (!rec) return undefined;
+  const parts: string[] = [];
+  for (const key of ["command", "filePath", "path", "pattern", "query", "url"]) {
+    const v = rec[key];
+    if (typeof v === "string" && v.trim()) parts.push(v.trim());
+  }
+  return parts.length ? parts.join(" ") : undefined;
+}
+
+/**
+ * Display label for a live tool row, mirroring the original presentation
+ * verbs (packages/client-runtime/src/work-log/presentation.ts): present
+ * tense while pending/running, past tense once completed. The detail is
+ * appended for file/search tools; for shell tools it stays in the
+ * expanded detail instead of the label.
+ */
+export function toolDisplayLabel(
+  rawName: string | undefined,
+  fallbackLabel: string,
+  detail: string | undefined,
+  status: string | undefined,
+): string {
+  const name = (rawName ?? "").toLowerCase();
+  const active = status === "pending" || status === "running";
+  const verbs: Record<string, [string, string]> = {
+    bash: ["Running command", "Ran command"],
+    shell: ["Running command", "Ran command"],
+    execute: ["Running command", "Ran command"],
+    read: ["Reading file", "Read file"],
+    edit: ["Editing file", "Edited file"],
+    write: ["Writing file", "Wrote file"],
+    grep: ["Searching", "Searched"],
+    search: ["Searching", "Searched"],
+    glob: ["Listing files", "Listed files"],
+  };
+  const v = verbs[name];
+  if (!v) return fallbackLabel;
+  const base = active ? v[0] : v[1];
+  if (detail && name !== "bash" && name !== "shell" && name !== "execute") {
+    return `${base} ${detail}`;
+  }
+  return base;
 }
 
 export interface StreamSnapshot {
@@ -454,10 +506,12 @@ export function parseStreamSnapshot(
     const p = asRecord(part);
     if (p?.type !== "tool") continue;
     const state = asRecord(p.state);
+    const detail = toolInputDetail(state?.input);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.tool === "string" ? p.tool : "tool",
       text: typeof state?.status === "string" ? state.status : "",
+      ...(detail ? { detail } : {}),
     });
   }
   const info = asRecord(lastAssistant.info);
@@ -923,10 +977,12 @@ export function parseStreamSnapshotV2(
     const p = asRecord(c);
     if (p?.type !== "tool") continue;
     const state = asRecord(p.state);
+    const detail = toolInputDetail(state?.input);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.name === "string" ? p.name : "tool",
       text: typeof state?.status === "string" ? state.status : "",
+      ...(detail ? { detail } : {}),
     });
   }
   const lastCreated = v2EntryTime(lastAssistant);
@@ -1000,6 +1056,8 @@ export interface StreamHandlers {
   onText: (fullText: string) => void;
   onTool: (tool: StreamToolPart) => void;
   onPermission?: (req: PermissionRequest) => void;
+  /** Full accumulated reasoning so far (pre-answer phase only). */
+  onReasoning?: (fullReasoning: string) => void;
 }
 
 /**
@@ -1109,10 +1167,12 @@ export function applySseEvent(
       );
     } else if (part.type === "tool" && typeof part.id === "string") {
       const toolState = asRecord(part.state);
+      const detail = toolInputDetail(toolState?.input);
       state.pendingTools.push({
         id: part.id,
         label: typeof part.tool === "string" ? part.tool : "tool",
         text: typeof toolState?.status === "string" ? toolState.status : "",
+        ...(detail ? { detail } : {}),
       });
     }
     return;
@@ -1154,6 +1214,30 @@ export function sseReasoningTail(state: SseState): string {
   const tail = all.slice(-200);
   const cut = tail.indexOf(" ");
   return cut > 0 ? tail.slice(cut + 1) : tail;
+}
+
+/** Full accumulated reasoning text across parts (for the expanded trace). */
+export function sseReasoningFull(state: SseState): string {
+  return [...state.reasoningByPart.values()].filter(Boolean).join("\n").trim();
+}
+
+/**
+ * One-line live preview of reasoning, mirroring liveThoughtLine
+ * (packages/client-runtime/src/work-log/presentation.ts): a leading
+ * bold heading line wins; otherwise flatten Markdown and keep the
+ * first sentence (full-width CJK terminators included).
+ */
+export function thoughtPreviewLine(markdown: string): string {
+  const heading = /^\s*\*\*([^\*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
+  let text = (heading ?? markdown)
+    .replace(/!?\[([^\]]*)\]\((?:\\.|[^\()]|\((?:\\.|[^\()])*\))*\)/g, "$1")
+    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
+    .replace(/[`*_~>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (heading !== undefined) return text;
+  const end = /[.?!]["'”’)]?(?=\s)|[。！？]["'”’）」』]?/.exec(text);
+  return end ? text.slice(0, end.index + end[0].length) : text;
 }
 
 /**
@@ -1272,6 +1356,14 @@ export async function promptOpenCodeStreaming(
   };
   const emitReasoning = () => {
     if (lastRealText) return;
+    if (handlers.onReasoning) {
+      const full = sseReasoningFull(sseState);
+      if (full && full !== lastShownText) {
+        lastShownText = full;
+        handlers.onReasoning(full);
+      }
+      return;
+    }
     const tail = sseReasoningTail(sseState);
     if (!tail) return;
     const shown = `Working… ${tail}`;

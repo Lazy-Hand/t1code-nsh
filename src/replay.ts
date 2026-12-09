@@ -294,9 +294,13 @@ export async function playReplayTurn(
         } else {
           reasoning += chunk;
           if (!shownReal) {
-            const tail = reasoning.trim().slice(-200);
-            const cut = tail.indexOf(" ");
-            handlers.onText(`Working… ${cut > 0 ? tail.slice(cut + 1) : tail}`);
+            if (handlers.onReasoning) {
+              handlers.onReasoning(reasoning);
+            } else {
+              const tail = reasoning.trim().slice(-200);
+              const cut = tail.indexOf(" ");
+              handlers.onText(`Working… ${cut > 0 ? tail.slice(cut + 1) : tail}`);
+            }
           }
         }
       }
@@ -312,10 +316,19 @@ export async function playReplayTurn(
         toolLabels.get(toolCallId) ||
         "tool";
       toolLabels.set(toolCallId, label);
+      const rawInput = update.rawInput as Record<string, unknown> | undefined;
+      const detail =
+        rawInput && typeof rawInput.command === "string"
+          ? rawInput.command
+          : rawInput && typeof rawInput.path === "string"
+            ? rawInput.path
+            : undefined;
       handlers.onTool({
         id: toolCallId,
         label,
         text: typeof update.status === "string" ? update.status : "",
+        ...(typeof update.kind === "string" ? { tool: update.kind } : {}),
+        ...(detail ? { detail } : {}),
       });
       continue;
     }

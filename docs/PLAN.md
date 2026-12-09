@@ -230,3 +230,38 @@ streaming verified by the user via nsh run.
   retargeted requests); health budget is 30s before lock, fail-fast
   after lock. Verified by macOS probe (models visible <5s after
   open, Replay + opencode rails both reachable).
+- Follow-up (conversation styling): restyled thread rows to the
+  original timeline shapes (sources: TimelineUserMessageRow.tsx
+  max-w-[80%] rounded-2xl bg-message p-3; index.css
+  --message-surface zinc color-mix, computed to #ebebed light /
+  #1e1e1e dark, added as message/warning tokens in nsh.json +
+  theme.ts mirrors; TimelineAssistantRows.tsx px-1 py-0.5 bare
+  markdown + mt-1.5 text-xs meta, "(empty response)";
+  WorkLog.tsx min-h-6 rows, w-6 icon box, details at ms-7;
+  TimelineWorkGroupRows live thought preview + Thinking/Thought;
+  presentation.ts liveThoughtLine + Ran/Read/Edited verbs;
+  TimelinePendingApprovalRow + ApprovalText +
+  ComposerPendingApprovalActions: kind icon, mono detail
+  (text-xs leading-5), ms-7.5 indent, shield "Waiting for
+  approval", Approve (primary) / Decline (outline)). Streaming:
+  a reasoning row lands first (working indicator), the assistant
+  row is created at the first real text delta and updates in
+  place (chronological landing), tool rows update by part id;
+  List follows appends via maintainVisibleContentPosition +
+  initialScrollAtEnd. Deviations: approval "more options" menu
+  is an inline "Always allow this session" button; one assistant
+  row per turn merges later text segments in place (tools after
+  the first segment sit below the whole answer); expanded
+  details scroll with the list instead of an inner scroller;
+  message meta is always visible (NSH has no hover here);
+  warning/message tokens are static hex (contrast/glass
+  overrides do not adjust them); no ticking Working timer.
+  Follow-up (scrollbar): the conversation List now spans the full
+  pane (chat width applied per row + footer) so its scrollbar sits
+  at the pane right edge instead of mid-window at the 736px column
+  edge; scrollbar theme mirrors the original ScrollArea: 6px lane,
+  rounded #d9d9d9 thumb, mode scrolling (idle 1200ms, exit 300ms).
+  Deviation: single static thumb hex (original dark is white 36%).
+  Verified: headless 10/10, macOS App.test 7/7, macOS Replay
+  showcase probe screenshots (inline approval, thought expand,
+  landed answer; probe removed).

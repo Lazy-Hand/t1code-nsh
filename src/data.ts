@@ -1,11 +1,20 @@
-export type Role = "user" | "assistant" | "tool" | "approval";
+export type Role = "user" | "assistant" | "tool" | "approval" | "reasoning";
 
 export interface Message {
   id: string;
   role: Role;
+  /** assistant: body text. tool: input detail. reasoning: full thought text. */
   text: string;
   label?: string;
   time?: string;
+  /** reasoning/tool rows: expanded detail shown. */
+  expanded?: boolean;
+  /** reasoning rows: turn still running (label Thinking vs Thought). */
+  active?: boolean;
+  /** tool rows: raw tool name (bash/read/edit/...) for the activity icon. */
+  toolName?: string;
+  /** tool rows: lifecycle status (pending/running/completed/error). */
+  toolStatus?: string;
   // approval messages only:
   permissionId?: string;
   permissionType?: string;

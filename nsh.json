@@ -25,7 +25,11 @@
         "sidebar-foreground": "#18181b",
         "sidebar-accent": "#ffffff",
         "sidebar-accent-foreground": "#18181b",
-        "sidebar-border": "#e4e4e7"
+        "sidebar-border": "#e4e4e7",
+        "message": "#ebebed",
+        "message-foreground": "#18181b",
+        "warning": "#f59e0b",
+        "warning-foreground": "#b45309"
       },
       "dark": {
         "background": "#000000",
@@ -47,7 +51,11 @@
         "sidebar-foreground": "#f5f5f5",
         "sidebar-accent": "#1c1c1c",
         "sidebar-accent-foreground": "#f5f5f5",
-        "sidebar-border": "#232323"
+        "sidebar-border": "#232323",
+        "message": "#1e1e1e",
+        "message-foreground": "#f5f5f5",
+        "warning": "#f59e0b",
+        "warning-foreground": "#fbbf24"
       }
     }
   },
@@ -77,10 +85,25 @@
         "${homeDir}/workspace/t1-code"
       ]
     },
-    "webview": { "hosts": [] },
+    "webview": {
+      "hosts": []
+    },
     "network": {
-      "hosts": ["127.0.0.1"],
-      "http": [{ "host": "127.0.0.1", "methods": ["GET", "POST"], "schemes": ["http"] }]
+      "hosts": [
+        "127.0.0.1"
+      ],
+      "http": [
+        {
+          "host": "127.0.0.1",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "schemes": [
+            "http"
+          ]
+        }
+      ]
     }
   },
   "dependencies": {

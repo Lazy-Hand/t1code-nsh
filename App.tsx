@@ -9,9 +9,10 @@ import {
   promptOpenCodeStreaming,
   replyPermission,
   setPermissionMode,
+  toolDisplayLabel,
   type PermissionRequest,
 } from "./src/agent";
-import { demoFiles, demoPatch, initialThreads, projects, type Thread } from "./src/data";
+import { demoFiles, demoPatch, initialThreads, projects, type Message, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
 import { Sidebar } from "./src/Sidebar";
 import {
@@ -164,10 +165,11 @@ function App() {
 
   const appendToThread = (
     threadId: string,
-    role: "user" | "assistant" | "tool",
+    role: Message["role"],
     text: string,
     status: Thread["status"] = "idle",
     label?: string,
+    extra?: Partial<Message>,
   ): string => {
     const id = `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     threads.set(
@@ -177,11 +179,42 @@ function App() {
           : {
               ...t,
               status,
-              messages: [...t.messages, { id, role, text, label }],
+              messages: [...t.messages, { id, role, text, label, ...extra }],
             },
       ),
     );
     return id;
+  };
+
+  const patchMessage = (
+    threadId: string,
+    messageId: string,
+    patch: Partial<Message>,
+  ) => {
+    threads.set(
+      threads().map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id === messageId ? { ...m, ...patch } : m,
+              ),
+            },
+      ),
+    );
+  };
+
+  /** Expand/collapse a work row (reasoning trace / tool detail). */
+  const toggleExpand = (messageId: string) => {
+    threads.set(
+      threads().map((t) => ({
+        ...t,
+        messages: t.messages.map((m) =>
+          m.id === messageId ? { ...m, expanded: !m.expanded } : m,
+        ),
+      })),
+    );
   };
 
   const updateMessage = (
@@ -284,6 +317,59 @@ function App() {
     const title = selected().title;
     agentNote.set("OpenCode · connecting…");
     appendToThread(threadId, "user", text, "running");
+    // The reasoning row lands first and doubles as the working row
+    // (original: WorkingTimelineRow / live thought entry). It is
+    // removed again if no reasoning ever arrives; otherwise it
+    // settles as "Thought" when the turn ends. The assistant row is
+    // only created when the first real answer text streams in, so
+    // work rows stay in chronological order and the answer lands in
+    // place instead of overwriting a placeholder.
+    let reasoningId: string | null = appendToThread(
+      threadId,
+      "reasoning",
+      "",
+      "running",
+      "Thinking",
+      { active: true },
+    );
+    let assistantId: string | null = null;
+    const nowTime = () =>
+      new Date().toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    const finalizeReasoning = () => {
+      if (!reasoningId) return;
+      const id = reasoningId;
+      reasoningId = null;
+      const msg = threads()
+        .find((x) => x.id === threadId)
+        ?.messages.find((m) => m.id === id);
+      if (!msg || !msg.text.trim()) {
+        threads.set(
+          threads().map((x) =>
+            x.id !== threadId
+              ? x
+              : { ...x, messages: x.messages.filter((m) => m.id !== id) },
+          ),
+        );
+      } else {
+        patchMessage(threadId, id, { label: "Thought", active: false });
+      }
+    };
+    const ensureAssistant = (full: string): string => {
+      if (!assistantId) {
+        assistantId = appendToThread(threadId, "assistant", full, "running");
+      } else {
+        updateMessage(threadId, assistantId, full);
+      }
+      return assistantId;
+    };
+    const landAssistant = (full: string) => {
+      const id = ensureAssistant(full);
+      updateMessage(threadId, id, full, "idle");
+      patchMessage(threadId, id, { time: nowTime() });
+    };
     void (async () => {
       const replaySel = modelPrefs().models[threadId];
       const isReplay = replaySel?.providerID === "replay";
@@ -292,9 +378,8 @@ function App() {
         : await ensureOpenCode();
       if (!availability.ok) {
         agentNote.set(`OpenCode unavailable: ${availability.reason}`);
-        appendToThread(
-          threadId,
-          "assistant",
+        finalizeReasoning();
+        landAssistant(
           `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,
         );
         return;
@@ -302,33 +387,66 @@ function App() {
       agentNote.set(
         isReplay ? "Replay (dev) · offline" : "OpenCode · connected",
       );
-      const streamId = appendToThread(
-        threadId,
-        "assistant",
-        "Working…",
-        "running",
-      );
       try {
         const reply = await promptOpenCodeStreaming(threadId, title, text, {
-          onText: (full) => updateMessage(threadId, streamId, full),
+          onText: (full) => {
+            // Legacy fallback path: reasoning arrived as "Working…" text.
+            if (full.startsWith("Working… ")) {
+              if (reasoningId) {
+                patchMessage(threadId, reasoningId, {
+                  text: full.slice("Working… ".length),
+                  label: "Thinking",
+                  active: true,
+                });
+              }
+              return;
+            }
+            ensureAssistant(full);
+          },
+          onReasoning: (full) => {
+            if (!reasoningId) {
+              reasoningId = appendToThread(
+                threadId,
+                "reasoning",
+                full,
+                "running",
+                "Thinking",
+                { active: true },
+              );
+              return;
+            }
+            patchMessage(threadId, reasoningId, {
+              text: full,
+              label: "Thinking",
+              active: true,
+            });
+          },
           onPermission: (req) => appendApproval(threadId, req),
           onTool: (tool) => {
-            const text = tool.text ? `${tool.label}: ${tool.text}` : tool.label;
+            const rawName = tool.tool ?? tool.label;
+            // Live tools carry the raw name as their label; replay tools
+            // carry human titles, which are kept as-is.
+            const label =
+              tool.label === rawName
+                ? toolDisplayLabel(rawName, tool.label, tool.detail, tool.text)
+                : tool.label;
+            const extra: Partial<Message> = {
+              label,
+              text: tool.detail ?? "",
+              toolName: rawName,
+              ...(tool.text ? { toolStatus: tool.text } : {}),
+            };
             const existing = tool.id ? toolMessageByPart.get(tool.id) : undefined;
             if (existing) {
-              const current = threads()
-                .find((t) => t.id === threadId)
-                ?.messages.find((m) => m.id === existing)?.text;
-              if (current !== text) {
-                updateMessage(threadId, existing, text, "running");
-              }
+              patchMessage(threadId, existing, extra);
             } else {
               const msgId = appendToThread(
                 threadId,
                 "tool",
-                text,
+                tool.detail ?? "",
                 "running",
-                tool.label,
+                label,
+                { toolName: rawName, ...(tool.text ? { toolStatus: tool.text } : {}) },
               );
               if (tool.id) toolMessageByPart.set(tool.id, msgId);
             }
@@ -339,18 +457,12 @@ function App() {
           workspace:
             projects.find((p) => p.id === selected().projectId)?.path ?? "",
         });
-        updateMessage(
-          threadId,
-          streamId,
-          reply || "(empty reply from OpenCode)",
-          "idle",
-        );
+        finalizeReasoning();
+        landAssistant(reply || "(empty response)");
       } catch (e) {
-        updateMessage(
-          threadId,
-          streamId,
+        finalizeReasoning();
+        landAssistant(
           `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
-          "idle",
         );
       }
     })();
@@ -420,6 +532,7 @@ function App() {
                 terminalFontFamily={resolveFonts(appearance()).terminal}
                 terminalFontSize={resolveFonts(appearance()).terminalSize}
                 onApprovalReply={replyApproval}
+                onToggleExpand={toggleExpand}
                 modelLabel={
                   modelPrefs().models[selected().id]?.label ?? selected().model
                 }

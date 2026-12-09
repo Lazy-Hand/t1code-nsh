@@ -121,6 +121,10 @@ const LIGHT_VARS: Record<string, string> = {
   "sidebar-accent": "#ffffff",
   "sidebar-accent-foreground": "#18181b",
   "sidebar-border": "#e4e4e7",
+  message: "#ebebed",
+  "message-foreground": "#18181b",
+  warning: "#f59e0b",
+  "warning-foreground": "#b45309",
 };
 
 const DARK_VARS: Record<string, string> = {
@@ -144,6 +148,10 @@ const DARK_VARS: Record<string, string> = {
   "sidebar-accent": "#1c1c1c",
   "sidebar-accent-foreground": "#f5f5f5",
   "sidebar-border": "#232323",
+  message: "#1e1e1e",
+  "message-foreground": "#f5f5f5",
+  warning: "#f59e0b",
+  "warning-foreground": "#fbbf24",
 };
 
 export const ACCENTS: {
