@@ -3,6 +3,7 @@
 // asserts that degradation is visible, whichever path the machine takes.
 import { expect, open, test } from "nsh/test";
 import { MODEL_PREFS_KEY, STORAGE_KEY } from "./src/persistence";
+import { deriveThreadTitle } from "./src/data";
 
 test("shows a thread and replies to a message (real or demo fallback)", async () => {
   // Desktop viewport: the default headless size is a phone (390pt), which
@@ -464,6 +465,12 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     true,
   );
   expect(sessionActiveV2Idle(null, "s1")).toBeNull();
+  expect(deriveThreadTitle("Short title")).toBe("Short title");
+  expect(deriveThreadTitle("# Heading\n\nbody text")).toBe("Heading");
+  expect(
+    deriveThreadTitle("Please refactor the sidebar grouping logic completely now"),
+  ).toBe("Please refactor the sidebar grouping logic…");
+  expect(deriveThreadTitle("   ")).toBe("Untitled thread");
   // permission.asked folds into pendingPermissions exactly once.
   const ps = newSseState();
   const permEvent = {
@@ -673,4 +680,45 @@ test("language setting switches the UI to Chinese", async () => {
   expect(app.texts().some((x) => x.includes("设置"))).toBe(true);
   expect(app.texts().some((x) => x.includes("外观"))).toBe(true);
   expect(app.texts().some((x) => x.includes("语言"))).toBe(true);
+});
+
+test("thread management: search, auto-title, copy, fork, undo", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  // Sidebar search filters by title.
+  await app.type("label:Search", "grouping");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Fix sidebar thread grouping")),
+  );
+  expect(app.texts().some((x) => x.includes("Review approval flow"))).toBe(false);
+  await app.clear("label:Search");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Review approval flow")),
+  );
+  // New thread: first completed turn auto-titles from the user text.
+  await app.press("New thread");
+  const userText = "Please refactor the sidebar grouping logic completely now";
+  await app.type("Ask anything. @ files, $ skills, / commands", userText);
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+  await app.waitUntil(() =>
+    app.texts().some((x) => x === "Please refactor the sidebar grouping logic…"),
+  );
+  // Copy must not throw (clipboard may be unavailable headless).
+  await app.press("Copy message");
+  // Fork from the assistant reply.
+  await app.press("Fork thread");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("(fork)")));
+  // Undo on the fork: turn dropped, user text restored as draft.
+  await app.press("Undo");
+  await app.waitUntil(() =>
+    (app.value("id:composer-input") ?? "").includes(
+      "Please refactor",
+    ),
+  );
+  expect(app.texts().some((x) => x.includes("Demo reply"))).toBe(false);
 });

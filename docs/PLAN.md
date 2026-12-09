@@ -332,3 +332,11 @@ streaming verified by the user via nsh run.
   got custom triggers (env-identification was invisibly broken
   before); settings content remounts on zh<->en switch because
   NSH branch content evaluates once at mount.
+  Follow-up (thread management): first completed turn auto-
+  titles an "Untitled thread" from the first user message
+  (local derivation, original uses model generation);
+  sidebar search is a real filter (title/project);
+  message meta Copy (Clipboard.writeText) / Fork (clone up
+  to that message into a new thread) / Undo (truncate the
+  turn, restore its user text as the draft) are wired;
+  drafts are per-thread (in-memory only, not persisted).

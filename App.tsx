@@ -13,7 +13,7 @@ import {
   toolDisplayLabel,
   type PermissionRequest,
 } from "./src/agent";
-import { demoFiles, demoPatch, initialThreads, projects, type Message, type Thread } from "./src/data";
+import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
 import { Sidebar } from "./src/Sidebar";
 import {
@@ -48,6 +48,7 @@ import { loadGitDiff, loadProjectFiles } from "./src/workspace";
 
 function App() {
   const threads = signal<Thread[]>(initialThreads);
+  const drafts = signal<Record<string, string>>({});
   const selectedId = signal(initialThreads[0].id);
   const surfaceTab = signal<RightTab | null>(null);
   // Two-column by default: the third column (right panel) starts
@@ -403,6 +404,17 @@ function App() {
       segTextNow = segText;
       lastFull = full;
     };
+    // First completed turn names an untitled thread (local
+    // derivation; the original generates titles with the model).
+    const autoTitle = () => {
+      const cur = threads().find((x) => x.id === threadId);
+      const derived = deriveThreadTitle(text);
+      if (cur && cur.title === "Untitled thread" && derived !== "Untitled thread") {
+        threads.set(
+          threads().map((x) => (x.id === threadId ? { ...x, title: derived } : x)),
+        );
+      }
+    };
     const landAssistant = (full: string) => {
       onStreamText(full);
       if (!assistantId) {
@@ -430,6 +442,7 @@ function App() {
         landAssistant(
           `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,
         );
+        autoTitle();
         return;
       }
       agentNote.set(
@@ -514,14 +527,62 @@ function App() {
         });
         finalizeReasoning();
         landAssistant(reply || "(empty response)");
+        autoTitle();
       } catch (e) {
         finalizeReasoning();
         closeSegment();
         landAssistant(
           `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
         );
+        autoTitle();
       }
     })();
+  };
+
+  /** Fork: clone the thread up to (and including) the given message. */
+  const forkThread = (fromThreadId: string, upToMessageId: string) => {
+    const source = threads().find((x) => x.id === fromThreadId);
+    if (!source) return;
+    const idx = source.messages.findIndex((m) => m.id === upToMessageId);
+    if (idx < 0) return;
+    const id = `t-fork-${Date.now()}`;
+    const fork: Thread = {
+      ...source,
+      id,
+      title: `${source.title} (fork)`,
+      status: "idle",
+      updatedAt: "now",
+      activityLabel: undefined,
+      changedFiles: undefined,
+      messages: source.messages.slice(0, idx + 1).map((m) => ({ ...m })),
+    };
+    const at = threads().findIndex((x) => x.id === fromThreadId);
+    const next = [...threads()];
+    next.splice(at + 1, 0, fork);
+    threads.set(next);
+    selectedId.set(id);
+  };
+
+  /** Undo: drop the turn containing the given message, restore its user text as the draft. */
+  const undoTurn = (threadId: string, messageId: string) => {
+    const thread = threads().find((x) => x.id === threadId);
+    if (!thread) return;
+    const idx = thread.messages.findIndex((m) => m.id === messageId);
+    if (idx < 0) return;
+    let userIdx = -1;
+    for (let i = idx; i >= 0; i--) {
+      if (thread.messages[i].role === "user") { userIdx = i; break; }
+    }
+    if (userIdx < 0) return;
+    const userText = thread.messages[userIdx].text;
+    threads.set(
+      threads().map((x) =>
+        x.id === threadId
+          ? { ...x, status: "idle" as const, messages: x.messages.slice(0, userIdx) }
+          : x,
+      ),
+    );
+    drafts.set({ ...drafts(), [threadId]: userText });
   };
 
   const newThread = () => {
@@ -589,6 +650,12 @@ function App() {
                 terminalFontSize={resolveFonts(appearance()).terminalSize}
                 onApprovalReply={replyApproval}
                 onToggleExpand={toggleExpand}
+                draft={drafts()[selected().id] ?? ""}
+                onDraftChange={(v) =>
+                  drafts.set({ ...drafts(), [selected().id]: v })
+                }
+                onFork={(messageId) => forkThread(selected().id, messageId)}
+                onUndo={(messageId) => undoTurn(selected().id, messageId)}
                 onStop={() => {
                   agentNote.set(t("Stopping…"));
                   void stopGeneration(selectedId());

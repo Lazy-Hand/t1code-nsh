@@ -1,4 +1,4 @@
-import { effect, List, signal, Text, View } from "nsh";
+import { Clipboard, effect, List, signal, Text, View } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
@@ -114,6 +114,10 @@ export function ThreadView(props: {
     decision: "once" | "session" | "reject",
   ) => void;
   onToggleExpand: (messageId: string) => void;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onFork: (messageId: string) => void;
+  onUndo: (messageId: string) => void;
   onStop: () => void;
   modelLabel: string;
   modelSelection: ModelSelection | null;
@@ -123,7 +127,6 @@ export function ThreadView(props: {
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
 }) {
-  const draft = signal("");
   const stopping = signal(false);
   effect(() => {
     if (props.thread.status !== "running") stopping.set(false);
@@ -131,9 +134,9 @@ export function ThreadView(props: {
   const terminalOpen = signal(false);
   const pickerOpen = signal(false);
   const send = () => {
-    const text = draft().trim();
+    const text = props.draft.trim();
     if (!text) return;
-    draft.set("");
+    props.onDraftChange("");
     props.onSend(text);
   };
   // NOTE: no consts derived from props here. NSH components run once;
@@ -417,18 +420,23 @@ export function ThreadView(props: {
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Copy message")}
+                    onPress={() => {
+                      void Clipboard.writeText(item().text).catch(() => {});
+                    }}
                   >
                     <Icon name="copy" size={14} />
                   </Button>
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Fork thread")}
+                    onPress={() => props.onFork(item().id)}
                   >
                     <Icon name="git-fork" size={14} />
                   </Button>
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Undo")}
+                    onPress={() => props.onUndo(item().id)}
                   >
                     <Icon name="undo-2" size={14} />
                   </Button>
@@ -470,8 +478,9 @@ export function ThreadView(props: {
           ) : null}
           <View class="border border-border bg-card rounded-[20px] shadow-sm px-3.5 pt-2.5 pb-1.5 gap-1">
             <Input
-              value={draft()}
-              onChange={(e) => draft.set(e.value)}
+              testID="composer-input"
+              value={props.draft}
+              onChange={(e) => props.onDraftChange(e.value)}
               onSubmit={send}
               submitBehavior="submit"
               multiline
@@ -521,7 +530,7 @@ export function ThreadView(props: {
               ) : (
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${
-                    draft().trim().length > 0 ? "bg-primary" : "bg-muted"
+                    props.draft.trim().length > 0 ? "bg-primary" : "bg-muted"
                   }`}
                   accessibilityLabel={t("Send message")}
                   onPress={send}
@@ -529,7 +538,7 @@ export function ThreadView(props: {
                   <Icon
                     name="arrow-up"
                     size={16}
-                    color={draft().trim().length > 0 ? "#ffffff" : "#8e8e93"}
+                    color={props.draft.trim().length > 0 ? "#ffffff" : "#8e8e93"}
                   />
                 </Button>
               )}

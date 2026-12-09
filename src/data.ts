@@ -49,6 +49,28 @@ export interface Project {
   badgeColor: string;
 }
 
+/**
+ * Local thread title from the first user message (deviation: the
+ * original generates titles with the model; NSH derives locally
+ * with no extra round-trip). First line, markdown markers stripped,
+ * whitespace collapsed, cut at a word boundary around 48 chars.
+ */
+export function deriveThreadTitle(text: string): string {
+  const firstLine = text.split("\n").find((l) => l.trim()) ?? "";
+  const clean = firstLine
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s?/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "Untitled thread";
+  if (clean.length <= 48) return clean;
+  const cut = clean.slice(0, 48);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+}
+
 export const projects: Project[] = [
   { id: "p-t1code", name: "t1-code", path: "~/workspace/t1-code", initials: "T1", badgeColor: "#0d9488" },
   { id: "p-nsh", name: "t1code-nsh", path: "~/workspace/project/t1code-nsh", initials: "NS", badgeColor: "#7c3aed" },

@@ -1,5 +1,5 @@
-import { Scroll, Text, View } from "nsh";
-import { Button, TitleBar } from "nsh/base";
+import { Scroll, signal, Text, View } from "nsh";
+import { Button, Input, TitleBar } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
@@ -81,6 +81,7 @@ export function Sidebar(props: {
   envIsDev: boolean;
   envVersion?: string;
 }) {
+  const query = signal("");
   const projectOf = (id: string) =>
     props.projects.find((p) => p.id === id) ?? props.projects[0];
   return (
@@ -103,7 +104,13 @@ export function Sidebar(props: {
       </TitleBar>
       <View class="flex-row items-center px-3 py-2 gap-1">
         <Icon name="search" size={16} />
-        <Text class="flex-1 text-sm text-muted-foreground">{t("Search")}</Text>
+        <Input
+          value={query()}
+          onChange={(e) => query.set(e.value)}
+          placeholder={t("Search")}
+          accessibilityLabel={t("Search")}
+          class="flex-1 text-sm"
+        />
         <IconButton icon="folder-plus" label={t("Add project")} />
         <Button
           class="size-8 items-center justify-center rounded-md hover:bg-accent"
@@ -115,7 +122,16 @@ export function Sidebar(props: {
       </View>
       <Scroll class="flex-1">
         <View class="px-2 pb-2 gap-0.5">
-          {props.threads.map((thread) => {
+          {props.threads
+            .filter((thread) => {
+              const q = query().trim().toLowerCase();
+              return (
+                !q ||
+                thread.title.toLowerCase().includes(q) ||
+                projectOf(thread.projectId).name.toLowerCase().includes(q)
+              );
+            })
+            .map((thread) => {
             const selected = thread.id === props.selectedId;
             const project = projectOf(thread.projectId);
             return (
