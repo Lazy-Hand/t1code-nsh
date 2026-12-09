@@ -159,6 +159,38 @@ export function resolveReplayPermission(
   return true;
 }
 
+// Cancellation: stopGeneration marks the session key; the frame loop
+// checks between frames/chunks and permission waits race a cancel
+// promise so a stopped replay turn ends promptly with partial text.
+const cancelledTurns = new Set<string>();
+const cancelWaiters = new Map<string, () => void>();
+
+export function cancelReplayTurn(sessionKey: string): void {
+  cancelledTurns.add(sessionKey);
+  cancelWaiters.get(sessionKey)?.();
+}
+
+export function clearReplayCancel(sessionKey: string): void {
+  cancelledTurns.delete(sessionKey);
+  cancelWaiters.delete(sessionKey);
+}
+
+function raceWithCancel<T>(
+  sessionKey: string,
+  promise: Promise<T>,
+  fallback: T,
+): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => {
+      cancelWaiters.set(sessionKey, () => resolve(fallback));
+    }),
+  ]).then((v) => {
+    cancelWaiters.delete(sessionKey);
+    return v;
+  });
+}
+
 const turnsCache = new Map<string, ReplayTurn[]>();
 function loadTurns(scenarioId: string): ReplayTurn[] {
   const cached = turnsCache.get(scenarioId);
@@ -200,6 +232,7 @@ export async function playReplayTurn(
     handlers.onText(full);
   };
   for (const recorded of turn.frames) {
+    if (cancelledTurns.has(sessionKey)) return text;
     const frame = materialize(recorded.frame, live) as ReplayFrame;
     if (frame.kind === "request") {
       await delay(recorded.afterMs ?? FRAME_DELAY_MS);
@@ -225,12 +258,20 @@ export async function playReplayTurn(
             typeof toolCall.kind === "string" ? toolCall.kind : "tool",
           patterns: [command],
         });
-        reply = await new Promise<"once" | "always" | "reject">((resolve) => {
-          pendingPermissions.set(permId, {
-            resolve,
-            options,
-          });
-        });
+        reply = await raceWithCancel(
+          sessionKey,
+          new Promise<"once" | "always" | "reject">((resolve) => {
+            pendingPermissions.set(permId, {
+              resolve,
+              options,
+            });
+          }),
+          "reject",
+        );
+        if (cancelledTurns.has(sessionKey)) {
+          pendingPermissions.delete(permId);
+          return text;
+        }
         const chosen = options.find(
           (o) =>
             o.kind ===
@@ -266,9 +307,17 @@ export async function playReplayTurn(
         permission: "question",
         patterns: [message],
       });
-      reply = await new Promise<"once" | "always" | "reject">((resolve) => {
-        pendingPermissions.set(permId, { resolve, options: [] });
-      });
+      reply = await raceWithCancel(
+        sessionKey,
+        new Promise<"once" | "always" | "reject">((resolve) => {
+          pendingPermissions.set(permId, { resolve, options: [] });
+        }),
+        "reject",
+      );
+      if (cancelledTurns.has(sessionKey)) {
+        pendingPermissions.delete(permId);
+        return text;
+      }
       if (reply === "reject") return text;
       continue;
     }
@@ -288,6 +337,7 @@ export async function playReplayTurn(
       const chunks = chunkText === undefined ? [undefined] : streamChunks(chunkText);
       for (const [index, chunk] of chunks.entries()) {
         await delay(index === 0 ? firstDelay : CHUNK_DELAY_MS);
+        if (cancelledTurns.has(sessionKey)) return text;
         if (chunk === undefined) continue;
         if (kind === "agent_message_chunk") {
           emitText(text + chunk);

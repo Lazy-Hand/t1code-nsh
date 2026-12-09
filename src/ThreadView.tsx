@@ -1,4 +1,4 @@
-import { List, signal, Text, View } from "nsh";
+import { effect, List, signal, Text, View } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
@@ -113,6 +113,7 @@ export function ThreadView(props: {
     decision: "once" | "session" | "reject",
   ) => void;
   onToggleExpand: (messageId: string) => void;
+  onStop: () => void;
   modelLabel: string;
   modelSelection: ModelSelection | null;
   favorites: string[];
@@ -122,6 +123,10 @@ export function ThreadView(props: {
   onPermissionMode: (mode: PermissionMode) => void;
 }) {
   const draft = signal("");
+  const stopping = signal(false);
+  effect(() => {
+    if (props.thread.status !== "running") stopping.set(false);
+  });
   const terminalOpen = signal(false);
   const pickerOpen = signal(false);
   const send = () => {
@@ -514,19 +519,33 @@ export function ThreadView(props: {
                 ) : null}
               </View>
               <IconButton icon="mic" label="Dictate" />
-              <Button
-                class={`size-8 items-center justify-center rounded-full ${
-                  hasDraft ? "bg-primary" : "bg-muted"
-                }`}
-                accessibilityLabel="Send message"
-                onPress={send}
-              >
-                <Icon
-                  name="arrow-up"
-                  size={16}
-                  color={hasDraft ? "#ffffff" : "#8e8e93"}
-                />
-              </Button>
+              {props.thread.status === "running" ? (
+                <Button
+                  class="size-8 items-center justify-center rounded-full"
+                  style={{ backgroundColor: "#ef4444" }}
+                  accessibilityLabel={stopping() ? "Stopping" : "Stop generation"}
+                  onPress={() => {
+                    stopping.set(true);
+                    props.onStop();
+                  }}
+                >
+                  <Icon name="stop-square" size={12} />
+                </Button>
+              ) : (
+                <Button
+                  class={`size-8 items-center justify-center rounded-full ${
+                    hasDraft ? "bg-primary" : "bg-muted"
+                  }`}
+                  accessibilityLabel="Send message"
+                  onPress={send}
+                >
+                  <Icon
+                    name="arrow-up"
+                    size={16}
+                    color={hasDraft ? "#ffffff" : "#8e8e93"}
+                  />
+                </Button>
+              )}
             </View>
           </View>
           {props.composerContext ? (

@@ -131,6 +131,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     applySseEvent,
     sseText,
     sessionStatusIdle,
+    sessionActiveV2Idle,
     parseProviderCatalog,
     parseStreamSnapshotV2,
     parsePermissionRequestV2,
@@ -447,6 +448,14 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   expect(sessionStatusIdle({ s1: { type: "idle" } }, "s1")).toBe(true);
   expect(sessionStatusIdle({}, "s1")).toBeNull();
   expect(sessionStatusIdle(null, "s1")).toBeNull();
+  expect(sessionActiveV2Idle({ data: {} }, "s1")).toBe(true);
+  expect(
+    sessionActiveV2Idle({ data: { s1: { type: "running" } } }, "s1"),
+  ).toBe(false);
+  expect(sessionActiveV2Idle({ data: { s2: { type: "running" } } }, "s1")).toBe(
+    true,
+  );
+  expect(sessionActiveV2Idle(null, "s1")).toBeNull();
   // permission.asked folds into pendingPermissions exactly once.
   const ps = newSseState();
   const permEvent = {
@@ -592,4 +601,50 @@ test("showcase turn interleaves answer segments and tool rows", async () => {
     (x, i) => i > userIdx && x.includes("single math module"),
   );
   expect(seg1Mentions.length).toBe(1);
+});
+
+test("stop generation ends a replay turn without later text", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "showcase",
+            label: "Showcase",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Showcase")),
+    { timeout: 15000 },
+  );
+  await app.type("Ask anything. @ files, $ skills, / commands", "go-tour-stop");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Read package.json")),
+    { timeout: 20000 },
+  );
+  try {
+    await app.press("Stop generation");
+  } catch {
+    // macOS target: the label has no native view; tap the icon instead.
+    await app.press("stop-square");
+  }
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Stopping")), {
+    timeout: 15000,
+  });
+  // Replay playback continues silently to the end of the turn; give it
+  // time to drain, then the composer must offer Send again.
+  try {
+    await app.waitUntil(() => false, { timeout: 10000 });
+  } catch {}
+  expect(app.texts().some((t) => t.includes("I added"))).toBe(false);
+  await app.press("Send message");
 });

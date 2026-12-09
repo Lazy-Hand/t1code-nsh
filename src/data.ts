@@ -59,7 +59,7 @@ export const initialThreads: Thread[] = [
     id: "t-desktop-rewrite",
     projectId: "p-nsh",
     title: "Rewrite t1-code desktop in nsh",
-    status: "running",
+    status: "idle",
     updatedAt: "now",
     branch: "feat/nsh-rewrite",
     model: "opencode (demo)",

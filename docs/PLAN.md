@@ -267,6 +267,23 @@ streaming verified by the user via nsh run.
   the cumulative stream by prefix slicing, so a poll that first
   sees a later server message without its predecessors loses
   those segments in poll-only mode (SSE unaffected).
+  Follow-up (stop generation): composer shows the original
+  red round Stop button (bg destructive red-500 #ef4444,
+  12px filled rounded square, labels Stop generation ->
+  Stopping) while a turn runs. agent stopGeneration flags the
+  local stream loop to return partial text and interrupts the
+  server (v1 POST /session/{id}/abort per SDK gen; v2 POST
+  /api/session/{id}/interrupt, live-verified 200
+  {interrupted:true} + SSE session.execution.interrupted).
+  Replay playback checks the cancellation between frames and
+  races permission waits against it. Also fixed latent v2
+  path bugs found by probing: session create/PATCH and the
+  permission-list poll used v1 paths (405 on v2), and the
+  idle check now reads /api/session/active on v2
+  (sessionActiveV2Idle). Deviations: no 10s timedOut /
+  landed click-guard phases from the original; the blocking
+  fallback prompt cannot be locally cancelled (server abort
+  only); demo seed thread status is idle (was fake running).
   Follow-up (scrollbar): the conversation List now spans the full
   pane (chat width applied per row + footer) so its scrollbar sits
   at the pane right edge instead of mid-window at the 736px column

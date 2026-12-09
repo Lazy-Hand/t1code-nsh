@@ -1,7 +1,13 @@
 import { homedir } from "os";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
-import { playReplayTurn, REPLAY_PROVIDER, resolveReplayPermission } from "./replay";
+import {
+  cancelReplayTurn,
+  clearReplayCancel,
+  playReplayTurn,
+  REPLAY_PROVIDER,
+  resolveReplayPermission,
+} from "./replay";
 
 // Real OpenCode wiring (Milestone 1 of docs/PLAN.md).
 //
@@ -370,6 +376,33 @@ export function restoreSessionIds(sessions: Record<string, string>): void {
   }
 }
 
+const stopRequested = new Set<string>();
+
+/**
+ * Stop the running generation for a thread: flag the local stream
+ * loop to return its partial text, and interrupt the server-side
+ * execution (v1 POST /session/{id}/abort; v2 POST
+ * /api/session/{id}/interrupt). Idempotent; never throws.
+ */
+export async function stopGeneration(threadKey: string): Promise<void> {
+  stopRequested.add(threadKey);
+  const sessionId = sessionByThread.get(threadKey);
+  if (!sessionId) return;
+  if (sessionId.startsWith("replay-")) {
+    cancelReplayTurn(threadKey);
+    return;
+  }
+  try {
+    if (isServerV2()) {
+      await fetchJson(`/api/session/${sessionId}/interrupt`, { method: "POST" });
+    } else {
+      await fetchJson(`/session/${sessionId}/abort`, { method: "POST" });
+    }
+  } catch {
+    // The local flag still ends our stream loop with partial text.
+  }
+}
+
 export function stopOpenCodeServer(): void {
   try {
     serverChild?.kill();
@@ -645,6 +678,19 @@ export function sessionStatusIdle(
   const entry = asRecord(asRecord(payload)?.[sessionId]);
   if (!entry || typeof entry.type !== "string") return null;
   return entry.type === "idle";
+}
+
+/**
+ * Whether a v2 `/api/session/active` payload ({data:{[id]:{type}}})
+ * reports this session not running (null = unknown shape).
+ */
+export function sessionActiveV2Idle(
+  payload: unknown,
+  sessionId: string,
+): boolean | null {
+  const data = asRecord(asRecord(payload)?.data);
+  if (!data) return null;
+  return !(sessionId in data);
 }
 
 export interface ModelSelection {
@@ -1031,7 +1077,7 @@ async function ensureSessionId(
   const rules = permissionRulesForMode(permissionMode);
   let sessionId = sessionByThread.get(threadKey);
   if (!sessionId) {
-    const created = await fetchJson("/session", {
+    const created = await fetchJson(isServerV2() ? "/api/session" : "/session", {
       method: "POST",
       body: JSON.stringify(
         isServerV2()
@@ -1048,14 +1094,17 @@ async function ensureSessionId(
     // Restored or mode-changed session: PATCH appends server-side, so
     // only patch when the mode actually changed in this app process.
     try {
-      await fetchJson(`/session/${sessionId}`, {
-        method: "PATCH",
-        body: JSON.stringify(
-          isServerV2()
-            ? { permissions: toV2Rules(rules) }
-            : { permission: rules },
-        ),
-      });
+      await fetchJson(
+        isServerV2() ? `/api/session/${sessionId}` : `/session/${sessionId}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(
+            isServerV2()
+              ? { permissions: toV2Rules(rules) }
+              : { permission: rules },
+          ),
+        },
+      );
       lastRulesKeyBySession.set(sessionId, permissionMode);
     } catch {
       // server may not accept permission on PATCH; create-time rules
@@ -1074,12 +1123,15 @@ export async function setPermissionMode(
   if (!sessionId) return;
   if (lastRulesKeyBySession.get(sessionId) === mode) return;
   const rules = permissionRulesForMode(mode);
-  await fetchJson(`/session/${sessionId}`, {
-    method: "PATCH",
-    body: JSON.stringify(
-      isServerV2() ? { permissions: toV2Rules(rules) } : { permission: rules },
-    ),
-  });
+  await fetchJson(
+    isServerV2() ? `/api/session/${sessionId}` : `/session/${sessionId}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(
+        isServerV2() ? { permissions: toV2Rules(rules) } : { permission: rules },
+      ),
+    },
+  );
   lastRulesKeyBySession.set(sessionId, mode);
 }
 
@@ -1340,16 +1392,47 @@ export async function promptOpenCodeStreaming(
   opts: StreamOptions = {},
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  stopRequested.delete(threadKey);
   if (opts.model?.providerID === "replay") {
     const replaySessionId = `replay-${threadKey}`;
     sessionByThread.set(threadKey, replaySessionId);
-    return playReplayTurn(
+    clearReplayCancel(threadKey);
+    // Replay playback cannot be interrupted mid-frame; after a stop
+    // request its remaining events are suppressed and the text
+    // shown so far is what lands.
+    let replayText = "";
+    const wrapped: StreamHandlers = {
+      onText: (full) => {
+        if (stopRequested.has(threadKey)) return;
+        replayText = full;
+        handlers.onText(full);
+      },
+      onTool: (tool) => {
+        if (!stopRequested.has(threadKey)) handlers.onTool(tool);
+      },
+      ...(handlers.onReasoning
+        ? {
+            onReasoning: (r: string) => {
+              if (!stopRequested.has(threadKey)) handlers.onReasoning?.(r);
+            },
+          }
+        : {}),
+      ...(handlers.onPermission
+        ? {
+            onPermission: (req) => {
+              if (!stopRequested.has(threadKey)) handlers.onPermission?.(req);
+            },
+          }
+        : {}),
+    };
+    const out = await playReplayTurn(
       threadKey,
       opts.model.modelID,
       replaySessionId,
       opts.workspace ?? "",
-      handlers,
+      wrapped,
     );
+    return stopRequested.delete(threadKey) ? replayText : out;
   }
   const sessionId = await ensureSessionId(
     threadKey,
@@ -1572,10 +1655,17 @@ export async function promptOpenCodeStreaming(
   };
   try {
     while (Date.now() < deadline) {
+      if (stopRequested.delete(threadKey)) {
+        return lastRealText || lastText;
+      }
       drainSseTools();
       drainPermissions();
       try {
-        const pending = await fetchJson(`/api/session/${sessionId}/permission`);
+        const pending = await fetchJson(
+          isServerV2()
+            ? `/api/session/${sessionId}/permission`
+            : `/session/${sessionId}/permission`,
+        );
         const list = Array.isArray(pending)
           ? pending
           : (asRecord(pending)?.data as unknown[] | undefined);
@@ -1614,10 +1704,15 @@ export async function promptOpenCodeStreaming(
           // Only the session-level status distinguishes them.
           let idle: boolean | null = null;
           try {
-            idle = sessionStatusIdle(
-              await fetchJson("/session/status"),
-              sessionId,
-            );
+            idle = isServerV2()
+              ? sessionActiveV2Idle(
+                  await fetchJson("/api/session/active"),
+                  sessionId,
+                )
+              : sessionStatusIdle(
+                  await fetchJson("/session/status"),
+                  sessionId,
+                );
           } catch {
             idle = null;
           }

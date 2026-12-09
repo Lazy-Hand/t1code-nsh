@@ -9,6 +9,7 @@ import {
   promptOpenCodeStreaming,
   replyPermission,
   setPermissionMode,
+  stopGeneration,
   toolDisplayLabel,
   type PermissionRequest,
 } from "./src/agent";
@@ -581,6 +582,10 @@ function App() {
                 terminalFontSize={resolveFonts(appearance()).terminalSize}
                 onApprovalReply={replyApproval}
                 onToggleExpand={toggleExpand}
+                onStop={() => {
+                  agentNote.set("Stopping…");
+                  void stopGeneration(selectedId());
+                }}
                 modelLabel={
                   modelPrefs().models[selected().id]?.label ?? selected().model
                 }
