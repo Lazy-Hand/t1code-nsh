@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "t1code-nsh-native",
+      "version": "0.1.0",
+      "path": "ext/t1code-nsh-native",
+      "module": "t1code-nsh-native"
+    }
+  ]
+}

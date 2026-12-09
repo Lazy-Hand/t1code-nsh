@@ -1,27 +1,324 @@
-import { mount, signal, Text, View } from "nsh";
+import { appInfo, effect, mount, signal, View } from "nsh";
+import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
-import { Badge, Counter, Format } from "t1code-nsh-native";
-
-// Its count lives in Rust (`ext/t1code-nsh-native/src/lib.rs`).
-const counter = new Counter();
+import { homedir } from "os";
+import {
+  ensureOpenCode,
+  errorText,
+  promptOpenCode,
+} from "./src/agent";
+import { demoFiles, demoPatch, initialThreads, projects, type Thread } from "./src/data";
+import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
+import { Sidebar } from "./src/Sidebar";
+import {
+  applyPersistedSessions,
+  currentPersisted,
+  loadPersisted,
+  savePersisted,
+} from "./src/persistence";
+import { SettingsView } from "./src/SettingsView";
+import { ThreadView } from "./src/ThreadView";
+import {
+  applyAppearance,
+  CHAT_WIDTH_PX,
+  DEFAULT_APPEARANCE,
+  loadAppearance,
+  resolveFonts,
+  saveAppearance,
+  HTML_PREVIEW_WIDTH_PX,
+  type AppearanceSettings,
+} from "./src/theme";
+import { loadGitDiff, loadProjectFiles } from "./src/workspace";
 
 function App() {
-  const count = signal(counter.count);
+  const threads = signal<Thread[]>(initialThreads);
+  const selectedId = signal(initialThreads[0].id);
+  const surfaceTab = signal<RightTab | null>(null);
+  // Two-column by default: the third column (right panel) starts
+  // collapsed. The details card is a floating popover over the chat,
+  // opened by its own header button (SquareMenu in the original) —
+  // PanelRight toggles the third column, not the popover.
+  const detailsOpen = signal(false);
+  const columnOpen = signal(false);
+  const settingsOpen = signal(false);
+  const appearance = signal<AppearanceSettings>(DEFAULT_APPEARANCE);
+  const openDiff = () => {
+    surfaceTab.set("diff");
+    columnOpen.set(true);
+    detailsOpen.set(false);
+  };
+  const agentNote = signal("");
+  const files = signal<string[]>(demoFiles);
+  const filesNote = signal("Demo file tree (loading real files…)");
+  const diffText = signal(demoPatch);
+  const diffNote = signal("Demo patch (loading git diff…)");
+
+  // Milestone 4: load persisted threads once, then save on every change.
+  // `persistenceReady` guards the race where the save effect would
+  // otherwise overwrite stored state with the demo seed before load ends.
+  let persistenceReady = false;
+  void (async () => {
+    appearance.set(await loadAppearance());
+    const saved = await loadPersisted();
+    if (saved) {
+      applyPersistedSessions(saved);
+      threads.set(saved.threads);
+      selectedId.set(saved.selectedId);
+    }
+    persistenceReady = true;
+  })();
+  effect(() => {
+    const snapshot = currentPersisted(threads(), selectedId());
+    if (persistenceReady) void savePersisted(snapshot);
+  });
+  let appearanceReady = false;
+  void loadAppearance().then((loaded) => {
+    appearance.set(loaded);
+    appearanceReady = true;
+  });
+  effect(() => {
+    const current = appearance();
+    applyAppearance(current);
+    if (appearanceReady) void saveAppearance(current);
+  });
+
+  const selected = () =>
+    threads().find((t) => t.id === selectedId()) ?? threads()[0];
+
+  // Milestone 2: real tree + diff for the selected thread's project,
+  // demo data as fallback (reason shown in the panel note).
+  let loadToken = 0;
+  effect(() => {
+    const thread = selected();
+    const project = projects.find((p) => p.id === thread.projectId);
+    if (!project) return;
+    const token = ++loadToken;
+    let home = "~";
+    try {
+      // process.env.HOME is empty on the macOS host; os.homedir() needs
+      // capabilities.homeDir (grants no file access by itself).
+      home = homedir() || process.env.HOME || "~";
+    } catch {
+      try {
+        home = process.env.HOME ?? "~";
+      } catch {
+        // keep ~: loads below fall back to demo data with the reason
+      }
+    }
+    const rootDir = project.path.replace(/^~/, home);
+    void (async () => {
+      try {
+        const [list, diff] = await Promise.all([
+          loadProjectFiles(rootDir),
+          loadGitDiff(rootDir),
+        ]);
+        if (token !== loadToken) return;
+        files.set(list.length ? list : ["(empty directory)"]);
+        filesNote.set(`${project.name} — ${rootDir}`);
+        diffText.set(diff);
+        diffNote.set(`git diff HEAD — ${project.name}`);
+      } catch (e) {
+        if (token !== loadToken) return;
+        files.set(demoFiles);
+        filesNote.set(`Demo file tree — real read failed (${errorText(e)})`);
+        diffText.set(demoPatch);
+        diffNote.set(`Demo patch — git diff failed (${errorText(e)})`);
+      }
+    })();
+  });
+
+  const appendToThread = (
+    threadId: string,
+    role: "user" | "assistant",
+    text: string,
+    status: Thread["status"] = "idle",
+  ) => {
+    const suffix = `${Date.now()}-${role}`;
+    threads.set(
+      threads().map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              status,
+              messages: [
+                ...t.messages,
+                { id: `${role}-${suffix}`, role, text },
+              ],
+            },
+      ),
+    );
+  };
+
+  // Milestone 1: try real OpenCode; fall back to a demo reply with the
+  // reason attached. The fallback keeps the shell usable (and testable
+  // headless) on machines without opencode or without the capabilities.
+  const send = (text: string) => {
+    const threadId = selectedId();
+    const title = selected().title;
+    agentNote.set("OpenCode · connecting…");
+    appendToThread(threadId, "user", text, "running");
+    void (async () => {
+      const availability = await ensureOpenCode();
+      if (!availability.ok) {
+        agentNote.set(`OpenCode unavailable: ${availability.reason}`);
+        appendToThread(
+          threadId,
+          "assistant",
+          `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,
+        );
+        return;
+      }
+      agentNote.set("OpenCode · connected");
+      try {
+        const reply = await promptOpenCode(threadId, title, text);
+        appendToThread(threadId, "assistant", reply || "(empty reply from OpenCode)");
+      } catch (e) {
+        appendToThread(
+          threadId,
+          "assistant",
+          `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
+        );
+      }
+    })();
+  };
+
+  const newThread = () => {
+    const id = `t-new-${Date.now()}`;
+    threads.set([
+      ...threads(),
+      {
+        id,
+        projectId: projects[1].id,
+        title: "Untitled thread",
+        status: "idle",
+        updatedAt: "now",
+        branch: "main",
+        model: "opencode (demo)",
+        messages: [],
+      },
+    ]);
+    selectedId.set(id);
+  };
+
   return (
-    <View
-      style={{
-        flex: 1,
-        paddingTop: "env(safe-area-inset-top)",
-        paddingRight: "env(safe-area-inset-right)",
-        paddingBottom: "env(safe-area-inset-bottom)",
-        paddingLeft: "env(safe-area-inset-left)",
-        alignItems: "center", justifyContent: "center", gap: 16,
-      }}
-    >
-      <Text class="text-foreground" style={{ fontSize: 22 }}>{count() ? `Pressed ${Format.times(count())}` : "Not pressed yet"}</Text>
-      <Badge label="Press me" onPress={() => count.set(counter.increment())} />
-    </View>
+    <Window id="main" titleBar={{ style: "hidden" }}>
+      <View class="flex-1 bg-background">
+        <ResizablePanelGroup
+          class="flex-1"
+          handleClass="bg-border"
+          handleAccessibilityLabel="Resize panel"
+        >
+          <ResizablePanel size={256} minSize={200} fixed class="border-r border-sidebar-border">
+            <Sidebar
+              projects={projects}
+              threads={threads()}
+              selectedId={selectedId()}
+              agentNote={agentNote()}
+              onSelect={selectedId.set}
+              onNewThread={newThread}
+              onOpenSettings={() => settingsOpen.set(true)}
+              envMode={appearance().environmentIdentification}
+              envIsDev={appInfo().development}
+              envVersion={appInfo().version ?? undefined}
+            />
+          </ResizablePanel>
+          <ResizablePanel minSize={320}>
+            <View class="flex-1">
+              <ThreadView
+                thread={selected()}
+                project={
+                  projects.find((p) => p.id === selected().projectId) ?? projects[0]
+                }
+                onSend={send}
+                onToggleDetails={() => detailsOpen.set(!detailsOpen())}
+                onToggleRightPanel={() => columnOpen.set(!columnOpen())}
+                onOpenDiff={openDiff}
+                chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
+                effortDisplay={appearance().effortDisplay}
+                renderMath={appearance().renderMath}
+                composerContext={appearance().composerContext}
+                diffText={diffText()}
+                promptFontFamily={resolveFonts(appearance()).prompt}
+                promptFontSize={resolveFonts(appearance()).promptSize}
+                codeFontFamily={resolveFonts(appearance()).code}
+                codeFontSize={resolveFonts(appearance()).codeSize}
+                wordWrap={appearance().wordWrap}
+                terminalFontFamily={resolveFonts(appearance()).terminal}
+                terminalFontSize={resolveFonts(appearance()).terminalSize}
+              />
+              {detailsOpen() ? (
+                <View
+                  style={{ position: "absolute", top: 60, right: 12, width: 320 }}
+                >
+                  <DetailsCard
+                    project={
+                      projects.find((p) => p.id === selected().projectId) ??
+                      projects[0]
+                    }
+                    branch={selected().branch}
+                    prs={selected().prs ?? []}
+                    diffText={diffText()}
+                    onOpenDiff={openDiff}
+                  />
+                </View>
+              ) : null}
+            </View>
+          </ResizablePanel>
+          <ResizablePanel
+            size={440}
+            minSize={320}
+            visible={columnOpen()}
+            class="border-l border-border"
+          >
+            <RightColumn
+              tab={surfaceTab()}
+              onSelectTab={surfaceTab.set}
+              files={files()}
+              filesNote={filesNote()}
+              diffText={diffText()}
+              diffNote={diffNote()}
+              codeFontFamily={resolveFonts(appearance()).code}
+              codeFontSize={resolveFonts(appearance()).codeSize}
+              wordWrap={appearance().wordWrap}
+              terminalFontFamily={resolveFonts(appearance()).terminal}
+              terminalFontSize={resolveFonts(appearance()).terminalSize}
+              htmlPreviewMaxWidth={HTML_PREVIEW_WIDTH_PX[appearance().htmlPreviewWidth]}
+              diffColorScheme={appearance().diffColorScheme}
+              onClose={() => columnOpen.set(false)}
+            />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+              {settingsOpen() ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                  }}
+                >
+                  <Button
+                    class="absolute inset-0 bg-black/30"
+                    accessibilityLabel="Close settings backdrop"
+                    onPress={() => settingsOpen.set(false)}
+                  />
+                  <View class="flex-1 items-center justify-center p-6">
+                    <View class="w-full max-w-[1152px] flex-1 rounded-2xl border border-border shadow-2xl overflow-hidden bg-background">
+<SettingsView
+                    settings={appearance()}
+                    onChange={(patch) => appearance.set({ ...appearance(), ...patch })}
+                    onRestoreDefaults={() => appearance.set(DEFAULT_APPEARANCE)}
+                    onClose={() => settingsOpen.set(false)}
+                  />
+                    </View>
+                  </View>
+                </View>
+              ) : null}
+      </View>
+    </Window>
   );
 }
 
-mount(() => <Window id="main">{App}</Window>);
+mount(App);

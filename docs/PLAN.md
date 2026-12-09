@@ -1,0 +1,147 @@
+# t1code-nsh rewrite plan — desktop only
+
+Rewriting `/Users/lazyhand/workspace/t1-code` (T3 Code: Electron shell +
+React web client + Node/Effect server) as a native NSH desktop app.
+Decisions (2026-12-09): native NSH UI, no Node server / RPC — talk to agents
+and the OS directly; macOS first; OpenCode is the first provider. Original
+branding is not reused (its TRADEMARK.md requires forks to rebrand).
+
+Status key: [ ] todo · [~] in progress · [x] done + verified
+
+## Milestone 0 — desktop shell with demo data [x]
+
+- `App.tsx` + `src/{data,Sidebar,ThreadView,RightPanel}`: three-pane layout
+  (projects/threads, conversation, Diff/Terminal/Files tabs), fake data,
+  fake send/reply. `nsh check` + `nsh test` pass.
+
+## Milestone 1 — real OpenCode connection [x] (protocol verified; see note)
+
+Research basis: the original's `packages/provider-opencode` spawns
+`opencode serve --hostname 127.0.0.1 --port <n>`, sets
+`OPENCODE_SERVER_PASSWORD` in the child env, and talks HTTP (Basic auth
+`opencode:<password>`): `POST /session`, then
+`POST /session/{id}/message` with `{parts:[{type:"text",text}]}`; health via
+`GET /global/health`.
+
+- [x] `nsh.json` capabilities: `process.execute` (opencode, git, shell),
+      `process.env` (OPENCODE_SERVER_PASSWORD), `fs.read` project roots,
+      `fs.write`/`read` `${dataDir}`, `network` 127.0.0.1 http GET/POST.
+- [x] `src/agent.ts`: spawn `opencode serve`, poll health, create session,
+      prompt, extract assistant text from response parts. Pure helpers
+      (response parsing, auth header) separated for headless tests.
+- [x] Wire composer: on send, try real OpenCode; on any failure (binary
+      missing, capability denied, timeout) fall back to demo reply and show
+      the reason in the sidebar status — never a silent hang.
+- [x] Session id per thread kept in memory (persisted in Milestone 4).
+- [x] Verify: `nsh check`, `nsh test` pass. Protocol smoked against a real
+      `opencode serve` 1.19.6 via curl: `/global/health`, `POST /session`
+      (returns `{id,...}` directly) and `POST /session/{id}/message`
+      (returns `{info, parts:[{type:"text",...}]}`) all match the client.
+      Caveats: NSH `spawn` has no env option, so the server runs
+      unauthenticated on loopback (no OPENCODE_SERVER_PASSWORD); the binary
+      must be on the host PATH (`~/.opencode/bin` after the official
+      installer); a stale/foreign opencode data dir can make `serve` fail
+      at startup (observed: "Database is not empty and has no session
+      table" — smoke used an isolated XDG_DATA_HOME). In-app real path is
+      not exercisable headless: process is desktop-hosts only there, so
+      tests assert the visible demo fallback. Manual `nsh run` check on
+      macOS remains for a human at a real desktop.
+
+## Milestone 2 — real files and git diff [x] (code + fallback verified; real path desktop-only)
+
+- [x] Files tab: `fs/promises` readdir under the selected project root
+      (capability roots in `nsh.json`), depth-limited, demo list as fallback.
+- [x] Diff tab: `process.run("git", ["diff", "HEAD"])` / `git status` in the
+      project cwd (grant `fs.write` root only if git needs it), demo patch
+      as fallback; errors shown in the panel, not thrown into the UI.
+- [x] Verify: `nsh check`, `nsh test` pass (desktop-width viewport in
+      tests; headless process/fs degradation asserts demo fallback with
+      reason). Real macOS host verified via `nsh test --target macos`
+      screenshot after the white-screen fix (mount pattern +
+      `windows`/`application` capabilities; see AGENTS.md): the Diff tab
+      shows the real `git diff HEAD` of this repo.
+      Note: git's cwd must sit inside a `capabilities.fs.write` root, so
+      the two project dirs are granted read+write — intended for a coding
+      agent shell, keep least-privilege beyond that.
+
+## Milestone 3 — real terminal [x] (pipe shell; PTY follow-up noted)
+
+- [x] Replace the echo-only demo terminal with a spawned shell
+      (`/bin/zsh`, `stdin:"pipe"`): terminal `onData` → child stdin,
+      child stdout/stderr lines → `Terminal.write`. This is a pipe, not a
+      PTY: no tty ioctl/resize semantics — full-screen programs will look
+      wrong. A Rust nshm PTY backend (e.g. `portable-pty`) is the follow-up
+      if interactive full-screen use is required; note it, don't fake it.
+- [x] Fall back to demo lines when spawn is denied/unavailable.
+- [x] Verify: `nsh check`, `nsh test` pass (Terminal tab mounts; spawn
+      failure is caught inside the panel). Interactive pipe behaviour is
+      desktop-run only (headless has no process).
+
+## Milestone 4 — persistence [x]
+
+- [x] Persist threads (including OpenCode session ids from Milestone 1) to
+      NSH `Storage` (`threads.v1` key, JSON); load at startup, save on
+      send/new-thread; corrupted/missing data falls back to demo seed.
+- [x] Verify: `nsh check`, `nsh test` pass — second test seeds
+      `Storage` via `open({storage})` and asserts the persisted thread
+      loads. Manual restart check under `nsh run` if time permits.
+
+## Standing rules
+
+- `nsh check` after every step; `nsh test` after every step that touches UI.
+- Capabilities stay least-privilege: exact binary names, project roots only,
+  loopback network only. Never edit `.nsh/**` (generated).
+- Anything capability-denied at runtime degrades to the demo path with the
+  reason visible; tests assert that degradation, not a specific machine.
+## Milestone 5 — restore the real UI first [x]
+
+Done before further feature work, per user direction. Structure/sizes/theme
+match the original desktop (sidebar 256px flat thread rows with project
+badges + branch + status, 52px breadcrumb header, 736px chat column with
+activity header + changed-files card, composer with model chip + circular
+send, details popover (SquareMenu) + collapsible third column
+(PanelRight, collapsed by default) + bottom terminal drawer
+(PanelBottom) — two-column by default, matching the original), in both light
+and dark themes (nsh.json cssVars mirroring its zinc/oklch palette).
+Verified with macOS-host screenshots (light + dark) against the original's
+hero image and a user screenshot of the real app. Assistant messages now
+render via NSH TextView markdown (bold/bullets/tables). Known deviations:
+changed-files card width is content-driven in the NSH List footer;
+"Tokens is not supported on this platform" warning on macOS (harmless —
+token classes still resolve); sidebar group headers (bots/projects) and
+the timeline minimap are not reproduced; composer shows model + effort
+but no fake tok/s readout.
+
+## Milestone 6 — settings page (appearance only) [x]
+
+- Settings opens from the sidebar gear as an overlay over the main column:
+  category sidebar (search filters the list) + content pane with
+  breadcrumb and Restore defaults. Categories mirror the original's
+  (General, Appearance, Chat, Diffs, Projects, Providers, Tools, Threads,
+  Keybindings, Voice, Browser, Devices, Scheduled tasks, Source control,
+  Worktrees, Bots, Snap-shot, Connections, Access, Secrets, Diagnostics,
+  Maintenance, Labs, Archived threads, About); non-Appearance pages are
+  labeled placeholders.
+- Functional appearance controls (src/theme.ts, persisted to Storage):
+  color scheme System/Light/Dark (runtime setTheme override of the
+  packaged palettes), accent preset (Indigo/Teal/Orange/Rose),
+  chat width Comfortable 736 / Wide 1152 / Full, effort display
+  Word/Bars in the composer chip, interface font System/Serif/Monospace
+  via font-sans cssVar. Contrast/glass/panel-animation/diff-colors/math
+  are explicitly noted as not wired in NSH yet.
+- Verified: headless + macOS tests (open settings, Dark, Teal accent,
+  Wide, close); macOS screenshots confirm forced dark + wide column.
+- Follow-up (all remaining Appearance controls wired): contrast slider
+  (50-200, original color-mix formula from appearanceContrast.ts +
+  index.css), glass opacity (40-100, solid-mix approximation for
+  popover/card — NSH has no backdrop blur), HTML preview width +
+  Browser preview surface (WebView demo page), render-math toggle
+  (TextView math option; nsh-base "math" feature enabled in our crate),
+  environment identification (pill/artwork tints in sidebar header),
+  keep-composer-context strip, diff colors via DiffViewStyles
+  lineAdded/wordAdded/etc (blue-600/orange-600 light, 400s dark),
+  typography section (interface/prompt/code/terminal family+size with
+  separate-fonts resolution from appearanceFonts.ts, wrap toggle via
+  DiffView softWrap). Stored-only deviations (NSH has no API): panel
+  animation duration, font smoothing, interface font size; original
+  custom-theme import/editor not ported (accent presets instead).
