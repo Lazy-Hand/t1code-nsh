@@ -443,18 +443,6 @@ export function ThreadView(props: {
           </View>
         )}
       </List>
-      {terminalOpen() ? (
-        <View class="h-[240px] border-t border-border px-6 pt-2 pb-2">
-          <View class="w-full max-w-[736px] self-center flex-1">
-            <TerminalPane
-              note="Shell in a PTY (python broker) — resize follows the pane"
-              fontFamily={props.terminalFontFamily}
-              fontSize={props.terminalFontSize}
-              cwd={props.project.path}
-            />
-          </View>
-        </View>
-      ) : null}
       <View class="px-6 pb-5 pt-2">
         <View
           class="w-full self-center gap-2"
@@ -571,6 +559,19 @@ export function ThreadView(props: {
           ) : null}
         </View>
       </View>
+      {terminalOpen() ? (
+        // Bottom drawer under the composer, full pane width
+        // (original ThreadTerminalDrawer: default height 280,
+        // no centered column, no border box).
+        <View class="h-[280px] border-t border-border">
+          <TerminalPane
+            note="Shell in a PTY (python broker) — resize follows the pane"
+            fontFamily={props.terminalFontFamily}
+            fontSize={props.terminalFontSize}
+            cwd={props.project.path}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

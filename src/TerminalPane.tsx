@@ -212,12 +212,13 @@ export function TerminalPane(props: {
     };
   });
   return (
-    <View class="flex-1 gap-2">
-      <Text class="text-xs text-muted-foreground">
-        {failed()
-          ? "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal"
-          : props.note}
-      </Text>
+    <View class="flex-1">
+      {failed() ? (
+        <Text class="text-xs text-muted-foreground px-2 pt-1.5">
+          Shell unavailable on this target — run the desktop app (nsh run)
+          for a PTY terminal
+        </Text>
+      ) : null}
       <Terminal
         accessibilityLabel="Terminal"
         ref={startTerminal}
@@ -232,7 +233,7 @@ export function TerminalPane(props: {
             } catch {}
           }
         }}
-        class="flex-1 border border-border"
+        class="flex-1 px-1.5"
       />
     </View>
   );

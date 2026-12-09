@@ -312,3 +312,8 @@ streaming verified by the user via nsh run.
   layer, so invalid byte sequences may mangle; resize magic
   is in-band on stdin (a literal RS+RESIZE line in pasted
   input would be intercepted).
+  Drawer layout follows the original ThreadTerminalDrawer:
+  below the composer, full pane width, default height 280,
+  no border box or heading note (note only on spawn failure).
+  Deviation: no drag-resize handle or multi-terminal toolbar
+  (split/new/kill) yet — one shell per pane at fixed height.

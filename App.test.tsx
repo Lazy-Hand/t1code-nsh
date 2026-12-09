@@ -37,10 +37,7 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   // Header buttons: PanelBottom toggles the terminal drawer,
   // SquareMenu toggles the details popover, PanelRight the third column.
   await app.press("Toggle terminal drawer");
-  await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Shell in a PTY") || t.includes("Shell unavailable")),
-    { timeout: 15000 },
-  );
+  await app.waitFor("label:Terminal");
   await app.press("Toggle terminal drawer");
   await app.press("Toggle thread details");
   await app.waitUntil(() => app.texts().some((t) => t.includes("Open in editor")), {
@@ -54,10 +51,7 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
     { timeout: 15000 },
   );
   await app.press("text:Terminal");
-  await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Shell in a PTY") || t.includes("Shell unavailable")),
-    { timeout: 15000 },
-  );
+  await app.waitFor("label:Terminal");
   await app.press("text:Files");
   // Real listing (project path note) or demo fallback — either proves the
   // panel loaded; which one depends on host fs/process availability.
