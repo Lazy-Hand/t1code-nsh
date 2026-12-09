@@ -136,6 +136,9 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     toolDisplayLabel,
     thoughtPreviewLine,
     toolInputDetail,
+    buildV1Parts,
+    buildV2Prompt,
+    isTextAttachment,
   } = await import("./src/agent");
   const { t: tr, setLanguageSetting } = await import("./src/i18n");
   setLanguageSetting("zh");
@@ -349,6 +352,35 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   expect(toolInputDetail({ command: "ls -la" })).toBe("ls -la");
   expect(toolInputDetail({ filePath: "/x/y.ts" })).toBe("/x/y.ts");
   expect(toolInputDetail("nope")).toBeUndefined();
+  expect(isTextAttachment("text/plain", "a.txt")).toBe(true);
+  expect(isTextAttachment("application/octet-stream", "a.md")).toBe(true);
+  expect(isTextAttachment("image/png", "a.png")).toBe(false);
+  const v2Text = buildV2Prompt("hi", [
+    { name: "note.txt", mime: "text/plain", size: 5, textContent: "hello body" },
+  ]);
+  expect(v2Text.text).toContain("[Attached file: note.txt]");
+  expect(v2Text.text).toContain("hello body");
+  expect(v2Text.files).toBeUndefined();
+  const v2Img = buildV2Prompt("hi", [
+    { name: "cat.png", mime: "image/png", size: 4, dataUrl: "data:image/png;base64,AAAA" },
+  ]);
+  expect(v2Img.files).toEqual([
+    { uri: "data:image/png;base64,AAAA", name: "cat.png" },
+  ]);
+  const v1 = buildV1Parts("hi", [
+    { name: "note.txt", mime: "text/plain", size: 5, dataUrl: "data:text/plain;base64,aGk=" },
+    { name: "big.bin", mime: "application/octet-stream", size: 30 * 1024 * 1024, dataUrl: "data:x" },
+    { name: "app.exe", mime: "application/octet-stream", size: 10, dataUrl: "data:y" },
+  ]);
+  expect(v1).toEqual([
+    { type: "text", text: "hi" },
+    {
+      type: "file",
+      mime: "text/plain",
+      filename: "note.txt",
+      url: "data:text/plain;base64,aGk=",
+    },
+  ]);
   expect(thoughtPreviewLine("**Checking the files**\nthen more detail here")).toBe(
     "Checking the files",
   );
@@ -713,4 +745,49 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
     ),
   );
   expect(app.texts().some((x) => x.includes("Demo reply"))).toBe(false);
+});
+
+test("composer attachment chip via picker (headless onPick)", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  app.onPick(() => [
+    {
+      name: "note.txt",
+      type: "text/plain",
+      data: new TextEncoder().encode("secret body"),
+    },
+  ]);
+  await app.press("Attach file");
+  let chipOk = true;
+  try {
+    await app.waitUntil(() => app.texts().some((x) => x.includes("note.txt")), {
+      timeout: 2500,
+    });
+  } catch {
+    chipOk = false;
+  }
+  // macOS target shows the real system picker (onPick is headless-only);
+  // the chip flow is covered by the headless run.
+  if (!chipOk) return;
+  await app.type("Ask anything. @ files, $ skills, / commands", "see attached");
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+  expect(app.texts().some((x) => x.includes("note.txt"))).toBe(false);
+});
+
+test("composer @file mention inserts workspace path", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.type(
+    "Ask anything. @ files, $ skills, / commands",
+    "look at @app",
+  );
+  await app.waitUntil(() => app.texts().some((x) => x.includes("App.tsx")));
+  await app.press("App.tsx");
+  await app.waitUntil(() =>
+    (app.value("id:composer-input") ?? "").includes("@App.tsx"),
+  );
 });

@@ -342,6 +342,7 @@ export async function promptOpenCode(
   text: string,
   model?: ModelSelection | null,
   permissionMode: PermissionMode = "supervised",
+  attachments: AttachmentInput[] = [],
 ): Promise<string> {
   if (isServerV2()) {
     return promptOpenCodeStreaming(
@@ -359,7 +360,7 @@ export async function promptOpenCode(
       ...(model
         ? { model: { providerID: model.providerID, modelID: model.modelID } }
         : {}),
-      parts: [{ type: "text", text }],
+      parts: buildV1Parts(text, attachments),
     }),
   });
   return parseAssistantText(reply);
@@ -411,6 +412,89 @@ export function stopOpenCodeServer(): void {
     // already gone
   }
   serverChild = null;
+}
+
+/** A composer attachment ready to encode into a prompt. */
+export interface AttachmentInput {
+  name: string;
+  mime: string;
+  size: number;
+  /** data: URL with the file bytes (from the picker). */
+  dataUrl?: string;
+  /** Decoded content for text files inlined into v2 prompt text. */
+  textContent?: string;
+  /** Absolute path when the source has one (file:// encoding). */
+  path?: string;
+}
+
+const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const TEXT_EXTS = new Set([
+  ".txt", ".md", ".log", ".json", ".ts", ".tsx", ".js", ".jsx", ".mjs",
+  ".py", ".rs", ".toml", ".yml", ".yaml", ".csv", ".html", ".css", ".sh",
+]);
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+export function isTextAttachment(mime: string, name: string): boolean {
+  const m = (mime || "").toLowerCase();
+  if (m.startsWith("text/") || m === "application/json") return true;
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && TEXT_EXTS.has(name.slice(dot).toLowerCase());
+}
+
+/**
+ * v2 prompt encoding (mirrors the original adapter: images ride
+ * files[], capped at 20MB). Text attachments are inlined into the
+ * prompt text because a data: URL text part was not read by the
+ * server in probing (file:// paths are, but the picker gives no
+ * path — only bytes).
+ */
+export function buildV2Prompt(
+  text: string,
+  attachments: AttachmentInput[],
+): { text: string; files?: { uri: string; name: string }[] } {
+  const files: { uri: string; name: string }[] = [];
+  let out = text;
+  for (const a of attachments) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if ((IMAGE_MIMES.has(mime) || mime === "application/pdf") && a.dataUrl) {
+      files.push({ uri: a.dataUrl, name: a.name });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n… (truncated)"
+          : a.textContent;
+      out += `\n\n[Attached file: ${a.name}]\n${content}`;
+    }
+  }
+  return { text: out, ...(files.length ? { files } : {}) };
+}
+
+/**
+ * v1 prompt parts (mirrors toOpenCodeFileParts: 20MB cap; only
+ * image/text/plain/pdf mimes become file parts).
+ */
+export function buildV1Parts(
+  text: string,
+  attachments: AttachmentInput[],
+): Record<string, unknown>[] {
+  const parts: Record<string, unknown>[] = [{ type: "text", text }];
+  for (const a of attachments) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    const partMime = IMAGE_MIMES.has(mime)
+      ? mime
+      : mime === "application/pdf"
+        ? mime
+        : isTextAttachment(mime, a.name)
+          ? "text/plain"
+          : null;
+    if (!partMime) continue;
+    const url = a.dataUrl ?? (a.path ? `file://${a.path}` : null);
+    if (!url) continue;
+    parts.push({ type: "file", mime: partMime, filename: a.name, url });
+  }
+  return parts;
 }
 
 export interface StreamToolPart {
@@ -1337,6 +1421,7 @@ export interface StreamOptions {
   permissionMode?: PermissionMode;
   timeoutMs?: number;
   workspace?: string;
+  attachments?: AttachmentInput[];
 }
 
 /** Fold one v2 envelope event ({type,data}) into the streaming state. */
@@ -1574,7 +1659,7 @@ export async function promptOpenCodeStreaming(
             : {}),
         },
         body: JSON.stringify({
-          text,
+          ...buildV2Prompt(text, opts.attachments ?? []),
           ...(opts.model
             ? {
                 model: {
@@ -1610,7 +1695,7 @@ export async function promptOpenCodeStreaming(
                 },
               }
             : {}),
-          parts: [{ type: "text", text }],
+          parts: buildV1Parts(text, opts.attachments ?? []),
         }),
       });
       asyncAccepted = res.status === 204 || res.status === 200;
@@ -1634,6 +1719,7 @@ export async function promptOpenCodeStreaming(
         text,
         opts.model ?? null,
         opts.permissionMode ?? "supervised",
+        opts.attachments ?? [],
       );
       handlers.onText(full);
       return full;

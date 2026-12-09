@@ -11,6 +11,7 @@ import {
   setPermissionMode,
   stopGeneration,
   toolDisplayLabel,
+  type AttachmentInput,
   type PermissionRequest,
 } from "./src/agent";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
@@ -50,6 +51,7 @@ import { loadGitDiff, loadProjectFiles } from "./src/workspace";
 function App() {
   const threads = signal<Thread[]>(initialThreads);
   const drafts = signal<Record<string, string>>({});
+  const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
   const selectedId = signal(initialThreads[0].id);
   const surfaceTab = signal<RightTab | null>(null);
   // Two-column by default: the third column (right panel) starts
@@ -329,6 +331,10 @@ function App() {
     const title = selected().title;
     agentNote.set(t("OpenCode · connecting…"));
     appendToThread(threadId, "user", text, "running");
+    const sendAttachments = attachmentsByThread()[threadId] ?? [];
+    if (sendAttachments.length) {
+      attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
+    }
     // The reasoning row lands first and doubles as the working row
     // (original: WorkingTimelineRow / live thought entry). It is
     // removed again if no reasoning ever arrives; otherwise it
@@ -527,6 +533,7 @@ function App() {
           permissionMode: modelPrefs().modes[threadId] ?? "supervised",
           workspace:
             projects.find((p) => p.id === selected().projectId)?.path ?? "",
+          attachments: sendAttachments,
         });
         finalizeReasoning();
         landAssistant(reply || "(empty response)");
@@ -659,6 +666,14 @@ function App() {
                 }
                 onFork={(messageId) => forkThread(selected().id, messageId)}
                 onUndo={(messageId) => undoTurn(selected().id, messageId)}
+                attachments={attachmentsByThread()[selected().id] ?? []}
+                onAttachmentsChange={(list) =>
+                  attachmentsByThread.set({
+                    ...attachmentsByThread(),
+                    [selected().id]: list,
+                  })
+                }
+                files={files()}
                 onStop={() => {
                   agentNote.set(t("Stopping…"));
                   void stopGeneration(selectedId());

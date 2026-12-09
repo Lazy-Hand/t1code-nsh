@@ -105,7 +105,8 @@
           ]
         }
       ]
-    }
+    },
+    "picker": true
   },
   "dependencies": {
     "t1code-nsh-native": {

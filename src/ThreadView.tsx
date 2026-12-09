@@ -1,10 +1,16 @@
-import { Clipboard, effect, List, signal, Text, View } from "nsh";
+import { Clipboard, effect, List, Picker, signal, Text, View } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
 import { TerminalPane } from "./TerminalPane";
-import { thoughtPreviewLine, type ModelSelection, type PermissionMode } from "./agent";
+import {
+  isTextAttachment,
+  thoughtPreviewLine,
+  type AttachmentInput,
+  type ModelSelection,
+  type PermissionMode,
+} from "./agent";
 import { t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
@@ -90,6 +96,21 @@ function workIconForName(name: string | undefined): string {
   }
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function ThreadView(props: {
   thread: Thread;
   project: Project;
@@ -118,6 +139,9 @@ export function ThreadView(props: {
   onDraftChange: (value: string) => void;
   onFork: (messageId: string) => void;
   onUndo: (messageId: string) => void;
+  attachments: AttachmentInput[];
+  onAttachmentsChange: (list: AttachmentInput[]) => void;
+  files: string[];
   onStop: () => void;
   modelLabel: string;
   modelSelection: ModelSelection | null;
@@ -133,9 +157,37 @@ export function ThreadView(props: {
   });
   const terminalOpen = signal(false);
   const pickerOpen = signal(false);
+  // @file mention: a trailing "@query" token at the end of the draft.
+  const mentionOf = (): { query: string; start: number } | null => {
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(props.draft);
+    return m ? { query: m[1], start: props.draft.length - m[1].length - 1 } : null;
+  };
+  const mentionFiles = (): string[] => {
+    const m = mentionOf();
+    if (!m) return [];
+    const q = m.query.toLowerCase();
+    return props.files
+      .map((f) => f.trim())
+      .filter((f) => f && !f.endsWith("/") && f.toLowerCase().includes(q))
+      .slice(0, 8);
+  };
+  const insertMention = (path: string) => {
+    const m = mentionOf();
+    if (!m) return;
+    props.onDraftChange(props.draft.slice(0, m.start) + "@" + path + " ");
+  };
   const send = () => {
+    // Enter picks the first @mention match instead of sending.
+    const mention = mentionOf();
+    if (mention) {
+      const first = mentionFiles()[0];
+      if (first) {
+        insertMention(first);
+        return;
+      }
+    }
     const text = props.draft.trim();
-    if (!text) return;
+    if (!text && props.attachments.length === 0) return;
     props.onDraftChange("");
     props.onSend(text);
   };
@@ -455,6 +507,30 @@ export function ThreadView(props: {
           class="w-full self-center gap-2"
           style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
         >
+          {mentionOf() && mentionFiles().length ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {mentionFiles().map((path) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={path}
+                    onPress={() => insertMention(path)}
+                  >
+                    <Icon name="file-diff" size={13} />
+                    <Text class="flex-1 text-sm text-foreground">{path}</Text>
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
           {pickerOpen() ? (
             <View
               style={{
@@ -477,6 +553,30 @@ export function ThreadView(props: {
             </View>
           ) : null}
           <View class="border border-border bg-card rounded-[20px] shadow-sm px-3.5 pt-2.5 pb-1.5 gap-1">
+            {props.attachments.length ? (
+              <View class="flex-row flex-wrap gap-1.5 pb-1">
+                {props.attachments.map((a) => (
+                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
+                    <Icon name="paperclip" size={12} />
+                    <Text class="text-xs text-foreground">{a.name}</Text>
+                    <Text class="text-[11px] text-muted-foreground">
+                      {formatBytes(a.size)}
+                    </Text>
+                    <Button
+                      class="size-5 items-center justify-center rounded hover:bg-accent"
+                      accessibilityLabel={t("Remove attachment")}
+                      onPress={() =>
+                        props.onAttachmentsChange(
+                          props.attachments.filter((x) => x !== a),
+                        )
+                      }
+                    >
+                      <Icon name="x" size={11} />
+                    </Button>
+                  </View>
+                ))}
+              </View>
+            ) : null}
             <Input
               testID="composer-input"
               value={props.draft}
@@ -492,7 +592,52 @@ export function ThreadView(props: {
               }}
             />
             <View class="flex-row items-center h-8">
-              <IconButton icon="paperclip" label={t("Attach file")} />
+              <IconButton
+                icon="paperclip"
+                label={t("Attach file")}
+                onPress={() => {
+                  void (async () => {
+                    try {
+                      const picked = await Picker.pickFiles({
+                        multiple: true,
+                        maxSize: 20 * 1024 * 1024,
+                      });
+                      const items: AttachmentInput[] = [];
+                      for (const f of picked) {
+                        let dataUrl: string | undefined;
+                        let textContent: string | undefined;
+                        if (f.file) {
+                          const bytes = new Uint8Array(
+                            await f.file.arrayBuffer(),
+                          );
+                          if (isTextAttachment(f.type, f.name)) {
+                            try {
+                              textContent = new TextDecoder().decode(bytes);
+                            } catch {}
+                          }
+                          dataUrl =
+                            "data:" + f.type + ";base64," + bytesToBase64(bytes);
+                        }
+                        items.push({
+                          name: f.name,
+                          mime: f.type,
+                          size: f.size,
+                          dataUrl,
+                          textContent,
+                        });
+                      }
+                      if (items.length) {
+                        props.onAttachmentsChange([
+                          ...props.attachments,
+                          ...items,
+                        ]);
+                      }
+                    } catch {
+                      // picker unavailable/cancelled: no-op
+                    }
+                  })();
+                }}
+              />
               <View class="flex-1" />
               <View class="flex-row items-center gap-1 px-1">
                 <Button
@@ -530,7 +675,7 @@ export function ThreadView(props: {
               ) : (
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${
-                    props.draft.trim().length > 0 ? "bg-primary" : "bg-muted"
+                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-muted"
                   }`}
                   accessibilityLabel={t("Send message")}
                   onPress={send}
@@ -538,7 +683,7 @@ export function ThreadView(props: {
                   <Icon
                     name="arrow-up"
                     size={16}
-                    color={props.draft.trim().length > 0 ? "#ffffff" : "#8e8e93"}
+                    color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
                   />
                 </Button>
               )}

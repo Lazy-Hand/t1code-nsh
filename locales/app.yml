@@ -638,3 +638,6 @@ _version: 2
 "Side chat":
   en: "Side chat"
   zh: "侧聊"
+"Remove attachment":
+  en: "Remove attachment"
+  zh: "移除附件"

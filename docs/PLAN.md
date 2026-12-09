@@ -345,3 +345,15 @@ streaming verified by the user via nsh run.
   to that message into a new thread) / Undo (truncate the
   turn, restore its user text as the draft) are wired;
   drafts are per-thread (in-memory only, not persisted).
+  Follow-up (composer attachments/@file): paperclip uses NSH
+  Picker.pickFiles (picker capability granted in nsh.json;
+  docs checked: nsh.dev llms/types — Picker in core types).
+  Encoding mirrors the original (OpenCodeRuntime
+  toOpenCodeFileParts / v2 promptFiles): 20MB cap; v1 file
+  parts (image/text-plain/pdf, data: URLs since the picker
+  gives bytes not paths); v2 files[] for images/pdf,
+  text files inlined into prompt text (probed: v2 does not
+  read data: text parts, file:// paths work but picker has
+  none). @mention popover inserts workspace paths as text
+  tokens; Enter picks the first match. $skills//commands
+  menus remain placeholders (follow-up).
