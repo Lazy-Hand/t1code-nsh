@@ -143,7 +143,7 @@ export function ModelPicker(props: {
           <View class="p-1.5 gap-0.5">
             {serverDone() && catalog()?.offline ? (
               <Text class="text-xs text-muted-foreground px-2 pt-2">
-                {t("Server unavailable — replay models work offline.{reasonSuffix}", {
+                {t("Server unavailable — replay models work offline.%{reasonSuffix}", {
                   reasonSuffix: catalog()?.offlineReason
                     ? ` (${catalog()!.offlineReason})`
                     : "",
@@ -222,7 +222,7 @@ export function ModelPicker(props: {
                           </Button>
                           <Button
                             class="size-8 items-center justify-center rounded-md hover:bg-accent shrink-0"
-                            accessibilityLabel={t("Favorite {label}", { label: model.label })}
+                            accessibilityLabel={t("Favorite %{label}", { label: model.label })}
                             onPress={() => props.onToggleFavorite(key)}
                           >
                             <Icon

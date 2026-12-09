@@ -1,7 +1,7 @@
 import { homedir } from "os";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
-import { t } from "./i18n";
+import { t, type TranslationKey } from "./i18n";
 import {
   cancelReplayTurn,
   clearReplayCancel,
@@ -467,7 +467,7 @@ export function toolDisplayLabel(
 ): string {
   const name = (rawName ?? "").toLowerCase();
   const active = status === "pending" || status === "running";
-  const verbs: Record<string, [string, string]> = {
+  const verbs: Record<string, [TranslationKey, TranslationKey]> = {
     bash: ["Running command", "Ran command"],
     shell: ["Running command", "Ran command"],
     execute: ["Running command", "Ran command"],
@@ -888,7 +888,7 @@ export async function fetchModelCatalog(): Promise<ModelCatalog> {
 
 export type PermissionMode = "supervised" | "auto-edits" | "full";
 
-export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, TranslationKey> = {
   supervised: "Supervised",
   "auto-edits": "Auto-accept edits",
   full: "Full access",

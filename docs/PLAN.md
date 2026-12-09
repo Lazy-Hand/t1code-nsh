@@ -326,6 +326,12 @@ streaming verified by the user via nsh run.
   (zh from the original translations/zh.json by English-source
   lookup, plus hand translations in matching terminology) —
   the other nine locales are listed but fall back to English.
+  Catalogs now live in locales/app.yml (rust-i18n v2) consumed
+  by NSH's native t()/setLocale (nsh.dev/zh-CN/docs/i18n):
+  "system" follows the device via setLocale(null) +
+  localeSettings().languages, keys/params type-checked against
+  generated translations.d.ts. src/i18n.ts is a thin shim
+  (persistence + picker list).
   Keys are English source strings (gt-style); demo thread
   content and demo-fallback replies stay English. NSH Select
   renders nothing without a styled trigger, so both selects

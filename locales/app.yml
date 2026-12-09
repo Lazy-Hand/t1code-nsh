@@ -1,0 +1,640 @@
+_version: 2
+"(empty directory)":
+  en: "(empty directory)"
+  zh: "（空目录）"
+"(empty response)":
+  en: "(empty response)"
+  zh: "（无回复）"
+"About":
+  en: "About"
+  zh: "主题"
+"Access":
+  en: "Access"
+  zh: "访问权限"
+"Add project":
+  en: "Add project"
+  zh: "添加项目"
+"Add project script":
+  en: "Add project script"
+  zh: "添加项目脚本"
+"Add provider":
+  en: "Add provider"
+  zh: "添加提供方"
+"Adjust the contrast of colors and borders across the interface.":
+  en: "Adjust the contrast of colors and borders across the interface."
+  zh: "调整界面颜色和边框的对比度。"
+"Agents":
+  en: "Agents"
+  zh: "智能体"
+"Allow once":
+  en: "Allow once"
+  zh: "允许一次"
+"Allow session":
+  en: "Allow session"
+  zh: "允许本次会话"
+"Always allow this session":
+  en: "Always allow this session"
+  zh: "本次会话始终允许"
+"Appearance":
+  en: "Appearance"
+  zh: "外观"
+"Approval":
+  en: "Approval"
+  zh: "待批准"
+"Approve":
+  en: "Approve"
+  zh: "批准"
+"Approved for session":
+  en: "Approved for session"
+  zh: "本次会话已批准"
+"Approved once":
+  en: "Approved once"
+  zh: "已批准一次"
+"Archived threads":
+  en: "Archived threads"
+  zh: "已归档会话"
+"Artwork":
+  en: "Artwork"
+  zh: "背景图"
+"Ask anything. @ files, $ skills, / commands":
+  en: "Ask anything. @ files, $ skills, / commands"
+  zh: "想问什么都可以。@ 引用文件，$ 使用技能，/ 输入命令"
+"Attach file":
+  en: "Attach file"
+  zh: "添加附件"
+"Auto-accept edits":
+  en: "Auto-accept edits"
+  zh: "自动接受编辑"
+"Bars":
+  en: "Bars"
+  zh: "条形"
+"Blue-orange":
+  en: "Blue-orange"
+  zh: "蓝橙色"
+"Bots":
+  en: "Bots"
+  zh: "机器人"
+"Browser":
+  en: "Browser"
+  zh: "浏览器"
+"Changes":
+  en: "Changes"
+  zh: "改动"
+"Chat":
+  en: "Chat"
+  zh: "聊天"
+"Chat width":
+  en: "Chat width"
+  zh: "聊天宽度"
+"Close model picker":
+  en: "Close model picker"
+  zh: "关闭模型选择器"
+"Close panel":
+  en: "Close panel"
+  zh: "关闭面板"
+"Close settings":
+  en: "Close settings"
+  zh: "关闭设置"
+"Close settings backdrop":
+  en: "Close settings backdrop"
+  zh: "关闭设置背景"
+"Code":
+  en: "Code"
+  zh: "代码"
+"Code blocks, diffs, and file previews.":
+  en: "Code blocks, diffs, and file previews."
+  zh: "代码块、差异和文件预览。"
+"Code blocks, diffs, file previews, and the terminal.":
+  en: "Code blocks, diffs, file previews, and the terminal."
+  zh: "代码块、差异、文件预览和终端。"
+"Code font":
+  en: "Code font"
+  zh: "代码字体"
+"Collapse":
+  en: "Collapse"
+  zh: "收起"
+"Collapse pull requests":
+  en: "Collapse pull requests"
+  zh: "收起拉取请求"
+"Colors & themes":
+  en: "Colors & themes"
+  zh: "颜色与主题"
+"Comfortable":
+  en: "Comfortable"
+  zh: "适中"
+"Commit":
+  en: "Commit"
+  zh: "提交"
+"Connection":
+  en: "Connection"
+  zh: "连接"
+"Connections":
+  en: "Connections"
+  zh: "连接"
+"Contrast":
+  en: "Contrast"
+  zh: "对比度"
+"Copy message":
+  en: "Copy message"
+  zh: "复制消息"
+"Dark":
+  en: "Dark"
+  zh: "深色"
+"Decline":
+  en: "Decline"
+  zh: "拒绝"
+"Declined":
+  en: "Declined"
+  zh: "已拒绝"
+"Default":
+  en: "Default"
+  zh: "默认"
+"Demo file tree (loading real files…)":
+  en: "Demo file tree (loading real files…)"
+  zh: "演示文件树（正在加载真实文件…）"
+"Demo patch (loading git diff…)":
+  en: "Demo patch (loading git diff…)"
+  zh: "演示补丁（正在加载 git diff…)"
+"Demo reply":
+  en: "Demo reply"
+  zh: "演示回复"
+"Desktop hosts only: the web target":
+  en: "Desktop hosts only: the web target"
+  zh: "仅桌面端支持：Web 目标"
+"Dev":
+  en: "Dev"
+  zh: "开发版"
+"Dev artwork":
+  en: "Dev artwork"
+  zh: "开发版背景图"
+"Devices":
+  en: "Devices"
+  zh: "设备"
+"Diagnostics":
+  en: "Diagnostics"
+  zh: "诊断"
+"Dictate":
+  en: "Dictate"
+  zh: "语音输入"
+"Diff":
+  en: "Diff"
+  zh: "差异"
+"Diff colors":
+  en: "Diff colors"
+  zh: "差异颜色"
+"Diffs":
+  en: "Diffs"
+  zh: "差异"
+"Display":
+  en: "Display"
+  zh: "显示"
+"Done":
+  en: "Done"
+  zh: "完成"
+"Edited file":
+  en: "Edited file"
+  zh: "已编辑文件"
+"Editing file":
+  en: "Editing file"
+  zh: "正在编辑文件"
+"Effort display":
+  en: "Effort display"
+  zh: "推理强度显示"
+"Environment identification":
+  en: "Environment identification"
+  zh: "环境标识"
+"Everything outside code blocks and the terminal.":
+  en: "Everything outside code blocks and the terminal."
+  zh: "代码块和终端以外的界面。"
+"Expand":
+  en: "Expand"
+  zh: "展开"
+"Expand pull requests":
+  en: "Expand pull requests"
+  zh: "展开拉取请求"
+"Expired":
+  en: "Expired"
+  zh: "已过期"
+"Favorite %{label}":
+  en: "Favorite %{label}"
+  zh: "收藏 %{label}"
+"Favorites":
+  en: "Favorites"
+  zh: "收藏"
+"Files":
+  en: "Files"
+  zh: "文件"
+"Font smoothing":
+  en: "Font smoothing"
+  zh: "字体平滑"
+"Fork thread":
+  en: "Fork thread"
+  zh: "分叉会话"
+"Full":
+  en: "Full"
+  zh: "全宽"
+"Full access":
+  en: "Full access"
+  zh: "完全访问"
+"General":
+  en: "General"
+  zh: "通用"
+"Glass opacity":
+  en: "Glass opacity"
+  zh: "毛玻璃不透明度"
+"HTML preview surface (demo page).":
+  en: "HTML preview surface (demo page)."
+  zh: "HTML 预览界面（演示页）。"
+"HTML preview width":
+  en: "HTML preview width"
+  zh: "HTML 预览宽度"
+"High":
+  en: "High"
+  zh: "高"
+"Higher values make menus, dialogs, and the composer more solid.":
+  en: "Higher values make menus, dialogs, and the composer more solid."
+  zh: "数值越高，菜单、对话框和输入框越不透明。"
+"History":
+  en: "History"
+  zh: "历史记录"
+"Indigo":
+  en: "Indigo"
+  zh: "靛蓝色"
+"Input requested":
+  en: "Input requested"
+  zh: "已请求输入"
+"Interface":
+  en: "Interface"
+  zh: "界面"
+"Interface font":
+  en: "Interface font"
+  zh: "界面字体"
+"Interface size":
+  en: "Interface size"
+  zh: "界面字号"
+"Keep branch and worktree controls below the composer after a thread starts.":
+  en: "Keep branch and worktree controls below the composer after a thread starts."
+  zh: "会话开始后，仍在输入框下方显示分支和工作树控件。"
+"Keep composer context":
+  en: "Keep composer context"
+  zh: "保留输入框上下文"
+"Keep composer context visible in active threads":
+  en: "Keep composer context visible in active threads"
+  zh: "在活跃会话中保持输入框上下文可见"
+"Keybindings":
+  en: "Keybindings"
+  zh: "快捷键"
+"Labs":
+  en: "Labs"
+  zh: "实验功能"
+"Language":
+  en: "Language"
+  zh: "语言"
+"Let HTML previews in a chat grow wider than its messages, which stay centered.":
+  en: "Let HTML previews in a chat grow wider than its messages, which stay centered."
+  zh: "让聊天中的 HTML 预览比消息更宽，消息仍保持居中。"
+"Light":
+  en: "Light"
+  zh: "浅色"
+"Listed files":
+  en: "Listed files"
+  zh: "已列出文件"
+"Listing files":
+  en: "Listing files"
+  zh: "正在列出文件"
+"Loading models…":
+  en: "Loading models…"
+  zh: "正在加载模型…"
+"Maintenance":
+  en: "Maintenance"
+  zh: "维护"
+"Model picker":
+  en: "Model picker"
+  zh: "模型选择器"
+"Models unavailable":
+  en: "Models unavailable"
+  zh: "模型不可用"
+"Monospace font":
+  en: "Monospace font"
+  zh: "等宽字体"
+"New panel tab":
+  en: "New panel tab"
+  zh: "新建面板标签页"
+"New thread":
+  en: "New thread"
+  zh: "新建会话"
+"Nightly artwork":
+  en: "Nightly artwork"
+  zh: "Nightly 背景图"
+"None":
+  en: "None"
+  zh: "无"
+"Not implemented yet — this milestone only wires the Appearance settings. Everything else on this page is a visual placeholder.":
+  en: "Not implemented yet — this milestone only wires the Appearance settings. Everything else on this page is a visual placeholder."
+  zh: "尚未实现 — 本里程碑仅接入外观设置。本页其余内容均为视觉占位。"
+"Off":
+  en: "Off"
+  zh: "关闭"
+"Only the box you write prompts in. Mono works well here.":
+  en: "Only the box you write prompts in. Mono works well here."
+  zh: "仅用于输入提示词的文本框，适合使用等宽字体。"
+"Open diff":
+  en: "Open diff"
+  zh: "打开差异"
+"Open in editor":
+  en: "Open in editor"
+  zh: "在编辑器中打开"
+"Open panel":
+  en: "Open panel"
+  zh: "打开面板"
+"OpenCode unavailable: %{reason}":
+  en: "OpenCode unavailable: %{reason}"
+  zh: "OpenCode 不可用：%{reason}"
+"OpenCode · connected":
+  en: "OpenCode · connected"
+  zh: "OpenCode · 已连接"
+"OpenCode · connecting…":
+  en: "OpenCode · connecting…"
+  zh: "OpenCode · 正在连接…"
+"Orange":
+  en: "Orange"
+  zh: "橙色"
+"Packages":
+  en: "Packages"
+  zh: "软件包"
+"Panel animation duration":
+  en: "Panel animation duration"
+  zh: "面板动画时长"
+"Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.":
+  en: "Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices."
+  zh: "面板动画时长、界面字号和字体平滑仅作存储，但 NSH 尚无全局开关。原版的自定义主题导入/编辑器未移植 — 上方强调色预设覆盖了内置配色。"
+"Panel animations":
+  en: "Panel animations"
+  zh: "面板动画"
+"Permission mode":
+  en: "Permission mode"
+  zh: "权限模式"
+"Preview":
+  en: "Preview"
+  zh: "预览"
+"Projects":
+  en: "Projects"
+  zh: "项目"
+"Prompt font":
+  en: "Prompt font"
+  zh: "提示词字体"
+"Providers":
+  en: "Providers"
+  zh: "智能体提供方"
+"Ran command":
+  en: "Ran command"
+  zh: "已运行命令"
+"Read file":
+  en: "Read file"
+  zh: "已读取文件"
+"Reading file":
+  en: "Reading file"
+  zh: "正在读取文件"
+"Red-green":
+  en: "Red-green"
+  zh: "红绿色"
+"Refresh":
+  en: "Refresh"
+  zh: "刷新"
+"Release":
+  en: "Release"
+  zh: "正式版"
+"Render math":
+  en: "Render math"
+  zh: "渲染数学公式"
+"Replay (dev) · offline":
+  en: "Replay (dev) · offline"
+  zh: "Replay (dev) · 离线"
+"Resize panel":
+  en: "Resize panel"
+  zh: "调整面板大小"
+"Restore defaults":
+  en: "Restore defaults"
+  zh: "恢复默认设置"
+"Rose":
+  en: "Rose"
+  zh: "玫红色"
+"Run commands":
+  en: "Run commands"
+  zh: "运行命令"
+"Running command":
+  en: "Running command"
+  zh: "正在运行命令"
+"Scheduled tasks":
+  en: "Scheduled tasks"
+  zh: "定时任务"
+"Search":
+  en: "Search"
+  zh: "搜索"
+"Search models":
+  en: "Search models"
+  zh: "搜索模型"
+"Search models...":
+  en: "Search models..."
+  zh: "搜索模型…"
+"Search settings":
+  en: "Search settings"
+  zh: "搜索设置"
+"Searched":
+  en: "Searched"
+  zh: "已搜索"
+"Searching":
+  en: "Searching"
+  zh: "正在搜索"
+"Secrets":
+  en: "Secrets"
+  zh: "凭据"
+"Send message":
+  en: "Send message"
+  zh: "发送消息"
+"Separate fonts":
+  en: "Separate fonts"
+  zh: "分别设置字体"
+"Server unavailable — replay models work offline.%{reasonSuffix}":
+  en: "Server unavailable — replay models work offline.%{reasonSuffix}"
+  zh: "服务器不可用 — Replay 模型可离线使用。%{reasonSuffix}"
+"Set how fast panels open and close.":
+  en: "Set how fast panels open and close."
+  zh: "设置面板展开与收起的速度。"
+"Set how wide messages and the composer can grow on large screens.":
+  en: "Set how wide messages and the composer can grow on large screens."
+  zh: "设置大屏幕上消息和输入框的最大宽度。"
+"Set the prompt, code, and terminal fonts separately instead of one monospace font.":
+  en: "Set the prompt, code, and terminal fonts separately instead of one monospace font."
+  zh: "分别设置提示词、代码和终端字体，而非共用一种等宽字体。"
+"Settings":
+  en: "Settings"
+  zh: "设置"
+"Settled":
+  en: "Settled"
+  zh: "已搞定"
+"Shell in a PTY (python broker) — resize follows the pane":
+  en: "Shell in a PTY (python broker) — resize follows the pane"
+  zh: "PTY 中的 Shell（python broker）— 大小随面板变化"
+"Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal":
+  en: "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal"
+  zh: "此目标无 Shell — 请运行桌面端应用（nsh run）以使用 PTY 终端"
+"Shell unavailable on this target.":
+  en: "Shell unavailable on this target."
+  zh: "此目标无 Shell。"
+"Show Dev or Nightly artwork in the sidebar header.":
+  en: "Show Dev or Nightly artwork in the sidebar header."
+  zh: "在侧边栏顶部显示开发版或 Nightly 背景图。"
+"Show reasoning effort in the composer as its name, such as High, or as bars.":
+  en: "Show reasoning effort in the composer as its name, such as High, or as bars."
+  zh: "在输入框中用名称（如 High）或条形显示推理强度。"
+"Snap-shot":
+  en: "Snap-shot"
+  zh: "快照"
+"Source control":
+  en: "Source control"
+  zh: "版本控制"
+"Star a model to pin it here.":
+  en: "Star a model to pin it here."
+  zh: "将模型标记为收藏以固定在此处。"
+"Start a chat first so the OpenCode server is running, then reopen this picker.":
+  en: "Start a chat first so the OpenCode server is running, then reopen this picker."
+  zh: "请先发送一条消息启动 OpenCode 服务器，然后重新打开此选择器。"
+"Stop generation":
+  en: "Stop generation"
+  zh: "停止生成"
+"Stopping":
+  en: "Stopping"
+  zh: "正在停止"
+"Stopping…":
+  en: "Stopping…"
+  zh: "正在停止…"
+"Stored only: panel animation duration follows the animation setting in the original; NSH has no global panel-transition duration.":
+  en: "Stored only: panel animation duration follows the animation setting in the original; NSH has no global panel-transition duration."
+  zh: "仅存储：面板动画时长遵循原版的动画设置；NSH 没有全局面板过渡时长。"
+"Supervised":
+  en: "Supervised"
+  zh: "需审批"
+"System":
+  en: "System"
+  zh: "跟随系统"
+"System default follows your browser or OS language.":
+  en: "System default follows your browser or OS language."
+  zh: "系统默认跟随浏览器或操作系统的语言。"
+"Teal":
+  en: "Teal"
+  zh: "蓝绿色"
+"Terminal":
+  en: "Terminal"
+  zh: "终端"
+"Terminal font":
+  en: "Terminal font"
+  zh: "终端字体"
+"Terminal output, independent from code blocks and diffs.":
+  en: "Terminal output, independent from code blocks and diffs."
+  zh: "终端输出，与代码块和差异视图独立设置。"
+"The HTML preview width setting caps this surface when the panel is wider than the chat column.":
+  en: "The HTML preview width setting caps this surface when the panel is wider than the chat column."
+  zh: "当面板宽于聊天列时，HTML 预览宽度设置会限制此界面的宽度。"
+"Thinking":
+  en: "Thinking"
+  zh: "正在思考"
+"Thought":
+  en: "Thought"
+  zh: "已思考"
+"Threads":
+  en: "Threads"
+  zh: "会话"
+"Toggle right panel":
+  en: "Toggle right panel"
+  zh: "切换右侧面板"
+"Toggle sidebar":
+  en: "Toggle sidebar"
+  zh: "切换侧边栏"
+"Toggle terminal drawer":
+  en: "Toggle terminal drawer"
+  zh: "切换终端抽屉"
+"Toggle thread details":
+  en: "Toggle thread details"
+  zh: "切换会话详情"
+"Tool call":
+  en: "Tool call"
+  zh: "工具调用"
+"Tools":
+  en: "Tools"
+  zh: "工具"
+"Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.":
+  en: "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable."
+  zh: "在消息和 Markdown 预览中排版 LaTeX 数学公式，如 $x^2$ 或 \\[x^2\\]。输入框中 TeX 源码保持可编辑。"
+"Typography":
+  en: "Typography"
+  zh: "字体排版"
+"Undo":
+  en: "Undo"
+  zh: "撤销"
+"Untitled thread":
+  en: "Untitled thread"
+  zh: "未命名会话"
+"Usage":
+  en: "Usage"
+  zh: "用量"
+"Use thinner grayscale text smoothing instead of the macOS default.":
+  en: "Use thinner grayscale text smoothing instead of the macOS default."
+  zh: "使用更细的灰度文字平滑，替代 macOS 默认效果。"
+"Version pill":
+  en: "Version pill"
+  zh: "版本标签"
+"Voice":
+  en: "Voice"
+  zh: "语音"
+"Waiting for approval":
+  en: "Waiting for approval"
+  zh: "等待批准"
+"Wide":
+  en: "Wide"
+  zh: "宽"
+"Word":
+  en: "Word"
+  zh: "文字"
+"Working…":
+  en: "Working…"
+  zh: "处理中…"
+"Worktrees":
+  en: "Worktrees"
+  zh: "工作树"
+"Wrap code":
+  en: "Wrap code"
+  zh: "代码换行"
+"Wrap code, diffs, and file previews by default":
+  en: "Wrap code, diffs, and file previews by default"
+  zh: "默认对代码、差异和文件预览自动换行"
+"Wrap long lines in code blocks, diffs, and file previews by default.":
+  en: "Wrap long lines in code blocks, diffs, and file previews by default."
+  zh: "默认对代码块、差异和文件预览中的长行自动换行。"
+"Writing file":
+  en: "Writing file"
+  zh: "正在写入文件"
+"Wrote file":
+  en: "Wrote file"
+  zh: "已写入文件"
+"cannot spawn processes, so no PTY here.":
+  en: "cannot spawn processes, so no PTY here."
+  zh: "无法启动进程，这里没有 PTY。"
+"vs origin/main":
+  en: "vs origin/main"
+  zh: "对比 origin/main"
+"vs %{base}":
+  en: "vs %{base}"
+  zh: "对比 %{base}"
+"%{count} changed files":
+  en: "%{count} changed files"
+  zh: "%{count} 个已更改文件"
+"PR":
+  en: "PR"
+  zh: "PR"
+"Linked items":
+  en: "Linked items"
+  zh: "已关联项"
+"Side chat":
+  en: "Side chat"
+  zh: "侧聊"

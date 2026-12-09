@@ -34,7 +34,7 @@ function ChangedFilesCard(props: {
     <View class="w-full border border-border bg-card rounded-xl px-4 py-3 gap-2">
       <View class="flex-row items-center gap-2">
         <Text class="text-sm font-medium text-foreground">
-          {t("{count} changed files", { count: props.changed.count })}
+          {t("%{count} changed files", { count: props.changed.count })}
         </Text>
         <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
           +{props.changed.additions}

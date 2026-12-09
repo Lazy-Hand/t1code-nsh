@@ -10,13 +10,14 @@ import {
   SUPPORTED_LOCALES,
   SYSTEM_LANGUAGE,
   t,
+  type TranslationKey,
 } from "./i18n";
 
 interface NavEntry {
   id: string;
-  label: string;
+  label: TranslationKey;
   icon: string;
-  group?: string;
+  group?: TranslationKey;
 }
 
 const SECTIONS: NavEntry[] = [

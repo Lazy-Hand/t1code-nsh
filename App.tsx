@@ -1,4 +1,4 @@
-import { appInfo, effect, mount, signal, View } from "nsh";
+import { appInfo, effect, locale, mount, signal, View } from "nsh";
 import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
@@ -29,6 +29,7 @@ import {
 import { SettingsView } from "./src/SettingsView";
 import {
   languageSetting,
+  applyLanguageSetting,
   loadLanguageSetting,
   setLanguageSetting,
   t,
@@ -78,7 +79,9 @@ function App() {
   let modelPrefsReady = false;
   void (async () => {
     appearance.set(await loadAppearance());
-    languageSetting.set(await loadLanguageSetting());
+    const lang = await loadLanguageSetting();
+    languageSetting.set(lang);
+    applyLanguageSetting(lang);
     modelPrefs.set(await loadModelPrefs());
     modelPrefsReady = true;
     const saved = await loadPersisted();
@@ -343,7 +346,7 @@ function App() {
     );
     let assistantId: string | null = null;
     const nowTime = () =>
-      new Date().toLocaleTimeString("en-US", {
+      new Date().toLocaleTimeString(locale(), {
         hour: "numeric",
         minute: "2-digit",
       });
@@ -437,7 +440,7 @@ function App() {
         ? ({ ok: true } as const)
         : await ensureOpenCode();
       if (!availability.ok) {
-        agentNote.set(t("OpenCode unavailable: {reason}", { reason: availability.reason }));
+        agentNote.set(t("OpenCode unavailable: %{reason}", { reason: availability.reason }));
         finalizeReasoning();
         landAssistant(
           `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,

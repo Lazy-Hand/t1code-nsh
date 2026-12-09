@@ -2,7 +2,7 @@ import { colorScheme, signal, Text, View, WebView } from "nsh";
 import { Button, DiffView, Tab, Tabs } from "nsh/base";
 import { type Project } from "./data";
 import { Icon } from "./Icon";
-import { t } from "./i18n";
+import { t, type TranslationKey } from "./i18n";
 import { TerminalPane } from "./TerminalPane";
 import { diffStats } from "./workspace";
 
@@ -87,7 +87,7 @@ export function DetailsCard(props: {
   );
 }
 
-const PICKER_ROWS: { icon: string; label: string; shortcut: string; tab?: RightTab }[] = [
+const PICKER_ROWS: { icon: string; label: TranslationKey; shortcut: string; tab?: RightTab }[] = [
   { icon: "globe", label: "Browser", shortcut: "B", tab: "preview" },
   { icon: "terminal", label: "Terminal", shortcut: "T", tab: "terminal" },
   { icon: "folder", label: "Files", shortcut: "F", tab: "files" },

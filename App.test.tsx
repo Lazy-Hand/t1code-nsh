@@ -137,19 +137,11 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     thoughtPreviewLine,
     toolInputDetail,
   } = await import("./src/agent");
-  const { resolveLocaleSetting, t: tr, languageSetting } = await import(
-    "./src/i18n"
-  );
-  expect(resolveLocaleSetting("zh", [])).toBe("zh");
-  expect(resolveLocaleSetting("system", ["zh-CN"])).toBe("zh");
-  expect(resolveLocaleSetting("system", ["de-DE"])).toBe("de");
-  expect(resolveLocaleSetting("system", ["zh-Hant-TW"])).toBe("en");
-  expect(resolveLocaleSetting("system", ["xx-YY"])).toBe("en");
-  expect(resolveLocaleSetting("en", ["de-DE"])).toBe("en");
-  languageSetting.set("zh");
+  const { t: tr, setLanguageSetting } = await import("./src/i18n");
+  setLanguageSetting("zh");
   expect(tr("Search")).toBe("搜索");
-  expect(tr("{count} changed files", { count: 3 })).toBe("3 个已更改文件");
-  languageSetting.set("en");
+  expect(tr("%{count} changed files", { count: 3 })).toBe("3 个已更改文件");
+  setLanguageSetting("en");
   expect(tr("Search")).toBe("Search");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
