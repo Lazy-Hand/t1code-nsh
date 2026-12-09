@@ -307,6 +307,12 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <Select
                       class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
                       trigger={
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">
@@ -492,6 +498,12 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <Select
                       class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
                       trigger={
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">

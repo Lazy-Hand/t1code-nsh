@@ -295,6 +295,14 @@ const ZH: Record<string, string> = {
   "System": "跟随系统",
   "Light": "浅色",
   "Dark": "深色",
+  "Approval": "待批准",
+  "Declined": "已拒绝",
+  "Done": "完成",
+  "Expired": "已过期",
+  "Favorites": "收藏",
+  "Search settings": "搜索设置",
+  "Waiting for approval": "等待批准",
+  "System default follows your browser or OS language.": "系统默认跟随浏览器或操作系统的语言。",
 };
 
 /** Translate an English source string; {name} placeholders interpolate from vars. */
