@@ -143,6 +143,11 @@ export function TerminalPane(props: {
     terminal = ref;
     if (started || !terminal) return;
     started = true;
+    // Focus so the emulator draws its block cursor and keys go to
+    // the shell (original focuses the terminal when the drawer opens).
+    try {
+      terminal.focus();
+    } catch {}
     void (async () => {
       try {
         const broker = await brokerPath();
@@ -221,6 +226,7 @@ export function TerminalPane(props: {
       ) : null}
       <Terminal
         accessibilityLabel="Terminal"
+        cursorClass="bg-foreground/60"
         ref={startTerminal}
         fontFamily={props.fontFamily}
         fontSize={props.fontSize}
