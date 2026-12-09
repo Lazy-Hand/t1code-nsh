@@ -212,6 +212,39 @@ export function ThreadView(props: {
     if (props.thread.status !== "running") stopping.set(false);
   });
   const terminalOpen = signal(false);
+  // Multi-terminal panes per thread (original groups, max 4):
+  // one shell per pane, all mounted while the drawer is open.
+  type PaneState = {
+    ids: string[];
+    active: string;
+    orientation: "row" | "column";
+  };
+  const panesByThread = signal<Record<string, PaneState>>({});
+  const newPaneId = () =>
+    `p-${Date.now()}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const paneStateOf = (tid: string): PaneState =>
+    panesByThread()[tid] ??
+    { ids: [`p-${tid}-1`], active: `p-${tid}-1`, orientation: "row" };
+  const setPaneState = (tid: string, s: PaneState) =>
+    panesByThread.set({ ...panesByThread(), [tid]: s });
+  const addPane = (orientation: "row" | "column") => {
+    const tid = props.thread.id;
+    const cur = paneStateOf(tid);
+    if (cur.ids.length >= 4) return;
+    const id = newPaneId();
+    setPaneState(tid, { ids: [...cur.ids, id], active: id, orientation });
+  };
+  const closeActivePane = () => {
+    const tid = props.thread.id;
+    const cur = paneStateOf(tid);
+    if (cur.ids.length <= 1) {
+      const id = newPaneId();
+      setPaneState(tid, { ...cur, ids: [id], active: id });
+      return;
+    }
+    const ids = cur.ids.filter((x) => x !== cur.active);
+    setPaneState(tid, { ...cur, ids, active: ids[ids.length - 1] });
+  };
   // Drawer height: original default 280, min 180, max 75% of the
   // window (further capped so header+composer keep room).
   const drawerHeight = signal(280);
@@ -909,7 +942,7 @@ export function ThreadView(props: {
         <View
           testID="terminal-drawer"
           class="border-t border-border"
-          style={{ height: drawerHeight() }}
+          style={{ height: drawerHeight(), position: "relative" }}
         >
           <View
             class="h-[6px]"
@@ -939,12 +972,74 @@ export function ThreadView(props: {
               dragState = null;
             }}
           />
-          <TerminalPane
-            note="Shell in a PTY (python broker) — resize follows the pane"
-            fontFamily={props.terminalFontFamily}
-            fontSize={props.terminalFontSize}
-            cwd={props.project.path}
-          />
+          <View
+            class={`flex-1 min-h-0 ${
+              paneStateOf(props.thread.id).orientation === "column"
+                ? "flex-col"
+                : "flex-row"
+            }`}
+          >
+            {paneStateOf(props.thread.id).ids.map((id) => (
+              <View
+                testID="terminal-pane"
+                class="flex-1 min-w-0 min-h-0"
+                onPress={() => {
+                  const tid = props.thread.id;
+                  const cur = paneStateOf(tid);
+                  if (cur.active !== id) {
+                    setPaneState(tid, { ...cur, active: id });
+                  }
+                }}
+              >
+                <TerminalPane
+                  note="Shell in a PTY (python broker) — resize follows the pane"
+                  fontFamily={props.terminalFontFamily}
+                  fontSize={props.terminalFontSize}
+                  cwd={props.project.path}
+                  toolbar={false}
+                  active={id === paneStateOf(props.thread.id).active}
+                />
+              </View>
+            ))}
+          </View>
+          <View
+            style={{ position: "absolute", top: 12, right: 8, zIndex: 20 }}
+            class="flex-row items-center rounded-md border border-border/80 bg-background shadow-xs overflow-hidden"
+          >
+            <Button
+              class="size-7 items-center justify-center hover:bg-accent"
+              accessibilityLabel={t("Split Terminal Horizontally")}
+              onPress={() => addPane("row")}
+            >
+              <Icon name="square-split-horizontal" size={14} />
+            </Button>
+            <View class="w-px h-4 bg-border/80" />
+            <Button
+              class="size-7 items-center justify-center hover:bg-accent"
+              accessibilityLabel={t("Split Terminal Vertically")}
+              onPress={() => addPane("column")}
+            >
+              <Icon name="square-split-vertical" size={14} />
+            </Button>
+            <View class="w-px h-4 bg-border/80" />
+            <Button
+              class="size-7 items-center justify-center hover:bg-accent"
+              accessibilityLabel={t("New Terminal")}
+              onPress={() =>
+                addPane(paneStateOf(props.thread.id).orientation)
+              }
+            >
+              <Icon name="plus" size={14} />
+            </Button>
+            <View class="w-px h-4 bg-border/80" />
+            <Button
+              class="size-7 items-center justify-center hover:bg-accent"
+              accessibilityLabel={t("Close Terminal")}
+              onPress={closeActivePane}
+            >
+              <Icon name="trash-2" size={14} />
+            </Button>
+          </View>
         </View>
       ) : null}
     </View>

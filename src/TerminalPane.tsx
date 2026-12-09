@@ -121,6 +121,10 @@ export function TerminalPane(props: {
   fontFamily?: string;
   fontSize?: number;
   cwd?: string;
+  /** Show the restart/close toolbar (false inside multi-pane drawer). */
+  toolbar?: boolean;
+  /** Focus this pane when it becomes the active one. */
+  active?: boolean;
 }) {
   let terminal: TerminalRef | null = null;
   let started = false;
@@ -214,9 +218,11 @@ export function TerminalPane(props: {
     started = true;
     // Focus so the emulator draws its block cursor and keys go to
     // the shell (original focuses the terminal when the drawer opens).
-    try {
-      terminal.focus();
-    } catch {}
+    if (props.active !== false) {
+      try {
+        terminal.focus();
+      } catch {}
+    }
     void launch();
   };
   const restartShell = () => {
@@ -241,6 +247,13 @@ export function TerminalPane(props: {
     bufferedInput = [];
   };
   effect(() => {
+    if (props.active && terminal) {
+      try {
+        terminal.focus();
+      } catch {}
+    }
+  });
+  effect(() => {
     return () => {
       try {
         shell?.kill();
@@ -250,7 +263,8 @@ export function TerminalPane(props: {
   });
   return (
     <View class="flex-1" style={{ position: "relative" }}>
-      <View
+      {props.toolbar !== false ? (
+        <View
           style={{ position: "absolute", top: 8, right: 8, zIndex: 20 }}
           class="flex-row items-center rounded-md border border-border/80 bg-background shadow-xs overflow-hidden"
         >
@@ -269,7 +283,8 @@ export function TerminalPane(props: {
           >
             <Icon name="x" size={14} />
           </Button>
-      </View>
+        </View>
+      ) : null}
       {failed() ? (
         <Text class="text-xs text-muted-foreground px-2 pt-1.5">
           {t(

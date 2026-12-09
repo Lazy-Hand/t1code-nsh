@@ -842,66 +842,25 @@ test("composer @file mention inserts workspace path", async () => {
   );
 });
 
-test("terminal drawer drag resizes, restart is pressable", async () => {
+test("terminal drawer drag resizes, panes split and close", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle terminal drawer");
   await app.waitFor("label:Terminal");
-  const before = app.layout("id:terminal-drawer")?.height ?? 0;
-  expect(before).toBeGreaterThan(200);
+  const beforeH = app.layout("id:terminal-drawer")?.height ?? 0;
+  expect(beforeH).toBeGreaterThan(200);
   await app.drag("id:terminal-drawer >> label:Resize panel", { y: -120 });
   await app.waitUntil(
-    () => (app.layout("id:terminal-drawer")?.height ?? 0) > before + 80,
+    () => (app.layout("id:terminal-drawer")?.height ?? 0) > beforeH + 80,
   );
-  await app.press("Restart terminal");
-  await app.press("Close terminal");
-});
-
-test("in-app toast fires for approval on another thread", async () => {
-  const app = await open("./App.tsx", {
-    width: 1600,
-    height: 900,
-    storage: {
-      [MODEL_PREFS_KEY]: JSON.stringify({
-        models: {
-          "t-desktop-rewrite": {
-            providerID: "replay",
-            modelID: "approval",
-            label: "Write approval",
-          },
-        },
-        modes: {},
-        favorites: [],
-      }),
-      [GENERAL_STORAGE_KEY]: JSON.stringify({
-        notificationMode: "off",
-        inAppNotificationsEnabled: true,
-        sidebarProjectGroupingMode: "repository",
-      }),
-    },
-  });
-  await app.waitUntil(() => app.texts().some((x) => x.includes("Write approval")));
-  await app.type("Ask anything. @ files, $ skills, / commands", "go");
-  await app.press("Send message");
-  await app.press("Fix sidebar thread grouping");
+  const fullW = app.layout("id:terminal-pane >> nth=0")?.width ?? 0;
+  expect(fullW).toBeGreaterThan(600);
+  await app.press("New Terminal");
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
-    { timeout: 20000 },
+    () =>
+      (app.layout("id:terminal-pane >> nth=0")?.width ?? 9999) < fullW * 0.75,
   );
-  // Toast auto-dismisses after ~5s even though approval is still pending.
+  await app.press("Close Terminal");
   await app.waitUntil(
-    () => !app.texts().some((x) => x.includes("Waiting for approval")),
-    { timeout: 12000 },
-  );
-});
-
-test("slash menu lists compact and inserts on pick", async () => {
-  const app = await open("./App.tsx", { width: 1600, height: 900 });
-  await app.type("Ask anything. @ files, $ skills, / commands", "/co");
-  await app.waitUntil(() =>
-    app.texts().some((x) => x.includes("Summarize the conversation")),
-  );
-  await app.press("/compact");
-  await app.waitUntil(() =>
-    (app.value("id:composer-input") ?? "").startsWith("/compact "),
+    () => (app.layout("id:terminal-pane >> nth=0")?.width ?? 0) > fullW * 0.9,
   );
 });

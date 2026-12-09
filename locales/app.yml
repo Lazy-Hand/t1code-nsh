@@ -701,3 +701,15 @@ _version: 2
 "Conversation compacted":
   en: "Conversation compacted"
   zh: "对话已压缩"
+"Split Terminal Horizontally":
+  en: "Split Terminal Horizontally"
+  zh: "横向分屏终端"
+"Split Terminal Vertically":
+  en: "Split Terminal Vertically"
+  zh: "纵向分屏终端"
+"New Terminal":
+  en: "New Terminal"
+  zh: "新建终端"
+"Close Terminal":
+  en: "Close Terminal"
+  zh: "关闭终端"

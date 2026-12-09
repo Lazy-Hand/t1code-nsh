@@ -316,9 +316,11 @@ streaming verified by the user via nsh run.
   below the composer, full pane width, default height 280,
   no border box or heading note (note only on spawn failure).
   Deviation: drag-resize (PanResponder handle, height
-  persisted, min 180 / max 75% viewport) and restart/close
-  toolbar added; multi-terminal split/new sessions not yet —
-  one shell per pane.
+  persisted, min 180 / max 75% viewport) done; multi-terminal
+  panes added as a single group (max 4) with horizontal/
+  vertical split toggle, new, and close-active (last pane
+  close recreates it), shells die when the drawer unmounts
+  (original keeps them mounted per thread).
   Follow-up (i18n): language setting mirrors the original
   (packages/contracts default "en", gt.config locale list
   en+de/es/fr/ja/ko/pl/pt-BR/ru/sv/zh, native names and
