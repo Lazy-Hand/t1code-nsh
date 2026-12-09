@@ -54,9 +54,13 @@ never silently fake it or quietly drop it.
 - `src/workspace.ts` — real file tree (`fs/promises`) + `git diff HEAD`;
   demo fallback on error. `src/persistence.ts` — threads + OpenCode session
   ids in NSH `Storage` key `t1code-nsh.threads.v1`.
-- Terminal tab is a spawned shell over pipes (echo added by the panel),
-  not a PTY; full-screen programs will look wrong (Rust PTY nshm is the
-  follow-up). `nsh.json` `capabilities` grants exact binaries
+- Terminal (drawer + right-panel tab) runs in a real PTY via a python3
+  broker (`src/TerminalPane.tsx` writes `pty-broker.py` into the data
+  dir and spawns `/usr/bin/python3`; resize arrives as an RS-prefixed
+  control line). Rust nshm PTY is not viable yet: JS module/class
+  exports from app crates fail to load on the macOS dev host (only UI
+  components register there; headless works). Pipe-shell spawn is the
+  fallback when python3 is unavailable (web target). `nsh.json` `capabilities` grants exact binaries
   (opencode/git//bin/zsh), read+write on the two project roots,
   loopback http only — keep it that way. Declaring a `capabilities` block
   also removes default grants: `windows: true` and `application: true`

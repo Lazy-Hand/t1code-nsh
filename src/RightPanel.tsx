@@ -113,6 +113,7 @@ export function RightColumn(props: {
   terminalFontSize: number;
   htmlPreviewMaxWidth?: number;
   diffColorScheme: string;
+  cwd?: string;
 }) {
   return (
     <View class="flex-1 bg-background">
@@ -239,9 +240,10 @@ export function RightColumn(props: {
           ) : props.tab === "terminal" ? (
             <View class="flex-1 px-3 py-3">
               <TerminalPane
-                note="Shell over pipes (not a PTY) — full-screen programs may look wrong"
+                note="Shell in a PTY (python broker) — resize follows the pane"
                 fontFamily={props.terminalFontFamily}
                 fontSize={props.terminalFontSize}
+                cwd={props.cwd}
               />
             </View>
           ) : (

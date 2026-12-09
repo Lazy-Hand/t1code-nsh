@@ -293,3 +293,22 @@ streaming verified by the user via nsh run.
   Verified: headless 10/10, macOS App.test 7/7, macOS Replay
   showcase probe screenshots (inline approval, thought expand,
   landed answer; probe removed).
+  Follow-up (PTY terminal): the drawer/right-pane terminal now
+  runs under a real PTY via a python3 stdlib broker (written to
+  the app data dir, spawned as /usr/bin/python3, added to
+  capabilities): forks $SHELL -i on a pty slave with controlling
+  tty, relays bytes, resize via an RS-prefixed control line
+  from Terminal onResize. Rust nshm path is blocked: on the
+  macOS dev host only UI components from app crates are
+  registered, JS module/class exports fail to load ("only
+  registered native modules...", reproduced on 0.8.1; headless
+  runner works). Falls back to the previous pipe shell, then
+  demo lines. Verified: standalone broker (tty = /dev/ttysNNN,
+  stty size follows resize magic, vim fullscreen renders and
+  quits cleanly) and a macOS probe screenshot (zsh + theme
+  prompt in the project cwd). Deviations: broker spawns
+  python3 (not available on web target -> pipe/demo fallback
+  there); stdin/stdout are decoded UTF-8 by the host spawn
+  layer, so invalid byte sequences may mangle; resize magic
+  is in-band on stdin (a literal RS+RESIZE line in pasted
+  input would be intercepted).

@@ -1,50 +1,229 @@
-import { Text, View } from "nsh";
+import { effect, Text, View } from "nsh";
 import { spawn } from "process";
 import { Terminal, type TerminalRef } from "nsh/base";
+import { homedir } from "os";
+import { mkdir, writeFile } from "fs/promises";
 import { demoTerminalLines } from "./data";
 
 /**
- * A terminal over a spawned shell through pipes (not a PTY): typed input is
- * echoed here because a piped shell does not echo it, and full-screen
- * programs will look wrong. Spawn failure falls back to demo lines.
+ * PTY broker (python3 stdlib): forks the shell onto a real pty slave
+ * (controlling tty, winsize set), relays stdin/stdout bytes between
+ * the app pipe and the pty master. Resize arrives as a magic control
+ * line on stdin (RS byte + "RESIZE:COLSxROWS") intercepted here
+ * instead of reaching the program. NSH cannot allocate a pty itself
+ * and its Rust modules do not load on the macOS dev host, so the
+ * broker runs as a child process. Falls back to a plain pipe shell
+ * (with manual echo), then to demo lines.
  */
-export function TerminalPane(props: { note: string; fontFamily?: string; fontSize?: number }) {
+const PTY_BROKER = `
+import os, pty, select, sys, fcntl, termios, struct, signal
+NL = bytes([10])
+MAGIC = bytes([30]) + b"RESIZE:"
+def set_winsize(fd, cols, rows):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+def main():
+    cols = int(os.environ.get("PTY_COLS", "80"))
+    rows = int(os.environ.get("PTY_ROWS", "24"))
+    master, slave = pty.openpty()
+    set_winsize(master, cols, rows)
+    pid = os.fork()
+    if pid == 0:
+        os.close(master)
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        os.dup2(slave, 0)
+        os.dup2(slave, 1)
+        os.dup2(slave, 2)
+        if slave > 2:
+            os.close(slave)
+        env = dict(os.environ)
+        if not env.get("TERM"):
+            env["TERM"] = "xterm-256color"
+        shell = env.get("SHELL", "/bin/zsh")
+        try:
+            os.execvpe(shell, [shell, "-i"], env)
+        except Exception:
+            os._exit(127)
+    os.close(slave)
+    os.set_blocking(master, False)
+    os.set_blocking(0, False)
+    pending = b""
+    status = 1
+    while True:
+        try:
+            ready, _, _ = select.select([0, master], [], [], 0.2)
+        except (OSError, ValueError):
+            break
+        if 0 in ready:
+            try:
+                data = os.read(0, 65536)
+            except OSError:
+                data = b""
+            if not data:
+                break
+            pending += data
+            while NL in pending:
+                line, pending = pending.split(NL, 1)
+                if line.startswith(MAGIC):
+                    try:
+                        txt = line[len(MAGIC):].decode("ascii", "ignore").strip()
+                        c_part, r_part = txt.split("x")
+                        set_winsize(master, int(c_part), int(r_part))
+                    except Exception:
+                        pass
+                    continue
+                os.write(master, line + NL)
+            if pending and not MAGIC.startswith(pending):
+                os.write(master, pending)
+                pending = b""
+        if master in ready:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            try:
+                os.write(1, data)
+            except OSError:
+                break
+    try:
+        os.kill(pid, signal.SIGHUP)
+    except OSError:
+        pass
+    try:
+        _, st = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(st)
+        status = code if isinstance(code, int) and code >= 0 else 1
+    except Exception:
+        pass
+    sys.exit(status)
+main()
+`;
+
+function brokerPath(): Promise<string> {
+  const proc = (globalThis as { process?: { dataDir?: string } }).process;
+  const home = homedir();
+  const base =
+    proc?.dataDir ||
+    (home ? `${home}/Library/Application Support/com.example.t1codensh` : ".");
+  const dir = `${base}/pty`;
+  return mkdir(dir, { recursive: true }).then(async () => {
+    const path = `${dir}/pty-broker.py`;
+    await writeFile(path, PTY_BROKER);
+    return path;
+  });
+}
+
+export function TerminalPane(props: {
+  note: string;
+  fontFamily?: string;
+  fontSize?: number;
+  cwd?: string;
+}) {
   let terminal: TerminalRef | null = null;
   let started = false;
   let shell: ReturnType<typeof spawn> | null = null;
+  let ptyMode = false;
+  let lastSize: { cols: number; rows: number } | null = null;
+  let bufferedInput: string[] = [];
+  const sendInput = (data: string) => {
+    if (!ptyMode) terminal?.write(data);
+    if (shell) {
+      try {
+        shell.write(data);
+      } catch {
+        // shell gone: echo above is all we can do (pipe mode)
+      }
+    } else {
+      bufferedInput.push(data);
+    }
+  };
   const startTerminal = (ref: TerminalRef) => {
     terminal = ref;
     if (started || !terminal) return;
     started = true;
-    try {
-      shell = spawn("/bin/zsh", [], { stdin: "pipe", lines: true });
-      shell.on("stdout", (line) => terminal?.write(`${line}\n`));
-      shell.on("stderr", (line) => terminal?.write(`${line}\n`));
-      shell.on("exit", (r) => {
-        terminal?.write(
-          `\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\n`,
-        );
-      });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      terminal.write(
-        `shell spawn unavailable (${message}); demo terminal:\n${demoTerminalLines}`,
-      );
-    }
+    void (async () => {
+      try {
+        const broker = await brokerPath();
+        shell = spawn("/usr/bin/python3", [broker], {
+          stdin: "pipe",
+          // Project paths are stored display-style ("~/..."); spawn
+          // needs a real directory or it fails with ENOENT.
+          cwd: (() => {
+            const home = homedir();
+            const cwd = props.cwd ?? null;
+            if (!cwd || !home) return cwd;
+            if (cwd === "~") return home;
+            return cwd.startsWith("~/") ? `${home}/${cwd.slice(2)}` : cwd;
+          })(),
+        });
+        ptyMode = true;
+        shell.on("stdout", (chunk) => terminal?.write(chunk));
+        shell.on("stderr", (chunk) => terminal?.write(chunk));
+        shell.on("exit", (r) => {
+          terminal?.write(
+            `\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\n`,
+          );
+        });
+        if (lastSize) {
+          try {
+            shell.write(`\u001eRESIZE:${lastSize.cols}x${lastSize.rows}\n`);
+          } catch {}
+        }
+        const queued = bufferedInput;
+        bufferedInput = [];
+        for (const data of queued) {
+          try {
+            shell.write(data);
+          } catch {}
+        }
+      } catch {
+        try {
+          shell = spawn("/bin/zsh", [], { stdin: "pipe", lines: true });
+          ptyMode = false;
+          shell.on("stdout", (line) => terminal?.write(`${line}\n`));
+          shell.on("stderr", (line) => terminal?.write(`${line}\n`));
+          shell.on("exit", (r) => {
+            terminal?.write(
+              `\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\n`,
+            );
+          });
+          const queued = bufferedInput;
+          bufferedInput = [];
+          for (const data of queued) sendInput(data);
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          terminal?.write(
+            `shell spawn unavailable (${message}); demo terminal:\n${demoTerminalLines}`,
+          );
+        }
+      }
+    })();
   };
+  effect(() => {
+    return () => {
+      try {
+        shell?.kill();
+      } catch {}
+      shell = null;
+    };
+  });
   return (
     <View class="flex-1 gap-2">
       <Text class="text-xs text-muted-foreground">{props.note}</Text>
       <Terminal
+        accessibilityLabel="Terminal"
         ref={startTerminal}
         fontFamily={props.fontFamily}
         fontSize={props.fontSize}
-        onData={(e) => {
-          terminal?.write(e.data);
-          try {
-            shell?.write(e.data);
-          } catch {
-            // shell gone: echo above is all we can do
+        onData={(e) => sendInput(e.data)}
+        onResize={(e) => {
+          lastSize = { cols: e.cols, rows: e.rows };
+          if (ptyMode) {
+            try {
+              shell?.write(`\u001eRESIZE:${e.cols}x${e.rows}\n`);
+            } catch {}
           }
         }}
         class="flex-1 border border-border"

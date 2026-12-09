@@ -71,7 +71,8 @@
         "/usr/local/bin/opencode",
         "/Users/lazyhand/.local/bin/opencode",
         "git",
-        "/bin/zsh"
+        "/bin/zsh",
+        "/usr/bin/python3"
       ]
     },
     "fs": {

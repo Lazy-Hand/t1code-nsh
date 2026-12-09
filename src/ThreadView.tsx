@@ -447,9 +447,10 @@ export function ThreadView(props: {
         <View class="h-[240px] border-t border-border px-6 pt-2 pb-2">
           <View class="w-full max-w-[736px] self-center flex-1">
             <TerminalPane
-              note="Shell over pipes (not a PTY) — full-screen programs may look wrong"
+              note="Shell in a PTY (python broker) — resize follows the pane"
               fontFamily={props.terminalFontFamily}
               fontSize={props.terminalFontSize}
+              cwd={props.project.path}
             />
           </View>
         </View>

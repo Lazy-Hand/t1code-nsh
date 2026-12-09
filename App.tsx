@@ -660,6 +660,7 @@ function App() {
               terminalFontSize={resolveFonts(appearance()).terminalSize}
               htmlPreviewMaxWidth={HTML_PREVIEW_WIDTH_PX[appearance().htmlPreviewWidth]}
               diffColorScheme={appearance().diffColorScheme}
+              cwd={selected().projectId ? (projects.find((p) => p.id === selected().projectId)?.path ?? "") : ""}
               onClose={() => columnOpen.set(false)}
             />
           </ResizablePanel>
