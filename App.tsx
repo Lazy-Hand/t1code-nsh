@@ -27,6 +27,12 @@ import {
   type ModelPrefs,
 } from "./src/persistence";
 import { SettingsView } from "./src/SettingsView";
+import {
+  languageSetting,
+  loadLanguageSetting,
+  setLanguageSetting,
+  t,
+} from "./src/i18n";
 import { ThreadView } from "./src/ThreadView";
 import {
   applyAppearance,
@@ -71,6 +77,7 @@ function App() {
   let modelPrefsReady = false;
   void (async () => {
     appearance.set(await loadAppearance());
+    languageSetting.set(await loadLanguageSetting());
     modelPrefs.set(await loadModelPrefs());
     modelPrefsReady = true;
     const saved = await loadPersisted();
@@ -316,7 +323,7 @@ function App() {
   const send = (text: string) => {
     const threadId = selectedId();
     const title = selected().title;
-    agentNote.set("OpenCode · connecting…");
+    agentNote.set(t("OpenCode · connecting…"));
     appendToThread(threadId, "user", text, "running");
     // The reasoning row lands first and doubles as the working row
     // (original: WorkingTimelineRow / live thought entry). It is
@@ -418,7 +425,7 @@ function App() {
         ? ({ ok: true } as const)
         : await ensureOpenCode();
       if (!availability.ok) {
-        agentNote.set(`OpenCode unavailable: ${availability.reason}`);
+        agentNote.set(t("OpenCode unavailable: {reason}", { reason: availability.reason }));
         finalizeReasoning();
         landAssistant(
           `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,
@@ -426,7 +433,7 @@ function App() {
         return;
       }
       agentNote.set(
-        isReplay ? "Replay (dev) · offline" : "OpenCode · connected",
+        isReplay ? t("Replay (dev) · offline") : t("OpenCode · connected"),
       );
       try {
         const reply = await promptOpenCodeStreaming(threadId, title, text, {
@@ -583,7 +590,7 @@ function App() {
                 onApprovalReply={replyApproval}
                 onToggleExpand={toggleExpand}
                 onStop={() => {
-                  agentNote.set("Stopping…");
+                  agentNote.set(t("Stopping…"));
                   void stopGeneration(selectedId());
                 }}
                 modelLabel={
@@ -677,7 +684,7 @@ function App() {
                 >
                   <Button
                     class="absolute inset-0 bg-black/30"
-                    accessibilityLabel="Close settings backdrop"
+                    accessibilityLabel={t("Close settings backdrop")}
                     onPress={() => settingsOpen.set(false)}
                   />
                   <View class="flex-1 items-center justify-center p-6">
@@ -687,6 +694,8 @@ function App() {
                     onChange={(patch) => appearance.set({ ...appearance(), ...patch })}
                     onRestoreDefaults={() => appearance.set(DEFAULT_APPEARANCE)}
                     onClose={() => settingsOpen.set(false)}
+                    language={languageSetting()}
+                    onLanguageChange={setLanguageSetting}
                   />
                     </View>
                   </View>

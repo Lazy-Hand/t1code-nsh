@@ -2,6 +2,7 @@ import { colorScheme, signal, Text, View, WebView } from "nsh";
 import { Button, DiffView, Tab, Tabs } from "nsh/base";
 import { type Project } from "./data";
 import { Icon } from "./Icon";
+import { t } from "./i18n";
 import { TerminalPane } from "./TerminalPane";
 import { diffStats } from "./workspace";
 
@@ -43,8 +44,8 @@ export function DetailsCard(props: {
   return (
     <View class="border border-border bg-card rounded-2xl shadow-md px-1.5 py-1.5 gap-0.5">
       <DetailRow icon="monitor-dot" label={props.project.name} />
-      <DetailRow icon="square-arrow-out-up-right" label="Open in editor" chevron />
-      <DetailRow icon="plus" label="Add project script" />
+      <DetailRow icon="square-arrow-out-up-right" label={t("Open in editor")} chevron />
+      <DetailRow icon="plus" label={t("Add project script")} />
       <View class="border-t border-border/60 my-1.5" />
       <DetailRow icon="git-branch" label={props.branch} chevron />
       {prsExpanded()
@@ -55,25 +56,25 @@ export function DetailsCard(props: {
       {props.prs.length ? (
         <Button
           class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
-          accessibilityLabel={prsExpanded() ? "Collapse pull requests" : "Expand pull requests"}
+          accessibilityLabel={prsExpanded() ? t("Collapse pull requests") : t("Expand pull requests")}
           onPress={() => prsExpanded.set(!prsExpanded())}
         >
           <Icon name={prsExpanded() ? "chevron-up" : "chevron-down"} size={15} />
           <Text class="flex-1 text-sm text-foreground">
-            {prsExpanded() ? "Collapse" : "Expand"}
+            {prsExpanded() ? t("Collapse") : t("Expand")}
           </Text>
         </Button>
       ) : null}
       <View class="border-t border-border/60 my-1.5" />
-      <DetailRow icon="git-commit-horizontal" label="Commit" chevron />
+      <DetailRow icon="git-commit-horizontal" label={t("Commit")} chevron />
       <Button
         class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
-        accessibilityLabel="Changes"
+        accessibilityLabel={t("Changes")}
         onPress={props.onOpenDiff}
       >
         <Icon name="file-diff" size={15} />
-        <Text class="text-sm text-foreground">Changes</Text>
-        <Text class="text-xs text-muted-foreground">vs origin/main</Text>
+        <Text class="text-sm text-foreground">{t("Changes")}</Text>
+        <Text class="text-xs text-muted-foreground">{t("vs origin/main")}</Text>
         <View class="flex-1" />
         <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
           +{diffStats(props.diffText).additions}
@@ -120,14 +121,14 @@ export function RightColumn(props: {
       <View class="flex-row items-center px-2 py-1.5">
         <Button
           class="size-8 items-center justify-center rounded-md hover:bg-accent"
-          accessibilityLabel="New panel tab"
+          accessibilityLabel={t("New panel tab")}
         >
           <Icon name="plus" size={15} />
         </Button>
         <View class="flex-1" />
         <Button
           class="size-8 items-center justify-center rounded-md hover:bg-accent"
-          accessibilityLabel="Close panel"
+          accessibilityLabel={t("Close panel")}
           onPress={props.onClose}
         >
           <Icon name="panel-right" size={15} />
@@ -135,17 +136,15 @@ export function RightColumn(props: {
       </View>
       {props.tab === null ? (
         <View class="flex-1 px-6 pt-16 gap-1">
-          <Text class="text-sm font-medium text-foreground text-center pb-3">
-            Open panel
-          </Text>
+          <Text class="text-sm font-medium text-foreground text-center pb-3">{t("Open panel")}</Text>
           {PICKER_ROWS.map((row) => (
             <Button
               class="flex-row items-center gap-2.5 rounded-md px-2 h-9 hover:bg-accent"
-              accessibilityLabel={row.label}
+              accessibilityLabel={t(row.label)}
               onPress={row.tab ? () => props.onSelectTab(row.tab as RightTab) : undefined}
             >
               <Icon name={row.icon} size={15} />
-              <Text class="flex-1 text-sm text-foreground">{row.label}</Text>
+              <Text class="flex-1 text-sm text-foreground">{t(row.label)}</Text>
               {row.label === "Browser" ? (
                 <Icon name="chevron-down" size={14} />
               ) : null}
@@ -201,7 +200,9 @@ export function RightColumn(props: {
               >
                 <WebView
                   class="flex-1 border border-border rounded-lg"
-                  html={"<html><body style='font-family: sans-serif; padding: 16px;'><h2>Preview</h2><p>HTML preview surface (demo page).</p><p>The HTML preview width setting caps this surface when the panel is wider than the chat column.</p></body></html>"}
+                  html={"<html><body style='font-family: sans-serif; padding: 16px;'><h2>Preview</h2><p>" + t("HTML preview surface (demo page).") + "</p><p>" +
+        t("The HTML preview width setting caps this surface when the panel is wider than the chat column.") +
+        "</p></body></html>"}
                 />
               </View>
             </View>

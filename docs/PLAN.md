@@ -317,3 +317,18 @@ streaming verified by the user via nsh run.
   no border box or heading note (note only on spawn failure).
   Deviation: no drag-resize handle or multi-terminal toolbar
   (split/new/kill) yet — one shell per pane at fixed height.
+  Follow-up (i18n): language setting mirrors the original
+  (packages/contracts default "en", gt.config locale list
+  en+de/es/fr/ja/ko/pl/pt-BR/ru/sv/zh, native names and
+  system resolution from client-runtime locales.ts; picker in
+  Settings > General > Display). NSH has no OS language API,
+  so "system" resolves to English; only en+zh catalogs ship
+  (zh from the original translations/zh.json by English-source
+  lookup, plus hand translations in matching terminology) —
+  the other nine locales are listed but fall back to English.
+  Keys are English source strings (gt-style); demo thread
+  content and demo-fallback replies stay English. NSH Select
+  renders nothing without a styled trigger, so both selects
+  got custom triggers (env-identification was invisibly broken
+  before); settings content remounts on zh<->en switch because
+  NSH branch content evaluates once at mount.

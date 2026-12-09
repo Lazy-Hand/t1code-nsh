@@ -1,6 +1,7 @@
 import { homedir } from "os";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
+import { t } from "./i18n";
 import {
   cancelReplayTurn,
   clearReplayCancel,
@@ -479,7 +480,7 @@ export function toolDisplayLabel(
   };
   const v = verbs[name];
   if (!v) return fallbackLabel;
-  const base = active ? v[0] : v[1];
+  const base = t(active ? v[0] : v[1]);
   if (detail && name !== "bash" && name !== "shell" && name !== "execute") {
     return `${base} ${detail}`;
   }

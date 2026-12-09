@@ -2,6 +2,7 @@ import { effect, signal, Text, View } from "nsh";
 import { spawn } from "process";
 import { Terminal, type TerminalRef } from "nsh/base";
 import { homedir } from "os";
+import { t } from "./i18n";
 import { mkdir, writeFile } from "fs/promises";
 
 /**
@@ -200,9 +201,12 @@ export function TerminalPane(props: {
         } catch (e) {
           failed.set(true);
           terminal?.write(
-            "Shell unavailable on this target.\r\n" +
-              "Desktop hosts only: the web target\r\n" +
-              "cannot spawn processes, so no PTY here.\r\n",
+            t("Shell unavailable on this target.") +
+              "\r\n" +
+              t("Desktop hosts only: the web target") +
+              "\r\n" +
+              t("cannot spawn processes, so no PTY here.") +
+              "\r\n",
           );
         }
       }
@@ -220,12 +224,13 @@ export function TerminalPane(props: {
     <View class="flex-1">
       {failed() ? (
         <Text class="text-xs text-muted-foreground px-2 pt-1.5">
-          Shell unavailable on this target — run the desktop app (nsh run)
-          for a PTY terminal
+          {t(
+            "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal",
+          )}
         </Text>
       ) : null}
       <Terminal
-        accessibilityLabel="Terminal"
+        accessibilityLabel={t("Terminal")}
         cursorClass="bg-foreground/60"
         ref={startTerminal}
         fontFamily={props.fontFamily}

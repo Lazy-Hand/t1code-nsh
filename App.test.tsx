@@ -136,6 +136,20 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     thoughtPreviewLine,
     toolInputDetail,
   } = await import("./src/agent");
+  const { resolveLocaleSetting, t: tr, languageSetting } = await import(
+    "./src/i18n"
+  );
+  expect(resolveLocaleSetting("zh", [])).toBe("zh");
+  expect(resolveLocaleSetting("system", ["zh-CN"])).toBe("zh");
+  expect(resolveLocaleSetting("system", ["de-DE"])).toBe("de");
+  expect(resolveLocaleSetting("system", ["zh-Hant-TW"])).toBe("en");
+  expect(resolveLocaleSetting("system", ["xx-YY"])).toBe("en");
+  expect(resolveLocaleSetting("en", ["de-DE"])).toBe("en");
+  languageSetting.set("zh");
+  expect(tr("Search")).toBe("搜索");
+  expect(tr("{count} changed files", { count: 3 })).toBe("3 个已更改文件");
+  languageSetting.set("en");
+  expect(tr("Search")).toBe("Search");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
     data: [
@@ -641,4 +655,22 @@ test("stop generation ends a replay turn without later text", async () => {
   } catch {}
   expect(app.texts().some((t) => t.includes("I added"))).toBe(false);
   await app.press("Send message");
+});
+
+test("language setting switches the UI to Chinese", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("General");
+  try {
+    await app.press("label:Language");
+  } catch {
+    await app.press("English");
+  }
+  await app.press("中文（简体）");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("通用")), {
+    timeout: 15000,
+  });
+  expect(app.texts().some((x) => x.includes("设置"))).toBe(true);
+  expect(app.texts().some((x) => x.includes("外观"))).toBe(true);
+  expect(app.texts().some((x) => x.includes("语言"))).toBe(true);
 });

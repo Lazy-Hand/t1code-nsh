@@ -5,6 +5,12 @@ import {
   ACCENTS,
   type AppearanceSettings,
 } from "./theme";
+import {
+  nativeLanguageName,
+  SUPPORTED_LOCALES,
+  SYSTEM_LANGUAGE,
+  t,
+} from "./i18n";
 
 interface NavEntry {
   id: string;
@@ -132,7 +138,7 @@ function FontRow(props: {
         <Input
           value={props.family}
           onChange={(e) => props.onFamily(e.value)}
-          placeholder="Default"
+          placeholder={t("Default")}
           class="text-sm px-2 py-1.5 border border-border rounded-md"
           accessibilityLabel={`${props.label} family`}
         />
@@ -153,12 +159,11 @@ export function SettingsView(props: {
   onChange: (patch: Partial<AppearanceSettings>) => void;
   onRestoreDefaults: () => void;
   onClose: () => void;
+  language: string;
+  onLanguageChange: (value: string) => void;
 }) {
   const section = signal("appearance");
   const query = signal("");
-  const activeLabel =
-    SECTIONS.find((s) => s.id === section())?.label ?? "Appearance";
-  const set = props.onChange;
   return (
     <View class="flex-1 bg-background flex-row">
       <View class="w-[256px] shrink-0 border-r border-border bg-sidebar">
@@ -168,9 +173,9 @@ export function SettingsView(props: {
             <Input
               value={query()}
               onChange={(e) => query.set(e.value)}
-              placeholder="Search settings"
+              placeholder={props.language ? t("Search settings") : t("Search settings")}
               class="flex-1 text-sm py-1.5"
-              accessibilityLabel="Search settings"
+              accessibilityLabel={t("Search settings")}
             />
             <View class="border border-border rounded px-1.5 py-0.5 bg-muted">
               <Text class="text-[10px] text-muted-foreground">/</Text>
@@ -179,22 +184,26 @@ export function SettingsView(props: {
         </View>
         <Scroll class="flex-1">
           <View class="px-2 pb-2 gap-0.5">
-            {SECTIONS.filter((s) =>
-              s.label.toLowerCase().includes(query().trim().toLowerCase()),
-            ).map((item) => {
+            {SECTIONS.filter((s) => {
+              const q = query().trim().toLowerCase();
+              return (
+                t(s.label).toLowerCase().includes(q) ||
+                s.label.toLowerCase().includes(q)
+              );
+            }).map((item) => {
               const selected = item.id === section();
               return (
                 <View class="gap-0.5">
                   {item.group ? (
                     <Text class="text-[11px] font-medium text-muted-foreground px-2.5 pt-3 pb-1">
-                      {item.group}
+                      {t(item.group)}
                     </Text>
                   ) : null}
                   <Button
                     class={`flex-row items-center gap-2.5 rounded-md px-2.5 h-8 ${
                       selected ? "bg-accent" : "hover:bg-accent/60"
                     }`}
-                    accessibilityLabel={item.label}
+                    accessibilityLabel={t(item.label)}
                     onPress={() => section.set(item.id)}
                   >
                     <Icon name={item.icon} size={16} />
@@ -205,7 +214,7 @@ export function SettingsView(props: {
                           : "text-foreground/80"
                       }`}
                     >
-                      {item.label}
+                      {t(item.label)}
                     </Text>
                   </Button>
                 </View>
@@ -214,49 +223,134 @@ export function SettingsView(props: {
           </View>
         </Scroll>
       </View>
+      {props.language === "zh" ? (
+        <SettingsContentZh
+          settings={props.settings}
+          onChange={props.onChange}
+          onRestoreDefaults={props.onRestoreDefaults}
+          onClose={props.onClose}
+          language={props.language}
+          onLanguageChange={props.onLanguageChange}
+          section={section}
+        />
+      ) : (
+        <SettingsContentEn
+          settings={props.settings}
+          onChange={props.onChange}
+          onRestoreDefaults={props.onRestoreDefaults}
+          onClose={props.onClose}
+          language={props.language}
+          onLanguageChange={props.onLanguageChange}
+          section={section}
+        />
+      )}
+    </View>
+  );
+}
+
+type SettingsContentProps = {
+  settings: AppearanceSettings;
+  onChange: (patch: Partial<AppearanceSettings>) => void;
+  onRestoreDefaults: () => void;
+  onClose: () => void;
+  language: string;
+  onLanguageChange: (value: string) => void;
+  section: () => string;
+};
+
+// Extracted so a language switch can remount the content subtree
+// (distinct component types below): NSH evaluates branch content
+// once at mount, so t() updates alone leave stale strings behind.
+function SettingsContent(props: SettingsContentProps) {
+  const set = props.onChange;
+  const section = props.section;
+  const activeLabel = () =>
+    t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
+  return (
       <Scroll class="flex-1">
         <View class="w-full max-w-[720px] self-center px-6 py-4 gap-6">
           <View class="flex-row items-center gap-2">
-            <Text class="text-sm text-muted-foreground">Settings</Text>
+            <Text class="text-sm text-muted-foreground">{t("Settings")}</Text>
             <Text class="text-sm text-muted-foreground">/</Text>
             <Text class="flex-1 text-sm font-medium text-foreground">
-              {activeLabel}
+              {activeLabel()}
             </Text>
             <Button
               class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
-              accessibilityLabel="Restore defaults"
+              accessibilityLabel={props.language ? t("Restore defaults") : t("Restore defaults")}
               onPress={props.onRestoreDefaults}
             >
               <Icon name="rotate-ccw" size={13} />
-              <Text class="text-xs text-foreground">Restore defaults</Text>
+              <Text class="text-xs text-foreground">{props.language ? t("Restore defaults") : t("Restore defaults")}</Text>
             </Button>
             <Button
               class="size-8 items-center justify-center rounded-md hover:bg-accent"
-              accessibilityLabel="Close settings"
+              accessibilityLabel={t("Close settings")}
               onPress={props.onClose}
             >
               <Icon name="x" size={16} />
             </Button>
           </View>
-          {section() === "appearance" ? (
+          {section() === "general" ? (
             <View class="gap-8">
               <View class="gap-3">
                 <Text class="text-base font-semibold text-foreground">
-                  Colors & themes
+                  {props.language ? t("Display") : t("Display")}
                 </Text>
+                <View class="border border-border rounded-xl px-4">
+                  <SettingRow
+                    first
+                    label={props.language ? t("Language") : t("Language")}
+                    description={t(
+                      "System default follows your browser or OS language.",
+                    )}
+                  >
+                    <Select
+                      class="w-full"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.language === SYSTEM_LANGUAGE
+                              ? t("System")
+                              : nativeLanguageName(props.language)}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.language}
+                      onChange={(e) => {
+                        if (e.value) props.onLanguageChange(e.value);
+                      }}
+                      items={[
+                        { value: SYSTEM_LANGUAGE, title: t("System") },
+                        ...SUPPORTED_LOCALES.map((l) => ({
+                          value: l,
+                          title: nativeLanguageName(l),
+                        })),
+                      ]}
+                      accessibilityLabel={t("Language")}
+                    />
+                  </SettingRow>
+                </View>
+              </View>
+            </View>
+          ) : section() === "appearance" ? (
+            <View class="gap-8">
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">{props.language ? t("Colors & themes") : t("Colors & themes")}</Text>
                 <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
                   <SegmentedOption
-                    label="System"
+                    label={props.language ? t("System") : t("System")}
                     selected={props.settings.mode === "system"}
                     onPress={() => set({ mode: "system" })}
                   />
                   <SegmentedOption
-                    label="Light"
+                    label={props.language ? t("Light") : t("Light")}
                     selected={props.settings.mode === "light"}
                     onPress={() => set({ mode: "light" })}
                   />
                   <SegmentedOption
-                    label="Dark"
+                    label={props.language ? t("Dark") : t("Dark")}
                     selected={props.settings.mode === "dark"}
                     onPress={() => set({ mode: "dark" })}
                   />
@@ -291,16 +385,16 @@ export function SettingsView(props: {
                   </Text>
                 </View>
                 <View class="flex-row items-center gap-3 pt-1">
-                  <Text class="text-sm text-foreground w-[110px]">Diff colors</Text>
+                  <Text class="text-sm text-foreground w-[110px]">{t("Diff colors")}</Text>
                   <View class="flex-row flex-1 border border-border rounded-lg bg-muted p-0.5 gap-0.5">
                     <SegmentedOption
-                      label="Red-green"
+                      label={t("Red-green")}
                       small
                       selected={props.settings.diffColorScheme === "red-green"}
                       onPress={() => set({ diffColorScheme: "red-green" })}
                     />
                     <SegmentedOption
-                      label="Blue-orange"
+                      label={t("Blue-orange")}
                       small
                       selected={props.settings.diffColorScheme === "blue-orange"}
                       onPress={() => set({ diffColorScheme: "blue-orange" })}
@@ -309,17 +403,15 @@ export function SettingsView(props: {
                 </View>
               </View>
               <View>
-                <Text class="text-base font-semibold text-foreground pb-1">
-                  Interface
-                </Text>
+                <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Interface") : t("Interface")}</Text>
                 <View class="border border-border rounded-xl px-4">
                   <SettingRow
                     first
-                    label="Contrast"
-                    description="Adjust the contrast of colors and borders across the interface."
+                    label={t("Contrast")}
+                    description={t("Adjust the contrast of colors and borders across the interface.")}
                   >
                     <SliderControl
-                      label="Contrast"
+                      label={t("Contrast")}
                       value={props.settings.contrast}
                       min={50}
                       max={200}
@@ -327,11 +419,11 @@ export function SettingsView(props: {
                     />
                   </SettingRow>
                   <SettingRow
-                    label="Glass opacity"
-                    description="Higher values make menus, dialogs, and the composer more solid."
+                    label={t("Glass opacity")}
+                    description={t("Higher values make menus, dialogs, and the composer more solid.")}
                   >
                     <SliderControl
-                      label="Glass opacity"
+                      label={t("Glass opacity")}
                       value={props.settings.glassOpacity}
                       min={40}
                       max={100}
@@ -340,65 +432,82 @@ export function SettingsView(props: {
                     />
                   </SettingRow>
                   <SettingRow
-                    label="Chat width"
-                    description="Set how wide messages and the composer can grow on large screens."
+                    label={t("Chat width")}
+                    description={t("Set how wide messages and the composer can grow on large screens.")}
                   >
                     <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label="Comfortable" small selected={props.settings.chatWidth === "comfortable"} onPress={() => set({ chatWidth: "comfortable" })} />
-                      <SegmentedOption label="Wide" small selected={props.settings.chatWidth === "wide"} onPress={() => set({ chatWidth: "wide" })} />
-                      <SegmentedOption label="Full" small selected={props.settings.chatWidth === "full"} onPress={() => set({ chatWidth: "full" })} />
+                      <SegmentedOption label={t("Comfortable")} small selected={props.settings.chatWidth === "comfortable"} onPress={() => set({ chatWidth: "comfortable" })} />
+                      <SegmentedOption label={t("Wide")} small selected={props.settings.chatWidth === "wide"} onPress={() => set({ chatWidth: "wide" })} />
+                      <SegmentedOption label={t("Full")} small selected={props.settings.chatWidth === "full"} onPress={() => set({ chatWidth: "full" })} />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="HTML preview width"
-                    description="Let HTML previews in a chat grow wider than its messages, which stay centered."
+                    label={t("HTML preview width")}
+                    description={t("Let HTML previews in a chat grow wider than its messages, which stay centered.")}
                   >
                     <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label="Chat" small selected={props.settings.htmlPreviewWidth === "chat"} onPress={() => set({ htmlPreviewWidth: "chat" })} />
-                      <SegmentedOption label="Wide" small selected={props.settings.htmlPreviewWidth === "wide"} onPress={() => set({ htmlPreviewWidth: "wide" })} />
-                      <SegmentedOption label="Full" small selected={props.settings.htmlPreviewWidth === "full"} onPress={() => set({ htmlPreviewWidth: "full" })} />
+                      <SegmentedOption label={t("Chat")} small selected={props.settings.htmlPreviewWidth === "chat"} onPress={() => set({ htmlPreviewWidth: "chat" })} />
+                      <SegmentedOption label={t("Wide")} small selected={props.settings.htmlPreviewWidth === "wide"} onPress={() => set({ htmlPreviewWidth: "wide" })} />
+                      <SegmentedOption label={t("Full")} small selected={props.settings.htmlPreviewWidth === "full"} onPress={() => set({ htmlPreviewWidth: "full" })} />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="Effort display"
-                    description="Show reasoning effort in the composer as its name, such as High, or as bars."
+                    label={t("Effort display")}
+                    description={t("Show reasoning effort in the composer as its name, such as High, or as bars.")}
                   >
                     <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label="Word" small selected={props.settings.effortDisplay === "label"} onPress={() => set({ effortDisplay: "label" })} />
-                      <SegmentedOption label="Bars" small selected={props.settings.effortDisplay === "bars"} onPress={() => set({ effortDisplay: "bars" })} />
+                      <SegmentedOption label={t("Word")} small selected={props.settings.effortDisplay === "label"} onPress={() => set({ effortDisplay: "label" })} />
+                      <SegmentedOption label={t("Bars")} small selected={props.settings.effortDisplay === "bars"} onPress={() => set({ effortDisplay: "bars" })} />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="Render math"
-                    description="Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable."
+                    label={t("Render math")}
+                    description={t("Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         testID="render-math-switch"
                         checked={props.settings.renderMath}
-                        accessibilityLabel="Render math"
+                        accessibilityLabel={t("Render math")}
                         onChange={(e) => set({ renderMath: e.checked })}
                       />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="Panel animations"
-                    description="Set how fast panels open and close."
+                    label={t("Panel animations")}
+                    description={t("Set how fast panels open and close.")}
                   >
                     <SliderControl
-                      label="Panel animation duration"
+                      label={t("Panel animation duration")}
                       value={props.settings.panelAnimationMs}
                       min={0}
                       max={400}
-                      format={(v) => (v === 0 ? "Off" : `${v}ms`)}
+                      format={(v) => (v === 0 ? t("Off") : `${v}ms`)}
                       onChange={(v) => set({ panelAnimationMs: v })}
                     />
                   </SettingRow>
                   <SettingRow
-                    label="Environment identification"
-                    description="Show Dev or Nightly artwork in the sidebar header."
+                    label={t("Environment identification")}
+                    description={t("Show Dev or Nightly artwork in the sidebar header.")}
                   >
                     <Select
+                      class="w-full"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {t(props.settings.environmentIdentification === "artwork"
+                              ? "Artwork"
+                              : props.settings.environmentIdentification === "nightly-artwork"
+                                ? "Nightly artwork"
+                                : props.settings.environmentIdentification === "dev-artwork"
+                                  ? "Dev artwork"
+                                  : props.settings.environmentIdentification === "pill"
+                                    ? "Version pill"
+                                    : "None")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
                       value={props.settings.environmentIdentification}
                       onChange={(e) =>
                         set({
@@ -406,24 +515,24 @@ export function SettingsView(props: {
                         })
                       }
                       items={[
-                        { value: "artwork", title: "Artwork" },
-                        { value: "nightly-artwork", title: "Nightly artwork" },
-                        { value: "dev-artwork", title: "Dev artwork" },
-                        { value: "pill", title: "Version pill" },
-                        { value: "none", title: "None" },
+                        { value: "artwork", title: t("Artwork") },
+                        { value: "nightly-artwork", title: t("Nightly artwork") },
+                        { value: "dev-artwork", title: t("Dev artwork") },
+                        { value: "pill", title: t("Version pill") },
+                        { value: "none", title: t("None") },
                       ]}
-                      accessibilityLabel="Environment identification"
+                      accessibilityLabel={t("Environment identification")}
                     />
                   </SettingRow>
                   <SettingRow
-                    label="Keep composer context"
-                    description="Keep branch and worktree controls below the composer after a thread starts."
+                    label={t("Keep composer context")}
+                    description={t("Keep branch and worktree controls below the composer after a thread starts.")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         testID="composer-context-switch"
                         checked={props.settings.composerContext}
-                        accessibilityLabel="Keep composer context visible in active threads"
+                        accessibilityLabel={t("Keep composer context visible in active threads")}
                         onChange={(e) => set({ composerContext: e.checked })}
                       />
                     </View>
@@ -431,14 +540,12 @@ export function SettingsView(props: {
                 </View>
               </View>
               <View>
-                <Text class="text-base font-semibold text-foreground pb-1">
-                  Typography
-                </Text>
+                <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Typography") : t("Typography")}</Text>
                 <View class="border border-border rounded-xl px-4">
                   <FontRow
                     first
-                    label="Interface font"
-                    description="Everything outside code blocks and the terminal."
+                    label={t("Interface font")}
+                    description={t("Everything outside code blocks and the terminal.")}
                     family={props.settings.fontSans}
                     onFamily={(v) => set({ fontSans: v })}
                     size={props.settings.interfaceSize}
@@ -449,8 +556,8 @@ export function SettingsView(props: {
                   {props.settings.separateFonts ? (
                     <View>
                       <FontRow
-                        label="Prompt font"
-                        description="Only the box you write prompts in. Mono works well here."
+                        label={t("Prompt font")}
+                        description={t("Only the box you write prompts in. Mono works well here.")}
                         family={props.settings.fontPrompt}
                         onFamily={(v) => set({ fontPrompt: v })}
                         size={props.settings.promptSize}
@@ -459,8 +566,8 @@ export function SettingsView(props: {
                         onSize={(v) => set({ promptSize: v })}
                       />
                       <FontRow
-                        label="Code font"
-                        description="Code blocks, diffs, and file previews."
+                        label={t("Code font")}
+                        description={t("Code blocks, diffs, and file previews.")}
                         family={props.settings.fontCode}
                         onFamily={(v) => set({ fontCode: v })}
                         size={props.settings.codeSize}
@@ -469,8 +576,8 @@ export function SettingsView(props: {
                         onSize={(v) => set({ codeSize: v })}
                       />
                       <FontRow
-                        label="Terminal font"
-                        description="Terminal output, independent from code blocks and diffs."
+                        label={t("Terminal font")}
+                        description={t("Terminal output, independent from code blocks and diffs.")}
                         family={props.settings.fontTerminal}
                         onFamily={(v) => set({ fontTerminal: v })}
                         size={props.settings.terminalSize}
@@ -481,8 +588,8 @@ export function SettingsView(props: {
                     </View>
                   ) : (
                     <FontRow
-                      label="Monospace font"
-                      description="Code blocks, diffs, file previews, and the terminal."
+                      label={t("Monospace font")}
+                      description={t("Code blocks, diffs, file previews, and the terminal.")}
                       family={props.settings.fontCode}
                       onFamily={(v) => set({ fontCode: v })}
                       size={props.settings.codeSize}
@@ -492,65 +599,86 @@ export function SettingsView(props: {
                     />
                   )}
                   <SettingRow
-                    label="Wrap code"
-                    description="Wrap long lines in code blocks, diffs, and file previews by default."
+                    label={t("Wrap code")}
+                    description={t("Wrap long lines in code blocks, diffs, and file previews by default.")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         checked={props.settings.wordWrap}
-                        accessibilityLabel="Wrap code, diffs, and file previews by default"
+                        accessibilityLabel={t("Wrap code, diffs, and file previews by default")}
                         onChange={(e) => set({ wordWrap: e.checked })}
                       />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="Separate fonts"
-                    description="Set the prompt, code, and terminal fonts separately instead of one monospace font."
+                    label={t("Separate fonts")}
+                    description={t("Set the prompt, code, and terminal fonts separately instead of one monospace font.")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         checked={props.settings.separateFonts}
-                        accessibilityLabel="Separate fonts"
+                        accessibilityLabel={t("Separate fonts")}
                         onChange={(e) => set({ separateFonts: e.checked })}
                       />
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label="Font smoothing"
-                    description="Use thinner grayscale text smoothing instead of the macOS default."
+                    label={t("Font smoothing")}
+                    description={t("Use thinner grayscale text smoothing instead of the macOS default.")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         checked={props.settings.fontSmoothing}
-                        accessibilityLabel="Font smoothing"
+                        accessibilityLabel={t("Font smoothing")}
                         onChange={(e) => set({ fontSmoothing: e.checked })}
                       />
                     </View>
                   </SettingRow>
                 </View>
                 <Text class="text-xs text-muted-foreground pt-3">
-                  Panel animation duration, interface font size and font
-                  smoothing are stored, but NSH has no global switch for
-                  them yet. Custom theme import/editor from the original
-                  is not ported — accent presets above cover the built-in
-                  color choices.
+                  {t("Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.")}
                 </Text>
               </View>
             </View>
           ) : (
             <View class="gap-2 py-4">
               <Text class="text-base font-semibold text-foreground">
-                {activeLabel}
+                {activeLabel()}
               </Text>
               <Text class="text-sm text-muted-foreground">
-                Not implemented yet — this milestone only wires the
-                Appearance settings. Everything else on this page is a
-                visual placeholder.
+                {t("Not implemented yet — this milestone only wires the Appearance settings. Everything else on this page is a visual placeholder.")}
               </Text>
             </View>
           )}
         </View>
       </Scroll>
-    </View>
+  );
+}
+
+function SettingsContentZh(props: SettingsContentProps) {
+  return (
+    <SettingsContent
+      settings={props.settings}
+      onChange={props.onChange}
+      onRestoreDefaults={props.onRestoreDefaults}
+      onClose={props.onClose}
+      language={props.language}
+      onLanguageChange={props.onLanguageChange}
+      section={props.section}
+    />
+  );
+}
+
+function SettingsContentEn(props: SettingsContentProps) {
+  return (
+    <SettingsContent
+      settings={props.settings}
+      onChange={props.onChange}
+      onRestoreDefaults={props.onRestoreDefaults}
+      onClose={props.onClose}
+      language={props.language}
+      onLanguageChange={props.onLanguageChange}
+      section={props.section}
+    />
   );
 }

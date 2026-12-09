@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Button, TitleBar } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
+import { t } from "./i18n";
 
 function IconButton(props: {
   icon: string;
@@ -38,9 +39,7 @@ function renderStatusRight(thread: Thread) {
     return (
       <View class="flex-row items-center gap-1 shrink-0">
         <Icon name="shield-alert" size={12} color="#d97706" />
-        <Text class="text-[11px] font-medium" style={{ color: "#d97706" }}>
-          Approval
-        </Text>
+        <Text class="text-[11px] font-medium" style={{ color: "#d97706" }}>{t("Approval")}</Text>
       </View>
     );
   }
@@ -48,9 +47,7 @@ function renderStatusRight(thread: Thread) {
     return (
       <View class="flex-row items-center gap-1 shrink-0">
         <Icon name="circle-check" size={12} color="#16a34a" />
-        <Text class="text-[11px] font-medium" style={{ color: "#16a34a" }}>
-          Done
-        </Text>
+        <Text class="text-[11px] font-medium" style={{ color: "#16a34a" }}>{t("Done")}</Text>
       </View>
     );
   }
@@ -92,25 +89,25 @@ export function Sidebar(props: {
         class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-2"
         style={{ backgroundColor: envTint(props.envMode, props.envIsDev) }}
       >
-        <IconButton icon="panel-left" label="Toggle sidebar" />
+        <IconButton icon="panel-left" label={t("Toggle sidebar")} />
         <Text class="text-[15px] font-semibold text-sidebar-foreground">
           t1code-nsh
         </Text>
         {props.envMode === "pill" ? (
           <View class="border border-border rounded-full px-1.5 py-0.5 bg-background">
             <Text class="text-[10px] font-medium text-foreground">
-              {props.envIsDev ? "Dev" : (props.envVersion ?? "Release")}
+              {props.envIsDev ? t("Dev") : (props.envVersion ?? t("Release"))}
             </Text>
           </View>
         ) : null}
       </TitleBar>
       <View class="flex-row items-center px-3 py-2 gap-1">
         <Icon name="search" size={16} />
-        <Text class="flex-1 text-sm text-muted-foreground">Search</Text>
-        <IconButton icon="folder-plus" label="Add project" />
+        <Text class="flex-1 text-sm text-muted-foreground">{t("Search")}</Text>
+        <IconButton icon="folder-plus" label={t("Add project")} />
         <Button
           class="size-8 items-center justify-center rounded-md hover:bg-accent"
-          accessibilityLabel="New thread"
+          accessibilityLabel={t("New thread")}
           onPress={props.onNewThread}
         >
           <Icon name="square-pen" size={16} />
@@ -172,19 +169,19 @@ export function Sidebar(props: {
         </View>
       ) : null}
       <View class="flex-row items-center px-3 py-1.5">
-        <Text class="flex-1 text-xs text-muted-foreground">Settled</Text>
+        <Text class="flex-1 text-xs text-muted-foreground">{t("Settled")}</Text>
         <Text class="text-xs text-muted-foreground">
           {props.threads.filter((t) => t.status === "idle").length}
         </Text>
         <Icon name="chevron-right" size={12} />
       </View>
       <View class="flex-row items-center justify-between px-3 py-1.5 border-t border-sidebar-border">
-        <IconButton icon="settings" label="Settings" onPress={props.onOpenSettings} />
-        <IconButton icon="package" label="Packages" />
-        <IconButton icon="git-branch" label="Source control" />
-        <IconButton icon="history" label="History" />
-        <IconButton icon="chart-column" label="Usage" />
-        <IconButton icon="rotate-cw" label="Refresh" />
+        <IconButton icon="settings" label={t("Settings")} onPress={props.onOpenSettings} />
+        <IconButton icon="package" label={t("Packages")} />
+        <IconButton icon="git-branch" label={t("Source control")} />
+        <IconButton icon="history" label={t("History")} />
+        <IconButton icon="chart-column" label={t("Usage")} />
+        <IconButton icon="rotate-cw" label={t("Refresh")} />
       </View>
     </View>
   );

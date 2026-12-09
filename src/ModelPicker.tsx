@@ -11,6 +11,7 @@ import {
   type PermissionMode,
 } from "./agent";
 import { Icon } from "./Icon";
+import { t } from "./i18n";
 import { REPLAY_PROVIDER } from "./replay";
 
 function favoriteKey(sel: ModelSelection): string {
@@ -99,7 +100,7 @@ export function ModelPicker(props: {
           class={`size-9 items-center justify-center rounded-lg ${
             effectiveRail() === "favorites" ? "bg-accent" : "hover:bg-accent"
           }`}
-          accessibilityLabel="Favorites"
+          accessibilityLabel={t("Favorites")}
           onPress={() => rail.set("favorites")}
         >
           <Icon name="star" size={17} color="#d97706" />
@@ -122,7 +123,7 @@ export function ModelPicker(props: {
         <View class="flex-1" />
         <Button
           class="size-9 items-center justify-center rounded-lg hover:bg-accent"
-          accessibilityLabel="Add provider"
+          accessibilityLabel={t("Add provider")}
         >
           <Icon name="plus" size={17} />
         </Button>
@@ -133,31 +134,32 @@ export function ModelPicker(props: {
           <Input
             value={query()}
             onChange={(e) => query.set(e.value)}
-            placeholder="Search models..."
+            placeholder={t("Search models...")}
             class="flex-1 text-sm"
-            accessibilityLabel="Search models"
+            accessibilityLabel={t("Search models")}
           />
         </View>
         <Scroll class="flex-1">
           <View class="p-1.5 gap-0.5">
             {serverDone() && catalog()?.offline ? (
               <Text class="text-xs text-muted-foreground px-2 pt-2">
-                {`Server unavailable — replay models work offline.${catalog()?.offlineReason ? ` (${catalog()!.offlineReason})` : ""}`}
+                {t("Server unavailable — replay models work offline.{reasonSuffix}", {
+                  reasonSuffix: catalog()?.offlineReason
+                    ? ` (${catalog()!.offlineReason})`
+                    : "",
+                })}
               </Text>
             ) : null}
             {error() && !catalog() ? (
               <View class="px-2 py-3 gap-1">
-                <Text class="text-sm text-foreground">Models unavailable</Text>
+                <Text class="text-sm text-foreground">{t("Models unavailable")}</Text>
                 <Text class="text-xs text-muted-foreground">{error()}</Text>
                 <Text class="text-xs text-muted-foreground">
-                  Start a chat first so the OpenCode server is running,
-                  then reopen this picker.
+                  {t("Start a chat first so the OpenCode server is running, then reopen this picker.")}
                 </Text>
               </View>
             ) : !catalog() ? (
-              <Text class="text-sm text-muted-foreground px-2 py-3">
-                Loading models…
-              </Text>
+              <Text class="text-sm text-muted-foreground px-2 py-3">{t("Loading models…")}</Text>
             ) : (
               visibleProviders()
                 .filter(
@@ -220,7 +222,7 @@ export function ModelPicker(props: {
                           </Button>
                           <Button
                             class="size-8 items-center justify-center rounded-md hover:bg-accent shrink-0"
-                            accessibilityLabel={`Favorite ${model.label}`}
+                            accessibilityLabel={t("Favorite {label}", { label: model.label })}
                             onPress={() => props.onToggleFavorite(key)}
                           >
                             <Icon
@@ -237,7 +239,7 @@ export function ModelPicker(props: {
             {catalog() && !error() ? (
               <Text class="text-xs text-muted-foreground px-2 py-2">
                 {effectiveRail() === "favorites"
-                  ? "Star a model to pin it here."
+                  ? t("Star a model to pin it here.")
                   : visibleProviders().find((p) => p.id === effectiveRail())
                       ?.name}
               </Text>
@@ -248,7 +250,7 @@ export function ModelPicker(props: {
           <View class="flex-1" />
           <Button
             class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
-            accessibilityLabel="Permission mode"
+            accessibilityLabel={t("Permission mode")}
             onPress={() => {
               const next =
                 MODE_ORDER[
@@ -263,13 +265,13 @@ export function ModelPicker(props: {
               size={14}
             />
             <Text class="text-xs text-foreground">
-              {PERMISSION_MODE_LABELS[props.permissionMode]}
+              {t(PERMISSION_MODE_LABELS[props.permissionMode])}
             </Text>
             <Icon name="chevron-up" size={13} />
           </Button>
           <Button
             class="size-8 items-center justify-center rounded-md hover:bg-accent"
-            accessibilityLabel="Close model picker"
+            accessibilityLabel={t("Close model picker")}
             onPress={props.onClose}
           >
             <Icon name="x" size={15} />

@@ -5,6 +5,7 @@ import { Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
 import { TerminalPane } from "./TerminalPane";
 import { thoughtPreviewLine, type ModelSelection, type PermissionMode } from "./agent";
+import { t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
 
@@ -33,7 +34,7 @@ function ChangedFilesCard(props: {
     <View class="w-full border border-border bg-card rounded-xl px-4 py-3 gap-2">
       <View class="flex-row items-center gap-2">
         <Text class="text-sm font-medium text-foreground">
-          {props.changed.count} changed files
+          {t("{count} changed files", { count: props.changed.count })}
         </Text>
         <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
           +{props.changed.additions}
@@ -44,11 +45,11 @@ function ChangedFilesCard(props: {
         <View class="flex-1" />
         <Button
           class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
-          accessibilityLabel="Open diff"
+          accessibilityLabel={t("Open diff")}
           onPress={props.onOpenDiff}
         >
           <Icon name="file-diff" size={14} />
-          <Text class="text-xs text-foreground">Open diff</Text>
+          <Text class="text-xs text-foreground">{t("Open diff")}</Text>
         </Button>
       </View>
       <View class="flex-row items-center gap-1.5">
@@ -153,20 +154,20 @@ export function ThreadView(props: {
         <Text class="flex-1 text-sm font-medium text-foreground">
           {props.thread.title}
         </Text>
-        <IconButton icon="play" label="Run commands" />
+        <IconButton icon="play" label={t("Run commands")} />
         <IconButton
           icon="square-menu"
-          label="Toggle thread details"
+          label={t("Toggle thread details")}
           onPress={props.onToggleDetails}
         />
         <IconButton
           icon="panel-bottom"
-          label="Toggle terminal drawer"
+          label={t("Toggle terminal drawer")}
           onPress={() => terminalOpen.set(!terminalOpen())}
         />
         <IconButton
           icon="panel-right"
-          label="Toggle right panel"
+          label={t("Toggle right panel")}
           onPress={props.onToggleRightPanel}
         />
       </View>
@@ -249,43 +250,41 @@ export function ThreadView(props: {
                   />
                   <Text class="text-xs text-muted-foreground">
                     {item().approvalState === "expired"
-                      ? "Expired"
+                      ? t("Expired")
                       : item().approvalState === "reject"
-                        ? "Declined"
+                        ? t("Declined")
                         : item().approvalState === "session"
-                          ? "Approved for session"
-                          : "Approved once"}
+                          ? t("Approved for session")
+                          : t("Approved once")}
                   </Text>
                 </View>
               ) : (
                 <View style={{ marginLeft: 30 }} class="gap-1 pt-1">
                   <View class="flex-row items-center gap-1">
                     <Icon name="shield" size={12} color="#d97706" />
-                    <Text class="text-xs" style={{ color: "#d97706" }}>
-                      Waiting for approval
-                    </Text>
+                    <Text class="text-xs" style={{ color: "#d97706" }}>{t("Waiting for approval")}</Text>
                   </View>
                   <View class="flex-row flex-wrap items-center gap-2 pt-1">
                     <Button
                       class="h-8 px-3 rounded-md border border-border items-center justify-center hover:bg-accent"
-                      accessibilityLabel="Decline"
+                      accessibilityLabel={t("Decline")}
                       onPress={() => props.onApprovalReply(item().id, "reject")}
                     >
-                      <Text class="text-sm text-foreground">Decline</Text>
+                      <Text class="text-sm text-foreground">{t("Decline")}</Text>
                     </Button>
                     <Button
                       class="h-8 px-3 rounded-md border border-border items-center justify-center hover:bg-accent"
-                      accessibilityLabel="Always allow this session"
+                      accessibilityLabel={t("Always allow this session")}
                       onPress={() => props.onApprovalReply(item().id, "session")}
                     >
-                      <Text class="text-sm text-foreground">Always allow this session</Text>
+                      <Text class="text-sm text-foreground">{t("Always allow this session")}</Text>
                     </Button>
                     <Button
                       class="h-8 px-3 rounded-md bg-primary items-center justify-center"
-                      accessibilityLabel="Approve"
+                      accessibilityLabel={t("Approve")}
                       onPress={() => props.onApprovalReply(item().id, "once")}
                     >
-                      <Text class="text-sm font-medium text-primary-foreground">Approve</Text>
+                      <Text class="text-sm font-medium text-primary-foreground">{t("Approve")}</Text>
                     </Button>
                   </View>
                 </View>
@@ -298,10 +297,10 @@ export function ThreadView(props: {
                 accessibilityLabel={
                   item().expanded
                     ? item().active
-                      ? "Thinking"
-                      : "Thought"
+                      ? t("Thinking")
+                      : t("Thought")
                     : thoughtPreviewLine(item().text) ||
-                      (item().active ? "Thinking" : "Thought")
+                      (item().active ? t("Thinking") : t("Thought"))
                 }
                 onPress={() => props.onToggleExpand(item().id)}
               >
@@ -311,10 +310,10 @@ export function ThreadView(props: {
                 <Text class="flex-1 text-sm text-muted-foreground">
                   {item().expanded
                     ? item().active
-                      ? "Thinking"
-                      : "Thought"
+                      ? t("Thinking")
+                      : t("Thought")
                     : thoughtPreviewLine(item().text) ||
-                      (item().active ? "Thinking" : "Thought")}
+                      (item().active ? t("Thinking") : t("Thought"))}
                 </Text>
               </Button>
               {item().expanded && item().text ? (
@@ -352,14 +351,14 @@ export function ThreadView(props: {
             <View class="pb-1">
               <Button
                 class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
-                accessibilityLabel={item().label ?? "Tool call"}
+                accessibilityLabel={item().label ?? t("Tool call")}
                 onPress={() => props.onToggleExpand(item().id)}
               >
                 <View class="w-6 shrink-0 items-center justify-center">
                   <Icon name={workIconForName(item().toolName ?? item().label)} size={16} />
                 </View>
                 <Text class="flex-1 text-sm text-muted-foreground">
-                  {item().label ?? "Tool call"}
+                  {item().label ?? t("Tool call")}
                 </Text>
                 {item().toolStatus === "running" || item().toolStatus === "pending" ? (
                   <Text class="text-xs text-muted-foreground">{item().toolStatus}</Text>
@@ -417,19 +416,19 @@ export function ThreadView(props: {
                 <View class="flex-row items-center gap-2 pt-1.5">
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel="Copy message"
+                    accessibilityLabel={t("Copy message")}
                   >
                     <Icon name="copy" size={14} />
                   </Button>
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel="Fork thread"
+                    accessibilityLabel={t("Fork thread")}
                   >
                     <Icon name="git-fork" size={14} />
                   </Button>
                   <Button
                     class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel="Undo"
+                    accessibilityLabel={t("Undo")}
                   >
                     <Icon name="undo-2" size={14} />
                   </Button>
@@ -476,7 +475,7 @@ export function ThreadView(props: {
               onSubmit={send}
               submitBehavior="submit"
               multiline
-              placeholder="Ask anything. @ files, $ skills, / commands"
+              placeholder={t("Ask anything. @ files, $ skills, / commands")}
               class="text-[15px] min-h-7"
               style={{
                 fontFamily: props.promptFontFamily,
@@ -484,12 +483,12 @@ export function ThreadView(props: {
               }}
             />
             <View class="flex-row items-center h-8">
-              <IconButton icon="paperclip" label="Attach file" />
+              <IconButton icon="paperclip" label={t("Attach file")} />
               <View class="flex-1" />
               <View class="flex-row items-center gap-1 px-1">
                 <Button
                   class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
-                  accessibilityLabel="Model picker"
+                  accessibilityLabel={t("Model picker")}
                   onPress={() => pickerOpen.set(!pickerOpen())}
                 >
                   <Icon name="asterisk" size={16} color="#c2410c" />
@@ -497,7 +496,7 @@ export function ThreadView(props: {
                 </Button>
                 {props.thread.status === "running" &&
                 props.effortDisplay === "label" ? (
-                  <Text class="text-sm text-muted-foreground">High</Text>
+                  <Text class="text-sm text-muted-foreground">{t("High")}</Text>
                 ) : props.thread.status === "running" ? (
                   <View class="flex-row items-end gap-[3px] px-1">
                     <View class="w-[3px] rounded-full bg-foreground/70" style={{ height: 6 }} />
@@ -506,12 +505,12 @@ export function ThreadView(props: {
                   </View>
                 ) : null}
               </View>
-              <IconButton icon="mic" label="Dictate" />
+              <IconButton icon="mic" label={t("Dictate")} />
               {props.thread.status === "running" ? (
                 <Button
                   class="size-8 items-center justify-center rounded-full"
                   style={{ backgroundColor: "#ef4444" }}
-                  accessibilityLabel={stopping() ? "Stopping" : "Stop generation"}
+                  accessibilityLabel={stopping() ? t("Stopping") : t("Stop generation")}
                   onPress={() => {
                     stopping.set(true);
                     props.onStop();
@@ -524,7 +523,7 @@ export function ThreadView(props: {
                   class={`size-8 items-center justify-center rounded-full ${
                     draft().trim().length > 0 ? "bg-primary" : "bg-muted"
                   }`}
-                  accessibilityLabel="Send message"
+                  accessibilityLabel={t("Send message")}
                   onPress={send}
                 >
                   <Icon
