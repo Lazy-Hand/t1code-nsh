@@ -135,7 +135,6 @@ export function ThreadView(props: {
     draft.set("");
     props.onSend(text);
   };
-  const hasDraft = draft().trim().length > 0;
   // NOTE: no consts derived from props here. NSH components run once;
   // read props.* directly at each JSX use site so updates follow along.
   return (
@@ -534,7 +533,7 @@ export function ThreadView(props: {
               ) : (
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${
-                    hasDraft ? "bg-primary" : "bg-muted"
+                    draft().trim().length > 0 ? "bg-primary" : "bg-muted"
                   }`}
                   accessibilityLabel="Send message"
                   onPress={send}
@@ -542,7 +541,7 @@ export function ThreadView(props: {
                   <Icon
                     name="arrow-up"
                     size={16}
-                    color={hasDraft ? "#ffffff" : "#8e8e93"}
+                    color={draft().trim().length > 0 ? "#ffffff" : "#8e8e93"}
                   />
                 </Button>
               )}
