@@ -321,8 +321,7 @@ streaming verified by the user via nsh run.
   (packages/contracts default "en", gt.config locale list
   en+de/es/fr/ja/ko/pl/pt-BR/ru/sv/zh, native names and
   system resolution from client-runtime locales.ts; picker in
-  Settings > General > Display). NSH has no OS language API,
-  so "system" resolves to English; only en+zh catalogs ship
+  Settings > General > Display). Only en+zh catalogs ship
   (zh from the original translations/zh.json by English-source
   lookup, plus hand translations in matching terminology) —
   the other nine locales are listed but fall back to English.
