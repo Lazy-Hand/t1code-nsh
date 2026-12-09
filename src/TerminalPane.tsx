@@ -1,9 +1,8 @@
-import { effect, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import { spawn } from "process";
 import { Terminal, type TerminalRef } from "nsh/base";
 import { homedir } from "os";
 import { mkdir, writeFile } from "fs/promises";
-import { demoTerminalLines } from "./data";
 
 /**
  * PTY broker (python3 stdlib): forks the shell onto a real pty slave
@@ -127,6 +126,7 @@ export function TerminalPane(props: {
   let ptyMode = false;
   let lastSize: { cols: number; rows: number } | null = null;
   let bufferedInput: string[] = [];
+  const failed = signal(false);
   const sendInput = (data: string) => {
     if (!ptyMode) terminal?.write(data);
     if (shell) {
@@ -163,7 +163,7 @@ export function TerminalPane(props: {
         shell.on("stderr", (chunk) => terminal?.write(chunk));
         shell.on("exit", (r) => {
           terminal?.write(
-            `\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\n`,
+            `\r\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\r\n`,
           );
         });
         if (lastSize) {
@@ -182,20 +182,22 @@ export function TerminalPane(props: {
         try {
           shell = spawn("/bin/zsh", [], { stdin: "pipe", lines: true });
           ptyMode = false;
-          shell.on("stdout", (line) => terminal?.write(`${line}\n`));
-          shell.on("stderr", (line) => terminal?.write(`${line}\n`));
+          shell.on("stdout", (line) => terminal?.write(`${line}\r\n`));
+          shell.on("stderr", (line) => terminal?.write(`${line}\r\n`));
           shell.on("exit", (r) => {
             terminal?.write(
-              `\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\n`,
+              `\r\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\r\n`,
             );
           });
           const queued = bufferedInput;
           bufferedInput = [];
           for (const data of queued) sendInput(data);
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
+          failed.set(true);
           terminal?.write(
-            `shell spawn unavailable (${message}); demo terminal:\n${demoTerminalLines}`,
+            "Shell unavailable on this target.\r\n" +
+              "Desktop hosts only: the web target\r\n" +
+              "cannot spawn processes, so no PTY here.\r\n",
           );
         }
       }
@@ -211,7 +213,11 @@ export function TerminalPane(props: {
   });
   return (
     <View class="flex-1 gap-2">
-      <Text class="text-xs text-muted-foreground">{props.note}</Text>
+      <Text class="text-xs text-muted-foreground">
+        {failed()
+          ? "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal"
+          : props.note}
+      </Text>
       <Terminal
         accessibilityLabel="Terminal"
         ref={startTerminal}

@@ -38,7 +38,7 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   // SquareMenu toggles the details popover, PanelRight the third column.
   await app.press("Toggle terminal drawer");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Shell in a PTY")),
+    () => app.texts().some((t) => t.includes("Shell in a PTY") || t.includes("Shell unavailable")),
     { timeout: 15000 },
   );
   await app.press("Toggle terminal drawer");
@@ -55,7 +55,7 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   );
   await app.press("text:Terminal");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Shell in a PTY")),
+    () => app.texts().some((t) => t.includes("Shell in a PTY") || t.includes("Shell unavailable")),
     { timeout: 15000 },
   );
   await app.press("text:Files");
