@@ -144,6 +144,10 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     buildV1Parts,
     buildV2Prompt,
     isTextAttachment,
+    parseSlashCommand,
+    parseSlashCommands,
+    parseSkills,
+    skillMentionsOf,
   } = await import("./src/agent");
   const { t: tr, setLanguageSetting, formatDuration } = await import(
     "./src/i18n"
@@ -368,6 +372,13 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   expect(isTextAttachment("text/plain", "a.txt")).toBe(true);
   expect(isTextAttachment("application/octet-stream", "a.md")).toBe(true);
   expect(isTextAttachment("image/png", "a.png")).toBe(false);
+  expect(parseSlashCommands({ data: [{ name: "review", description: "review changes" }, { name: "compact" }] })[0].name).toBe("compact");
+  expect(parseSlashCommands({ data: [{ name: "review", description: "review changes" }] }).length).toBe(2);
+  expect(parseSkills({ data: [{ id: "z", name: "zeta" }, { id: "a", name: "alpha" }] }).map((s) => s.id)).toEqual(["a", "z"]);
+  expect(parseSlashCommand("/review branch x")).toEqual({ name: "review", args: "branch x" });
+  expect(parseSlashCommand("hello")).toBeNull();
+  expect(skillMentionsOf("use $frontend-doctor please")).toEqual(["frontend-doctor"]);
+  expect(skillMentionsOf("costs $5 and $10")).toEqual([]);
   const v2Text = buildV2Prompt("hi", [
     { name: "note.txt", mime: "text/plain", size: 5, textContent: "hello body" },
   ]);
@@ -880,5 +891,17 @@ test("in-app toast fires for approval on another thread", async () => {
   await app.waitUntil(
     () => !app.texts().some((x) => x.includes("Waiting for approval")),
     { timeout: 12000 },
+  );
+});
+
+test("slash menu lists compact and inserts on pick", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.type("Ask anything. @ files, $ skills, / commands", "/co");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Summarize the conversation")),
+  );
+  await app.press("/compact");
+  await app.waitUntil(() =>
+    (app.value("id:composer-input") ?? "").startsWith("/compact "),
   );
 });

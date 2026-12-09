@@ -379,3 +379,19 @@ streaming verified by the user via nsh run.
   stored value only, toggle mirrors the original). All
   settings Switches now styled (NSH Switch renders nothing
   unstyled — appearance switches were invisibly broken).
+  Follow-up (composer $skills//commands): slash menu from
+  the server command list (v2 /api/command, v1 /command;
+  built-in /compact always prepended per original
+  COMPACT_SLASH_COMMAND) and $skill menu from /api/skill
+  (v2 only; v1 has no skill list in the SDK mirrored).
+  Sending a bare "/name args" routes to the session command
+  endpoint (v2 /api/session/{id}/command {name,text}; v1
+  {command,arguments}); /compact uses the compact/summarize
+  endpoints; goal pause/clear swallows "No goal is set"
+  like the original. $mentions filter to known skill ids
+  and ride the v2 prompt skills field ($ tokens stay in
+  text). Deviations: lists fetched without the location
+  object param (server-cwd scoped; client encoding of the
+  object param not replicated); compact completion lands
+  as "Conversation compacted" text instead of a compaction
+  timeline item; v1 skills menu unavailable.

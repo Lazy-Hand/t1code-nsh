@@ -11,7 +11,10 @@ import {
   setPermissionMode,
   stopGeneration,
   toolDisplayLabel,
+  fetchSlashData,
   type AttachmentInput,
+  type SkillEntry,
+  type SlashCommand,
   type PermissionRequest,
 } from "./src/agent";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
@@ -88,6 +91,18 @@ function App() {
   const drafts = signal<Record<string, string>>({});
   const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
   const stopMarks = new Set<string>();
+  const slashData = signal<{ commands: SlashCommand[]; skills: SkillEntry[] }>({
+    commands: [],
+    skills: [],
+  });
+  effect(() => {
+    // Touch selected() so this reloads per thread; the agent caches
+    // per app run, so repeat selections are free.
+    void selected().projectId;
+    void fetchSlashData()
+      .then((d) => slashData.set(d))
+      .catch(() => {});
+  });
   const general = signal<GeneralSettings>({ ...DEFAULT_GENERAL_SETTINGS });
   const updateGeneral = (patch: Partial<GeneralSettings>) => {
     general.set({ ...general(), ...patch });
@@ -812,6 +827,8 @@ function App() {
                   })
                 }
                 files={files()}
+                slashCommands={slashData().commands}
+                skills={slashData().skills}
                 onStop={() => {
                   stopMarks.add(selected().id);
                   agentNote.set(t("Stopping…"));

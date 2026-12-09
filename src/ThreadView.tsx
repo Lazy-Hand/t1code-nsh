@@ -18,6 +18,8 @@ import {
   isTextAttachment,
   thoughtPreviewLine,
   type AttachmentInput,
+  type SkillEntry,
+  type SlashCommand,
   type ModelSelection,
   type PermissionMode,
 } from "./agent";
@@ -192,6 +194,8 @@ export function ThreadView(props: {
   attachments: AttachmentInput[];
   onAttachmentsChange: (list: AttachmentInput[]) => void;
   files: string[];
+  slashCommands: SlashCommand[];
+  skills: SkillEntry[];
   onStop: () => void;
   modelLabel: string;
   modelSelection: ModelSelection | null;
@@ -246,8 +250,49 @@ export function ThreadView(props: {
     if (!m) return;
     props.onDraftChange(props.draft.slice(0, m.start) + "@" + path + " ");
   };
+  const slashOf = (): string | null => {
+    const m = /^\/([^\s]*)$/.exec(props.draft);
+    return m ? m[1].toLowerCase() : null;
+  };
+  const slashMatches = (): SlashCommand[] => {
+    const q = slashOf();
+    return q === null
+      ? []
+      : props.slashCommands
+          .filter((c) => c.name.toLowerCase().includes(q))
+          .slice(0, 8);
+  };
+  const skillOf = (): string | null => {
+    const m = /(?:^|\s)\$([^\s$]*)$/.exec(props.draft);
+    return m ? m[1] : null;
+  };
+  const skillMatches = (): SkillEntry[] => {
+    const q = skillOf();
+    if (q === null) return [];
+    const lq = q.toLowerCase();
+    return props.skills
+      .filter(
+        (s) =>
+          s.id.toLowerCase().includes(lq) || s.name.toLowerCase().includes(lq),
+      )
+      .slice(0, 8);
+  };
+  const insertSkill = (id: string) => {
+    const m = /(?:^|\s)\$([^\s$]*)$/.exec(props.draft);
+    if (!m) return;
+    const start = props.draft.length - m[1].length - 1;
+    props.onDraftChange(props.draft.slice(0, start) + "$" + id + " ");
+  };
   const send = () => {
-    // Enter picks the first @mention match instead of sending.
+    // Enter picks the first slash/skill/@mention match instead of sending.
+    if (slashOf() !== null && slashMatches().length) {
+      props.onDraftChange("/" + slashMatches()[0].name + " ");
+      return;
+    }
+    if (skillOf() !== null && skillMatches().length) {
+      insertSkill(skillMatches()[0].id);
+      return;
+    }
     const mention = mentionOf();
     if (mention) {
       const first = mentionFiles()[0];
@@ -592,6 +637,66 @@ export function ThreadView(props: {
           class="w-full self-center gap-2"
           style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
         >
+          {slashOf() !== null && slashMatches().length ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {slashMatches().map((c) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"/" + c.name}
+                    onPress={() => props.onDraftChange("/" + c.name + " ")}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"/" + c.name}
+                    </Text>
+                    {c.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {c.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {skillOf() !== null && skillMatches().length ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {skillMatches().map((s) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"$" + s.id}
+                    onPress={() => insertSkill(s.id)}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"$" + s.id}
+                    </Text>
+                    {s.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {s.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
           {mentionOf() && mentionFiles().length ? (
             <View
               style={{

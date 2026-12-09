@@ -698,3 +698,6 @@ _version: 2
 "Notifications are unavailable on this platform. Sound only is still available.":
   en: "Notifications are unavailable on this platform. Sound only is still available."
   zh: "此平台不支持通知。仍可选择“仅声音”。"
+"Conversation compacted":
+  en: "Conversation compacted"
+  zh: "对话已压缩"

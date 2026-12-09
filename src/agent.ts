@@ -1470,6 +1470,133 @@ export function applySseEventV2(
   }
 }
 
+export interface SlashCommand {
+  name: string;
+  description?: string;
+}
+
+export interface SkillEntry {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+/** Client-side built-in (original COMPACT_SLASH_COMMAND). */
+export const COMPACT_COMMAND: SlashCommand = {
+  name: "compact",
+  description: "Summarize the conversation and reduce context usage",
+};
+
+/** Parse a command-list payload (v2 {data:[...]} or v1 array), compact first. */
+export function parseSlashCommands(payload: unknown): SlashCommand[] {
+  const arr = Array.isArray(payload)
+    ? payload
+    : (asRecord(payload)?.data as unknown[] | undefined);
+  const out: SlashCommand[] = [COMPACT_COMMAND];
+  const seen = new Set([COMPACT_COMMAND.name]);
+  if (Array.isArray(arr)) {
+    for (const entry of arr) {
+      const rec = asRecord(entry);
+      const name = typeof rec?.name === "string" ? rec.name.trim() : "";
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const description =
+        typeof rec?.description === "string" && rec.description.trim()
+          ? rec.description.trim()
+          : undefined;
+      out.push({ name, ...(description ? { description } : {}) });
+    }
+  }
+  return out;
+}
+
+/** Parse a skill-list payload, sorted by display name like the original. */
+export function parseSkills(payload: unknown): SkillEntry[] {
+  const arr = Array.isArray(payload)
+    ? payload
+    : (asRecord(payload)?.data as unknown[] | undefined);
+  const out: SkillEntry[] = [];
+  if (Array.isArray(arr)) {
+    for (const entry of arr) {
+      const rec = asRecord(entry);
+      const id = typeof rec?.id === "string" ? rec.id.trim() : "";
+      if (!id) continue;
+      const name =
+        typeof rec?.name === "string" && rec.name.trim() ? rec.name.trim() : id;
+      const description =
+        typeof rec?.description === "string" && rec.description.trim()
+          ? rec.description.trim()
+          : undefined;
+      out.push({ id, name, ...(description ? { description } : {}) });
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+let slashCache: { commands: SlashCommand[]; skills: SkillEntry[] } | null = null;
+let slashInFlight: Promise<{ commands: SlashCommand[]; skills: SkillEntry[] }> | null =
+  null;
+
+/**
+ * Slash commands + skills for the composer menus. Lists come from the
+ * server (v2 /api/command + /api/skill; v1 /command only — no v1 skill
+ * list endpoint in the SDK we mirror). Cached per app run; failures
+ * leave just the built-in compact command and are not cached.
+ */
+export function fetchSlashData(): Promise<{
+  commands: SlashCommand[];
+  skills: SkillEntry[];
+}> {
+  if (slashCache) return Promise.resolve(slashCache);
+  if (slashInFlight) return slashInFlight;
+  slashInFlight = (async () => {
+    const fallback = { commands: [COMPACT_COMMAND], skills: [] as SkillEntry[] };
+    try {
+      const avail = await ensureOpenCode();
+      if (!avail.ok) return fallback;
+      let commands = [COMPACT_COMMAND];
+      let skills: SkillEntry[] = [];
+      try {
+        commands = parseSlashCommands(
+          await fetchJson(isServerV2() ? "/api/command" : "/command"),
+        );
+      } catch {}
+      if (isServerV2()) {
+        try {
+          skills = parseSkills(await fetchJson("/api/skill"));
+        } catch {}
+      }
+      slashCache = { commands, skills };
+      return slashCache;
+    } catch {
+      return fallback;
+    } finally {
+      slashInFlight = null;
+    }
+  })();
+  return slashInFlight;
+}
+
+/** Parse "/name args" at the start of a bare (attachment-free) prompt. */
+export function parseSlashCommand(
+  text: string,
+): { name: string; args: string } | null {
+  const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return m ? { name: m[1], args: m[2] ?? "" } : null;
+}
+
+// Ported from the original SKILL_MENTION_PATTERN (shared/composerInlineTokens):
+// $name tokens, excluding currency-like amounts.
+const SKILL_MENTION_RE = new RegExp(
+  /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)/u.source +
+    "(?=\\s|$)",
+  "gu",
+);
+
+export function skillMentionsOf(text: string): string[] {
+  return [...new Set([...text.matchAll(SKILL_MENTION_RE)].map((m) => m[2]))];
+}
+
 export async function promptOpenCodeStreaming(
   threadKey: string,
   title: string,
@@ -1648,7 +1775,77 @@ export async function promptOpenCodeStreaming(
 
   let asyncAccepted = false;
   let asyncError: string | null = null;
+  const bare = (opts.attachments ?? []).length === 0;
+  const cmd = bare ? parseSlashCommand(text) : null;
+  let isCompactCmd = false;
+  let goalDone = false;
+  let skillIds: string[] = [];
   try {
+    if (cmd) {
+      const list =
+        (await fetchSlashData().catch(() => null))?.commands ??
+        [COMPACT_COMMAND];
+      isCompactCmd = cmd.name === "compact" && !cmd.args.trim();
+      const knownCmd =
+        isCompactCmd || list.some((c) => c.name === cmd.name);
+      if (isCompactCmd) {
+        if (isServerV2()) {
+          await fetchJson(`/api/session/${sessionId}/compact`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+        } else {
+          await fetchJson(`/session/${sessionId}/summarize`, {
+            method: "POST",
+            body: JSON.stringify({
+              ...(opts.model
+                ? {
+                    providerID: opts.model.providerID,
+                    modelID: opts.model.modelID,
+                  }
+                : {}),
+            }),
+          });
+        }
+        asyncAccepted = true;
+      } else if (knownCmd) {
+        const args = cmd.args;
+        const isGoalControl =
+          cmd.name === "goal" &&
+          (args.trim() === "pause" || args.trim() === "clear");
+        try {
+          if (isServerV2()) {
+            await fetchJson(`/api/session/${sessionId}/command`, {
+              method: "POST",
+              body: JSON.stringify({ name: cmd.name, text: args }),
+            });
+          } else {
+            await fetchJson(`/session/${sessionId}/command`, {
+              method: "POST",
+              body: JSON.stringify({ command: cmd.name, arguments: args }),
+            });
+          }
+        } catch (e) {
+          if (!(isGoalControl && errorText(e).includes("No goal is set"))) {
+            throw e;
+          }
+        }
+        if (isGoalControl) goalDone = true;
+        asyncAccepted = true;
+      }
+    }
+    if (!cmd && isServerV2()) {
+      const mentions = skillMentionsOf(text);
+      if (mentions.length) {
+        try {
+          const known = new Set(
+            (await fetchSlashData()).skills.map((s) => s.id),
+          );
+          skillIds = mentions.filter((m) => known.has(m));
+        } catch {}
+      }
+    }
+    if (!asyncAccepted && !goalDone) {
     if (isServerV2()) {
       const res = await fetch(`${serveBaseUrl}/api/session/${sessionId}/prompt`, {
         method: "POST",
@@ -1667,6 +1864,9 @@ export async function promptOpenCodeStreaming(
                   providerID: opts.model.providerID,
                 },
               }
+            : {}),
+          ...(skillIds.length
+            ? { skills: skillIds.map((id) => ({ id })) }
             : {}),
         }),
       });
@@ -1704,6 +1904,7 @@ export async function promptOpenCodeStreaming(
         if (body.trimStart().startsWith("<")) asyncAccepted = false;
       }
     }
+    }
   } catch (e) {
     asyncError = errorText(e);
     asyncAccepted = false;
@@ -1740,6 +1941,36 @@ export async function promptOpenCodeStreaming(
       return "";
     }
   };
+  if (goalDone) {
+    controller?.abort();
+    return lastRealText || lastText;
+  }
+  if (isCompactCmd) {
+    const compactDeadline = Date.now() + 30000;
+    while (Date.now() < compactDeadline) {
+      if (stopRequested.delete(threadKey)) {
+        controller?.abort();
+        return lastRealText || lastText;
+      }
+      drainSseTools();
+      drainPermissions();
+      try {
+        const idleNow = isServerV2()
+          ? sessionActiveV2Idle(
+              await fetchJson("/api/session/active"),
+              sessionId,
+            )
+          : sessionStatusIdle(
+              await fetchJson("/session/status"),
+              sessionId,
+            );
+        if (idleNow === true) break;
+      } catch {}
+      await delay(600);
+    }
+    controller?.abort();
+    return lastRealText || lastText || t("Conversation compacted");
+  }
   try {
     while (Date.now() < deadline) {
       if (stopRequested.delete(threadKey)) {
