@@ -650,3 +650,9 @@ _version: 2
 "You stopped after %{duration}":
   en: "You stopped after %{duration}"
   zh: "你在 %{duration} 后停止了"
+"Restart terminal":
+  en: "Restart terminal"
+  zh: "重启终端"
+"Close terminal":
+  en: "Close terminal"
+  zh: "关闭终端"

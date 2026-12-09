@@ -315,8 +315,10 @@ streaming verified by the user via nsh run.
   Drawer layout follows the original ThreadTerminalDrawer:
   below the composer, full pane width, default height 280,
   no border box or heading note (note only on spawn failure).
-  Deviation: no drag-resize handle or multi-terminal toolbar
-  (split/new/kill) yet — one shell per pane at fixed height.
+  Deviation: drag-resize (PanResponder handle, height
+  persisted, min 180 / max 75% viewport) and restart/close
+  toolbar added; multi-terminal split/new sessions not yet —
+  one shell per pane.
   Follow-up (i18n): language setting mirrors the original
   (packages/contracts default "en", gt.config locale list
   en+de/es/fr/ja/ko/pl/pt-BR/ru/sv/zh, native names and

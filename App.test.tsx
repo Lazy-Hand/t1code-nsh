@@ -806,3 +806,17 @@ test("composer @file mention inserts workspace path", async () => {
     (app.value("id:composer-input") ?? "").includes("@App.tsx"),
   );
 });
+
+test("terminal drawer drag resizes, restart is pressable", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle terminal drawer");
+  await app.waitFor("label:Terminal");
+  const before = app.layout("id:terminal-drawer")?.height ?? 0;
+  expect(before).toBeGreaterThan(200);
+  await app.drag("id:terminal-drawer >> label:Resize panel", { y: -120 });
+  await app.waitUntil(
+    () => (app.layout("id:terminal-drawer")?.height ?? 0) > before + 80,
+  );
+  await app.press("Restart terminal");
+  await app.press("Close terminal");
+});

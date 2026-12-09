@@ -1,4 +1,14 @@
-import { Clipboard, effect, List, Picker, signal, Text, View } from "nsh";
+import {
+  Clipboard,
+  effect,
+  List,
+  Picker,
+  signal,
+  Storage,
+  Text,
+  View,
+  windowSize,
+} from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
@@ -198,6 +208,24 @@ export function ThreadView(props: {
     if (props.thread.status !== "running") stopping.set(false);
   });
   const terminalOpen = signal(false);
+  // Drawer height: original default 280, min 180, max 75% of the
+  // window (further capped so header+composer keep room).
+  const drawerHeight = signal(280);
+  let dragState: { startY: number; startH: number } | null = null;
+  const clampDrawer = (h: number) => {
+    const vh = windowSize().height;
+    const max = Math.max(180, Math.min(Math.floor(vh * 0.75), vh - 200));
+    return Math.min(Math.max(Math.round(h), 180), max);
+  };
+  effect(() => {
+    void (async () => {
+      try {
+        const raw = await Storage.getItem("t1code-nsh.terminalHeight.v1");
+        const n = raw ? parseInt(raw, 10) : NaN;
+        if (Number.isFinite(n)) drawerHeight.set(clampDrawer(n));
+      } catch {}
+    })();
+  });
   const pickerOpen = signal(false);
   // @file mention: a trailing "@query" token at the end of the draft.
   const mentionOf = (): { query: string; start: number } | null => {
@@ -773,7 +801,39 @@ export function ThreadView(props: {
         // Bottom drawer under the composer, full pane width
         // (original ThreadTerminalDrawer: default height 280,
         // no centered column, no border box).
-        <View class="h-[280px] border-t border-border">
+        <View
+          testID="terminal-drawer"
+          class="border-t border-border"
+          style={{ height: drawerHeight() }}
+        >
+          <View
+            class="h-[6px]"
+            style={{ cursor: "row-resize" }}
+            accessibilityLabel={t("Resize panel")}
+            onStartShouldSetResponder={() => true}
+            onResponderGrant={(e) => {
+              dragState = { startY: e.pageY, startH: drawerHeight() };
+            }}
+            onResponderMove={(e) => {
+              if (dragState) {
+                drawerHeight.set(
+                  clampDrawer(dragState.startH - (e.pageY - dragState.startY)),
+                );
+              }
+            }}
+            onResponderRelease={() => {
+              if (dragState) {
+                dragState = null;
+                void Storage.setItem(
+                  "t1code-nsh.terminalHeight.v1",
+                  String(drawerHeight()),
+                ).catch(() => {});
+              }
+            }}
+            onResponderTerminate={() => {
+              dragState = null;
+            }}
+          />
           <TerminalPane
             note="Shell in a PTY (python broker) — resize follows the pane"
             fontFamily={props.terminalFontFamily}

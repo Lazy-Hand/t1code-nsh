@@ -1,8 +1,9 @@
 import { effect, signal, Text, View } from "nsh";
 import { spawn } from "process";
-import { Terminal, type TerminalRef } from "nsh/base";
+import { Button, Terminal, type TerminalRef } from "nsh/base";
 import { homedir } from "os";
 import { t } from "./i18n";
+import { Icon } from "./Icon";
 import { mkdir, writeFile } from "fs/promises";
 
 /**
@@ -140,18 +141,12 @@ export function TerminalPane(props: {
       bufferedInput.push(data);
     }
   };
-  const startTerminal = (ref: TerminalRef) => {
-    terminal = ref;
-    if (started || !terminal) return;
-    started = true;
-    // Focus so the emulator draws its block cursor and keys go to
-    // the shell (original focuses the terminal when the drawer opens).
-    try {
-      terminal.focus();
-    } catch {}
-    void (async () => {
+  let generation = 0;
+  const launch = async () => {
+    const gen = ++generation;
       try {
         const broker = await brokerPath();
+        if (gen !== generation) return;
         shell = spawn("/usr/bin/python3", [broker], {
           stdin: "pipe",
           // Project paths are stored display-style ("~/..."); spawn
@@ -168,6 +163,7 @@ export function TerminalPane(props: {
         shell.on("stdout", (chunk) => terminal?.write(chunk));
         shell.on("stderr", (chunk) => terminal?.write(chunk));
         shell.on("exit", (r) => {
+          if (gen !== generation) return;
           terminal?.write(
             `\r\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\r\n`,
           );
@@ -191,6 +187,7 @@ export function TerminalPane(props: {
           shell.on("stdout", (line) => terminal?.write(`${line}\r\n`));
           shell.on("stderr", (line) => terminal?.write(`${line}\r\n`));
           shell.on("exit", (r) => {
+          if (gen !== generation) return;
             terminal?.write(
               `\r\n[shell exited${r.code != null ? ` code ${r.code}` : ""}]\r\n`,
             );
@@ -210,7 +207,38 @@ export function TerminalPane(props: {
           );
         }
       }
-    })();
+  };
+  const startTerminal = (ref: TerminalRef) => {
+    terminal = ref;
+    if (started || !terminal) return;
+    started = true;
+    // Focus so the emulator draws its block cursor and keys go to
+    // the shell (original focuses the terminal when the drawer opens).
+    try {
+      terminal.focus();
+    } catch {}
+    void launch();
+  };
+  const restartShell = () => {
+    generation++;
+    try {
+      shell?.kill();
+    } catch {}
+    shell = null;
+    ptyMode = false;
+    bufferedInput = [];
+    try {
+      terminal?.reset();
+    } catch {}
+    void launch();
+  };
+  const killShell = () => {
+    try {
+      shell?.kill();
+    } catch {}
+    shell = null;
+    ptyMode = false;
+    bufferedInput = [];
   };
   effect(() => {
     return () => {
@@ -221,7 +249,27 @@ export function TerminalPane(props: {
     };
   });
   return (
-    <View class="flex-1">
+    <View class="flex-1" style={{ position: "relative" }}>
+      <View
+          style={{ position: "absolute", top: 8, right: 8, zIndex: 20 }}
+          class="flex-row items-center rounded-md border border-border/80 bg-background shadow-xs overflow-hidden"
+        >
+          <Button
+            class="size-7 items-center justify-center hover:bg-accent"
+            accessibilityLabel={t("Restart terminal")}
+            onPress={restartShell}
+          >
+            <Icon name="rotate-cw" size={14} />
+          </Button>
+          <View class="w-px h-4 bg-border/80" />
+          <Button
+            class="size-7 items-center justify-center hover:bg-accent"
+            accessibilityLabel={t("Close terminal")}
+            onPress={killShell}
+          >
+            <Icon name="x" size={14} />
+          </Button>
+      </View>
       {failed() ? (
         <Text class="text-xs text-muted-foreground px-2 pt-1.5">
           {t(
