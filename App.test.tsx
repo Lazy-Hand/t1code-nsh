@@ -2,7 +2,12 @@
 // falls back to a demo reply (with the reason) when unavailable — this
 // asserts that degradation is visible, whichever path the machine takes.
 import { expect, open, test } from "nsh/test";
-import { MODEL_PREFS_KEY, STORAGE_KEY } from "./src/persistence";
+import {
+  GENERAL_STORAGE_KEY,
+  MODEL_PREFS_KEY,
+  parseGeneralSettings,
+  STORAGE_KEY,
+} from "./src/persistence";
 import { deriveThreadTitle } from "./src/data";
 
 test("shows a thread and replies to a message (real or demo fallback)", async () => {
@@ -497,6 +502,25 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     true,
   );
   expect(sessionActiveV2Idle(null, "s1")).toBeNull();
+  expect(parseGeneralSettings(null)).toEqual({
+    notificationMode: "off",
+    inAppNotificationsEnabled: false,
+    sidebarProjectGroupingMode: "repository",
+  });
+  expect(
+    parseGeneralSettings(
+      JSON.stringify({
+        notificationMode: "sound",
+        inAppNotificationsEnabled: true,
+        sidebarProjectGroupingMode: "separate",
+      }),
+    ),
+  ).toEqual({
+    notificationMode: "sound",
+    inAppNotificationsEnabled: true,
+    sidebarProjectGroupingMode: "separate",
+  });
+  expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(deriveThreadTitle("Short title")).toBe("Short title");
   expect(deriveThreadTitle("# Heading\n\nbody text")).toBe("Heading");
   expect(
@@ -819,4 +843,42 @@ test("terminal drawer drag resizes, restart is pressable", async () => {
   );
   await app.press("Restart terminal");
   await app.press("Close terminal");
+});
+
+test("in-app toast fires for approval on another thread", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "approval",
+            label: "Write approval",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        notificationMode: "off",
+        inAppNotificationsEnabled: true,
+        sidebarProjectGroupingMode: "repository",
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Write approval")));
+  await app.type("Ask anything. @ files, $ skills, / commands", "go");
+  await app.press("Send message");
+  await app.press("Fix sidebar thread grouping");
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  // Toast auto-dismisses after ~5s even though approval is still pending.
+  await app.waitUntil(
+    () => !app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 12000 },
+  );
 });

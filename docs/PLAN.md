@@ -368,3 +368,14 @@ streaming verified by the user via nsh run.
   done (stopped via stopGeneration mark). Deviations: header
   is not collapsible (original folds the work group); demo
   seed activityLabel still shows for seeded turns.
+  Follow-up (settings General): Notifications section
+  (mode off/notifications/sound/notifications-and-sound per
+  contracts, permission flow via NSH Notifications (macOS
+  dev host reports unavailable per NSH docs); sound plays a
+  generated WAV beep via Sound.load; in-app toast for
+  other-thread finish/fail/approval, 5s dismiss, click
+  selects) and Sidebar project-grouping switch
+  (repository/separate; repository_path rides along in the
+  stored value only, toggle mirrors the original). All
+  settings Switches now styled (NSH Switch renders nothing
+  unstyled — appearance switches were invisibly broken).

@@ -656,3 +656,45 @@ _version: 2
 "Close terminal":
   en: "Close terminal"
   zh: "关闭终端"
+"Notifications":
+  en: "Notifications"
+  zh: "通知"
+"Thread notifications":
+  en: "Thread notifications"
+  zh: "会话通知"
+"Notifications only":
+  en: "Notifications only"
+  zh: "仅通知"
+"Sound only":
+  en: "Sound only"
+  zh: "仅声音"
+"Notifications with sound":
+  en: "Notifications with sound"
+  zh: "通知与声音"
+"In-app notifications":
+  en: "In-app notifications"
+  zh: "应用内通知"
+"Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.":
+  en: "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus."
+  zh: "当应用处于前台，其他会话完成、失败或需要输入或批准时显示提示。"
+"System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while the app is open.":
+  en: "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while the app is open."
+  zh: "会话完成、失败或需要输入或批准时发送系统提醒。仅在此设备上打开应用时生效。"
+"Sidebar":
+  en: "Sidebar"
+  zh: "侧边栏"
+"Project grouping":
+  en: "Project grouping"
+  zh: "项目分组"
+"Combine matching repositories across environments.":
+  en: "Combine matching repositories across environments."
+  zh: "将不同环境中的相同仓库合并显示。"
+"Failed":
+  en: "Failed"
+  zh: "失败"
+"Allow notifications in your system settings, then choose this option again. Sound only is still available.":
+  en: "Allow notifications in your system settings, then choose this option again. Sound only is still available."
+  zh: "请在系统设置中允许通知，然后重新选择此选项。仍可选择“仅声音”。"
+"Notifications are unavailable on this platform. Sound only is still available.":
+  en: "Notifications are unavailable on this platform. Sound only is still available."
+  zh: "此平台不支持通知。仍可选择“仅声音”。"

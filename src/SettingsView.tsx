@@ -1,4 +1,5 @@
 import { Scroll, signal, Text, View, type JSX } from "nsh";
+import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { Icon } from "./Icon";
 import {
@@ -12,6 +13,7 @@ import {
   t,
   type TranslationKey,
 } from "./i18n";
+import type { GeneralSettings, NotificationMode } from "./persistence";
 
 interface NavEntry {
   id: string;
@@ -162,6 +164,8 @@ export function SettingsView(props: {
   onClose: () => void;
   language: string;
   onLanguageChange: (value: string) => void;
+  general: GeneralSettings;
+  onGeneralChange: (patch: Partial<GeneralSettings>) => void;
 }) {
   const section = signal("appearance");
   const query = signal("");
@@ -232,6 +236,8 @@ export function SettingsView(props: {
           onClose={props.onClose}
           language={props.language}
           onLanguageChange={props.onLanguageChange}
+          general={props.general}
+          onGeneralChange={props.onGeneralChange}
           section={section}
         />
       ) : (
@@ -242,6 +248,8 @@ export function SettingsView(props: {
           onClose={props.onClose}
           language={props.language}
           onLanguageChange={props.onLanguageChange}
+          general={props.general}
+          onGeneralChange={props.onGeneralChange}
           section={section}
         />
       )}
@@ -256,14 +264,24 @@ type SettingsContentProps = {
   onClose: () => void;
   language: string;
   onLanguageChange: (value: string) => void;
+  general: GeneralSettings;
+  onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   section: () => string;
 };
 
 // Extracted so a language switch can remount the content subtree
 // (distinct component types below): NSH evaluates branch content
 // once at mount, so t() updates alone leave stale strings behind.
+const NOTIFICATION_MODE_KEYS: Record<NotificationMode, TranslationKey> = {
+  off: "Off",
+  notifications: "Notifications only",
+  sound: "Sound only",
+  "notifications-and-sound": "Notifications with sound",
+};
+
 function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
+  const permMsg = signal<string | null>(null);
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
@@ -294,6 +312,120 @@ function SettingsContent(props: SettingsContentProps) {
           </View>
           {section() === "general" ? (
             <View class="gap-8">
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
+                  {t("Notifications")}
+                </Text>
+                <View class="border border-border rounded-xl px-4">
+                  <SettingRow
+                    first
+                    label={t("Thread notifications")}
+                    description={
+                      permMsg() ??
+                      t(
+                        "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while the app is open.",
+                      )
+                    }
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {t(NOTIFICATION_MODE_KEYS[props.general.notificationMode])}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.notificationMode}
+                      onChange={async (e) => {
+                        const v = e.value as NotificationMode | null;
+                        if (!v) return;
+                        permMsg.set(null);
+                        if (v === "notifications" || v === "notifications-and-sound") {
+                          let perm = "unavailable";
+                          try {
+                            perm = await Notifications.requestPermission();
+                          } catch {}
+                          if (perm !== "granted") {
+                            permMsg.set(
+                              perm === "denied"
+                                ? t(
+                                    "Allow notifications in your system settings, then choose this option again. Sound only is still available.",
+                                  )
+                                : t(
+                                    "Notifications are unavailable on this platform. Sound only is still available.",
+                                  ),
+                            );
+                            return;
+                          }
+                        }
+                        props.onGeneralChange({ notificationMode: v });
+                      }}
+                      items={(
+                        Object.keys(NOTIFICATION_MODE_KEYS) as NotificationMode[]
+                      ).map((m) => ({ value: m, title: t(NOTIFICATION_MODE_KEYS[m]) }))}
+                      accessibilityLabel={t("Thread notifications")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("In-app notifications")}
+                    description={t(
+                      "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                    )}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.inAppNotificationsEnabled}
+                        accessibilityLabel={t("In-app notifications")}
+                        onChange={(e) =>
+                          props.onGeneralChange({
+                            inAppNotificationsEnabled: e.checked,
+                          })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
+                  {t("Sidebar")}
+                </Text>
+                <View class="border border-border rounded-xl px-4">
+                  <SettingRow
+                    first
+                    label={t("Project grouping")}
+                    description={t(
+                      "Combine matching repositories across environments.",
+                    )}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.sidebarProjectGroupingMode !== "separate"}
+                        accessibilityLabel={t("Project grouping")}
+                        onChange={(e) =>
+                          props.onGeneralChange({
+                            sidebarProjectGroupingMode: e.checked
+                              ? "repository"
+                              : "separate",
+                          })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
               <View class="gap-3">
                 <Text class="text-base font-semibold text-foreground">
                   {props.language ? t("Display") : t("Display")}
@@ -473,6 +605,8 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <View class="flex-row justify-end">
                       <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         testID="render-math-switch"
                         checked={props.settings.renderMath}
                         accessibilityLabel={t("Render math")}
@@ -543,6 +677,8 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <View class="flex-row justify-end">
                       <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         testID="composer-context-switch"
                         checked={props.settings.composerContext}
                         accessibilityLabel={t("Keep composer context visible in active threads")}
@@ -617,6 +753,8 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <View class="flex-row justify-end">
                       <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.settings.wordWrap}
                         accessibilityLabel={t("Wrap code, diffs, and file previews by default")}
                         onChange={(e) => set({ wordWrap: e.checked })}
@@ -629,6 +767,8 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <View class="flex-row justify-end">
                       <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.settings.separateFonts}
                         accessibilityLabel={t("Separate fonts")}
                         onChange={(e) => set({ separateFonts: e.checked })}
@@ -641,6 +781,8 @@ function SettingsContent(props: SettingsContentProps) {
                   >
                     <View class="flex-row justify-end">
                       <Switch
+                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.settings.fontSmoothing}
                         accessibilityLabel={t("Font smoothing")}
                         onChange={(e) => set({ fontSmoothing: e.checked })}
@@ -677,6 +819,8 @@ function SettingsContentZh(props: SettingsContentProps) {
       onClose={props.onClose}
       language={props.language}
       onLanguageChange={props.onLanguageChange}
+      general={props.general}
+      onGeneralChange={props.onGeneralChange}
       section={props.section}
     />
   );
@@ -691,6 +835,8 @@ function SettingsContentEn(props: SettingsContentProps) {
       onClose={props.onClose}
       language={props.language}
       onLanguageChange={props.onLanguageChange}
+      general={props.general}
+      onGeneralChange={props.onGeneralChange}
       section={props.section}
     />
   );

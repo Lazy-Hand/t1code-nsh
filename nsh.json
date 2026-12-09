@@ -106,7 +106,9 @@
         }
       ]
     },
-    "picker": true
+    "picker": true,
+    "notifications": true,
+    "audio": true
   },
   "dependencies": {
     "t1code-nsh-native": {

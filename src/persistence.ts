@@ -144,3 +144,69 @@ export async function saveModelPrefs(prefs: ModelPrefs): Promise<void> {
     // best-effort
   }
 }
+
+// General settings (notifications + sidebar grouping), mirroring
+// the original contracts defaults: notificationMode "off",
+// inAppNotificationsEnabled false, grouping "repository".
+export type NotificationMode =
+  | "off"
+  | "notifications"
+  | "sound"
+  | "notifications-and-sound";
+export type SidebarProjectGroupingMode =
+  | "repository"
+  | "repository_path"
+  | "separate";
+
+export interface GeneralSettings {
+  notificationMode: NotificationMode;
+  inAppNotificationsEnabled: boolean;
+  sidebarProjectGroupingMode: SidebarProjectGroupingMode;
+}
+
+export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
+  notificationMode: "off",
+  inAppNotificationsEnabled: false,
+  sidebarProjectGroupingMode: "repository",
+};
+
+export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
+
+export function parseGeneralSettings(raw: string | null): GeneralSettings {
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    const mode = data?.notificationMode;
+    const grouping = data?.sidebarProjectGroupingMode;
+    return {
+      notificationMode:
+        mode === "notifications" ||
+        mode === "sound" ||
+        mode === "notifications-and-sound"
+          ? mode
+          : "off",
+      inAppNotificationsEnabled: data?.inAppNotificationsEnabled === true,
+      sidebarProjectGroupingMode:
+        grouping === "repository_path" || grouping === "separate"
+          ? grouping
+          : "repository",
+    };
+  } catch {
+    return { ...DEFAULT_GENERAL_SETTINGS };
+  }
+}
+
+export async function loadGeneralSettings(): Promise<GeneralSettings> {
+  try {
+    return parseGeneralSettings(await Storage.getItem(GENERAL_STORAGE_KEY));
+  } catch {
+    return { ...DEFAULT_GENERAL_SETTINGS };
+  }
+}
+
+export async function saveGeneralSettings(s: GeneralSettings): Promise<void> {
+  try {
+    await Storage.setItem(GENERAL_STORAGE_KEY, JSON.stringify(s));
+  } catch {
+    // best-effort
+  }
+}

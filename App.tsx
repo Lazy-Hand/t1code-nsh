@@ -1,4 +1,4 @@
-import { appInfo, effect, locale, mount, signal, View } from "nsh";
+import { appInfo, effect, locale, mount, Notifications, signal, Sound, Text, View } from "nsh";
 import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
@@ -17,14 +17,19 @@ import {
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
 import { Sidebar } from "./src/Sidebar";
+import { Icon } from "./src/Icon";
 import {
   applyPersistedSessions,
   currentPersisted,
+  DEFAULT_GENERAL_SETTINGS,
   DEFAULT_MODEL_PREFS,
+  loadGeneralSettings,
+  saveGeneralSettings,
   loadModelPrefs,
   loadPersisted,
   saveModelPrefs,
   savePersisted,
+  type GeneralSettings,
   type ModelPrefs,
 } from "./src/persistence";
 import { SettingsView } from "./src/SettingsView";
@@ -48,11 +53,105 @@ import {
 } from "./src/theme";
 import { loadGitDiff, loadProjectFiles } from "./src/workspace";
 
+/** Tiny generated WAV beep for sound-mode notifications. */
+function makeBeepWav(): Uint8Array {
+  const rate = 22050;
+  const frames = Math.floor(rate * 0.25);
+  const buf = new Uint8Array(44 + frames * 2);
+  const dv = new DataView(buf.buffer);
+  const wstr = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i);
+  };
+  wstr(0, "RIFF");
+  dv.setUint32(4, 36 + frames * 2, true);
+  wstr(8, "WAVE");
+  wstr(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true);
+  dv.setUint32(28, rate * 2, true);
+  dv.setUint16(32, 2, true);
+  dv.setUint16(34, 16, true);
+  wstr(36, "data");
+  dv.setUint32(40, frames * 2, true);
+  for (let i = 0; i < frames; i++) {
+    const env = Math.exp(-3 * i / frames);
+    const v = Math.sin((2 * Math.PI * 880 * i) / rate) * env * 0.5;
+    dv.setInt16(44 + i * 2, Math.round(v * 32767), true);
+  }
+  return buf;
+}
+
 function App() {
   const threads = signal<Thread[]>(initialThreads);
   const drafts = signal<Record<string, string>>({});
   const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
   const stopMarks = new Set<string>();
+  const general = signal<GeneralSettings>({ ...DEFAULT_GENERAL_SETTINGS });
+  const updateGeneral = (patch: Partial<GeneralSettings>) => {
+    general.set({ ...general(), ...patch });
+    void saveGeneralSettings(general());
+  };
+  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
+  let toastTimer: number | undefined;
+  let beepSound: Sound | null = null;
+  let beepLoading: Promise<Sound> | null = null;
+  const playBeep = () => {
+    try {
+      if (!beepSound) {
+        if (!beepLoading) {
+          beepLoading = (async () => {
+            if (!(await Sound.available().catch(() => false))) {
+              throw new Error("unavailable");
+            }
+            return Sound.load(makeBeepWav());
+          })();
+        }
+        void beepLoading
+          .then((s) => {
+            beepSound = s;
+            s.play();
+          })
+          .catch(() => {});
+        return;
+      }
+      beepSound.play();
+    } catch {}
+  };
+  const notifyThread = (
+    threadId: string,
+    kind: "finished" | "failed" | "approval",
+  ) => {
+    if (threadId === selectedId()) return;
+    const thread = threads().find((x) => x.id === threadId);
+    if (!thread) return;
+    const body =
+      kind === "approval"
+        ? t("Waiting for approval")
+        : kind === "failed"
+          ? t("Failed")
+          : t("Done");
+    const g = general();
+    if (g.inAppNotificationsEnabled) {
+      toast.set({ threadId, title: thread.title, body });
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.set(null), 5000);
+    }
+    if (
+      g.notificationMode === "notifications" ||
+      g.notificationMode === "notifications-and-sound"
+    ) {
+      void Notifications.show({
+        id: `thread-${threadId}`,
+        title: thread.title,
+        body,
+      }).catch(() => {});
+    }
+    if (g.notificationMode === "sound" || g.notificationMode === "notifications-and-sound") {
+      playBeep();
+    }
+  };
   const selectedId = signal(initialThreads[0].id);
   const surfaceTab = signal<RightTab | null>(null);
   // Two-column by default: the third column (right panel) starts
@@ -85,6 +184,13 @@ function App() {
     const lang = await loadLanguageSetting();
     languageSetting.set(lang);
     applyLanguageSetting(lang);
+    general.set(await loadGeneralSettings());
+    try {
+      Notifications.on("press", ({ id }) => {
+        const tid = id.startsWith("thread-") ? id.slice("thread-".length) : null;
+        if (tid && threads().some((x) => x.id === tid)) selectedId.set(tid);
+      });
+    } catch {}
     modelPrefs.set(await loadModelPrefs());
     modelPrefsReady = true;
     const saved = await loadPersisted();
@@ -278,6 +384,7 @@ function App() {
             },
       ),
     );
+    notifyThread(threadId, "approval");
     return id;
   };
 
@@ -437,7 +544,10 @@ function App() {
         );
       }
     };
-    const landAssistant = (full: string) => {
+    const landAssistant = (
+      full: string,
+      kind: "finished" | "failed" = "finished",
+    ) => {
       onStreamText(full);
       if (!assistantId) {
         const firstOfTurn = headerMsgId === null;
@@ -462,6 +572,7 @@ function App() {
         });
       }
       assistantId = null;
+      notifyThread(threadId, kind);
     };
     void (async () => {
       const replaySel = modelPrefs().models[threadId];
@@ -474,6 +585,7 @@ function App() {
         finalizeReasoning();
         landAssistant(
           `Demo reply — OpenCode is not connected yet (${availability.reason}). Next milestone wires the real agent.`,
+          "failed",
         );
         autoTitle();
         return;
@@ -567,6 +679,7 @@ function App() {
         closeSegment();
         landAssistant(
           `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
+          "failed",
         );
         autoTitle();
       }
@@ -657,6 +770,7 @@ function App() {
               envMode={appearance().environmentIdentification}
               envIsDev={appInfo().development}
               envVersion={appInfo().version ?? undefined}
+              groupingMode={general().sidebarProjectGroupingMode}
             />
           </ResizablePanel>
           <ResizablePanel minSize={320}>
@@ -782,6 +896,44 @@ function App() {
             />
           </ResizablePanel>
         </ResizablePanelGroup>
+              {toast() ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 64,
+                    alignSelf: "center",
+                    zIndex: 40,
+                  }}
+                >
+                  <View class="flex-row items-center gap-1 rounded-xl border border-border bg-popover shadow-lg px-2 py-1.5">
+                    <Button
+                      class="flex-row items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent"
+                      accessibilityLabel={toast()!.title}
+                      onPress={() => {
+                        selectedId.set(toast()!.threadId);
+                        toast.set(null);
+                      }}
+                    >
+                      <Icon name="info" size={16} />
+                      <View>
+                        <Text class="text-sm font-medium text-foreground">
+                          {toast()!.title}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {toast()!.body}
+                        </Text>
+                      </View>
+                    </Button>
+                    <Button
+                      class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Close panel")}
+                      onPress={() => toast.set(null)}
+                    >
+                      <Icon name="x" size={13} />
+                    </Button>
+                  </View>
+                </View>
+              ) : null}
               {settingsOpen() ? (
                 <View
                   style={{
@@ -806,6 +958,8 @@ function App() {
                     onClose={() => settingsOpen.set(false)}
                     language={languageSetting()}
                     onLanguageChange={setLanguageSetting}
+                    general={general()}
+                    onGeneralChange={updateGeneral}
                   />
                     </View>
                   </View>

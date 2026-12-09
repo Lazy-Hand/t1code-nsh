@@ -78,12 +78,42 @@ export function Sidebar(props: {
   onNewThread: () => void;
   onOpenSettings: () => void;
   envMode: string;
+  groupingMode: string;
   envIsDev: boolean;
   envVersion?: string;
 }) {
   const query = signal("");
   const projectOf = (id: string) =>
     props.projects.find((p) => p.id === id) ?? props.projects[0];
+  type SidebarEntry =
+    | { kind: "header"; label: string; count: number; project: Project }
+    | { kind: "thread"; thread: Thread };
+  const groupedEntries = (): SidebarEntry[] => {
+    const q = query().trim().toLowerCase();
+    const visible = props.threads.filter(
+      (th) =>
+        !q ||
+        th.title.toLowerCase().includes(q) ||
+        projectOf(th.projectId).name.toLowerCase().includes(q),
+    );
+    if (props.groupingMode === "separate") {
+      return visible.map((thread) => ({ kind: "thread" as const, thread }));
+    }
+    const out: SidebarEntry[] = [];
+    for (const project of props.projects) {
+      const ts = visible.filter((th) => th.projectId === project.id);
+      if (!ts.length) continue;
+      out.push({
+        kind: "header",
+        label:
+          props.groupingMode === "repository_path" ? project.path : project.name,
+        count: ts.length,
+        project,
+      });
+      for (const thread of ts) out.push({ kind: "thread", thread });
+    }
+    return out;
+  };
   return (
     <View class="flex-1 bg-sidebar">
       <TitleBar
@@ -122,16 +152,21 @@ export function Sidebar(props: {
       </View>
       <Scroll class="flex-1">
         <View class="px-2 pb-2 gap-0.5">
-          {props.threads
-            .filter((thread) => {
-              const q = query().trim().toLowerCase();
+          {groupedEntries().map((entry) => {
+            if (entry.kind === "header") {
               return (
-                !q ||
-                thread.title.toLowerCase().includes(q) ||
-                projectOf(thread.projectId).name.toLowerCase().includes(q)
+                <View class="flex-row items-center gap-1.5 px-2.5 pt-3 pb-1">
+                  {renderProjectBadge(entry.project)}
+                  <Text class="flex-1 text-xs font-medium text-muted-foreground">
+                    {entry.label}
+                  </Text>
+                  <Text class="text-[11px] text-muted-foreground tabular-nums">
+                    {entry.count}
+                  </Text>
+                </View>
               );
-            })
-            .map((thread) => {
+            }
+            const thread = entry.thread;
             const selected = thread.id === props.selectedId;
             const project = projectOf(thread.projectId);
             return (
