@@ -2,7 +2,9 @@ import { List, signal, Text, View } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
+import { ModelPicker } from "./ModelPicker";
 import { TerminalPane } from "./TerminalPane";
+import type { ModelSelection, PermissionMode } from "./agent";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
 
@@ -87,9 +89,17 @@ export function ThreadView(props: {
     messageId: string,
     decision: "once" | "session" | "reject",
   ) => void;
+  modelLabel: string;
+  modelSelection: ModelSelection | null;
+  favorites: string[];
+  permissionMode: PermissionMode;
+  onSelectModel: (sel: ModelSelection) => void;
+  onToggleFavorite: (key: string) => void;
+  onPermissionMode: (mode: PermissionMode) => void;
 }) {
   const draft = signal("");
   const terminalOpen = signal(false);
+  const pickerOpen = signal(false);
   const send = () => {
     const text = draft().trim();
     if (!text) return;
@@ -299,7 +309,31 @@ export function ThreadView(props: {
         </View>
       ) : null}
       <View class="px-6 pb-5 pt-2">
-        <View class="w-full self-center gap-2" style={{ maxWidth: props.chatMaxWidth }}>
+        <View
+          class="w-full self-center gap-2"
+          style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
+        >
+          {pickerOpen() ? (
+            <View
+              style={{
+                position: "absolute",
+                right: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 30,
+              }}
+            >
+              <ModelPicker
+                selected={props.modelSelection}
+                favorites={props.favorites}
+                permissionMode={props.permissionMode}
+                onSelect={(sel) => props.onSelectModel(sel)}
+                onToggleFavorite={(key) => props.onToggleFavorite(key)}
+                onPermissionMode={(mode) => props.onPermissionMode(mode)}
+                onClose={() => pickerOpen.set(false)}
+              />
+            </View>
+          ) : null}
           <View class="border border-border bg-card rounded-[20px] shadow-sm px-3.5 pt-2.5 pb-1.5 gap-1">
             <Input
               value={draft()}
@@ -317,9 +351,15 @@ export function ThreadView(props: {
             <View class="flex-row items-center h-8">
               <IconButton icon="paperclip" label="Attach file" />
               <View class="flex-1" />
-              <View class="flex-row items-center gap-1.5 px-1">
-                <Icon name="asterisk" size={16} color="#c2410c" />
-                <Text class="text-sm text-foreground">{props.thread.model}</Text>
+              <View class="flex-row items-center gap-1 px-1">
+                <Button
+                  class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
+                  accessibilityLabel="Model picker"
+                  onPress={() => pickerOpen.set(!pickerOpen())}
+                >
+                  <Icon name="asterisk" size={16} color="#c2410c" />
+                  <Text class="text-sm text-foreground">{props.modelLabel}</Text>
+                </Button>
                 {props.thread.status === "running" &&
                 props.effortDisplay === "label" ? (
                   <Text class="text-sm text-muted-foreground">High</Text>

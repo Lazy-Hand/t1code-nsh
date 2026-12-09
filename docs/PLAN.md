@@ -192,3 +192,41 @@ streaming verified by the user via nsh run.
   serve with curl, and end-to-end inside the app by a macOS-target
   probe (platform macos, live network): bash prompt -> card ->
   Allow once -> resolved state (probe removed after verification).
+- Follow-up (model picker): composer chip opens a popover like the
+  original (ProviderModelPicker): favorites rail + connected-provider
+  rail, search filter, model rows with favorite stars, footer
+  permission-mode cycler (Supervised / Auto-accept edits / Full
+  access). Catalog from GET /provider (parseProviderCatalog);
+  selection sent as {providerID, modelID} on prompt_async/blocking
+  prompts (verified against 1.19.6: the OpenAPI ModelRef "id" field
+  is wrong, the server wants modelID). Per-thread model + mode +
+  favorites persisted (modelprefs.v1). Default mode stays Supervised
+  here (original defaults new threads to Full access - documented
+  deviation so approvals remain visible). Provider rail tiles use
+  name initials instead of brand icons. Verified headlessly (pure
+  parsing + picker unavailable state) and by a macOS-target probe
+  (real catalog listed, Flint 40B Free selected, chip updated;
+  probe removed after verification).
+- Follow-up (OpenCode v2 transport): binary upgraded to v2.5.0 on the
+  dev machine; v1 routes return SPA HTML. agent.ts now detects the
+  major version from --version (dev = 2) and branches: health
+  GET /api/provider, catalog GET /api/model (+ /api/model/default,
+  empty-while-warming retries, no empty caching), session create
+  permissions [{action,resource,effect}], prompt
+  POST /api/session/{id}/prompt {text, model:{id,providerID}},
+  messages GET .../message {data:[content[]]} with idle-entry
+  completion, SSE GET /api/event (session.text.delta,
+  session.execution.* terminal), permission reply
+  POST .../permission/{id}/reply {decision}. v1 paths untouched for
+  1.x binaries. Verified against a live isolated v2 serve (curl
+  probes incl. permission round-trip) and a macOS-target probe
+  (catalog merge, Flint 40B Free selected, streamed reply).
+- Follow-up (picker speed): picker shows Replay models synchronously
+  on open, merges a Storage-cached catalog snapshot next
+  (t1code-nsh.catalog.v1), then the fresh server catalog; App warms
+  serve+catalog in the background at startup (ensureOpenCode is
+  in-flight memoized). Port is locked only from the listening line
+  (later log lines mentioning other 127.0.0.1 ports previously
+  retargeted requests); health budget is 30s before lock, fail-fast
+  after lock. Verified by macOS probe (models visible <5s after
+  open, Replay + opencode rails both reachable).

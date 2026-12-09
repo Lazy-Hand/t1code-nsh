@@ -1,5 +1,7 @@
 import { homedir } from "os";
 import { platform, run, spawn } from "process";
+import { Storage } from "nsh";
+import { playReplayTurn, REPLAY_PROVIDER, resolveReplayPermission } from "./replay";
 
 // Real OpenCode wiring (Milestone 1 of docs/PLAN.md).
 //
@@ -20,6 +22,7 @@ export const OPENCODE_BASE_URL = `http://127.0.0.1:${OPENCODE_PORT}`;
 // listening line, because a previous app session's serve child can
 // outlive it and keep holding the fixed port.
 let serveBaseUrl = OPENCODE_BASE_URL;
+let servePortLocked = false;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -103,7 +106,7 @@ export type AgentAvailability =
 let serverChild: ReturnType<typeof spawn> | null = null;
 let availability: AgentAvailability | null = null;
 const sessionByThread = new Map<string, string>();
-const patchedSessions = new Set<string>();
+const lastRulesKeyBySession = new Map<string, string>();
 let servePassword = "";
 
 /** Basic auth header for the opencode server password (opencode:<password>). */
@@ -136,20 +139,7 @@ let lastDiscoveryDetail = "not run";
 
 /** Probe `opencode --version`, then spawn `serve` + health-poll. Cached. */
 async function discoverOpenCodeBinary(): Promise<string | null> {
-  const fromLoginShell = await runQuiet(
-    "/bin/zsh",
-    ["-ilc", "command -v opencode"],
-    10000,
-  );
-  lastDiscoveryDetail = `login-shell: ${
-    fromLoginShell ? fromLoginShell.trim().split("\n").pop() || "empty" : "failed"
-  }`;
-  const found = fromLoginShell
-    ?.split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith("/") && l.endsWith("/opencode"))
-    .pop();
-  if (found) return found;
+  // Fast path first: known CLI dirs only test files (no rc sourcing).
   const home = safeHomedir();
   const dirs = [
     "/opt/homebrew/bin",
@@ -159,13 +149,25 @@ async function discoverOpenCodeBinary(): Promise<string | null> {
   const script = dirs
     .map((d) => `[ -x "${d}/opencode" ] && echo "${d}/opencode"`)
     .join("; ");
-  // Known dirs need no rc files: -c (non-interactive) only tests files.
   const fromKnownDirs = await runQuiet("/bin/zsh", ["-c", script], 4000);
-  lastDiscoveryDetail += `; known-dirs: ${
-    fromKnownDirs?.trim() ? "found" : "none"
+  const knownFound = fromKnownDirs
+    ?.split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("/") && l.endsWith("/opencode"))
+    .pop();
+  lastDiscoveryDetail = `known-dirs: ${knownFound ?? "none"}`;
+  if (knownFound) return knownFound;
+  // Slow path: ask the login shell (its rc may add custom PATH entries).
+  const fromLoginShell = await runQuiet(
+    "/bin/zsh",
+    ["-ilc", "command -v opencode"],
+    10000,
+  );
+  lastDiscoveryDetail += `; login-shell: ${
+    fromLoginShell ? fromLoginShell.trim().split("\n").pop() || "empty" : "failed"
   }`;
   return (
-    fromKnownDirs
+    fromLoginShell
       ?.split("\n")
       .map((l) => l.trim())
       .filter((l) => l.startsWith("/") && l.endsWith("/opencode"))
@@ -194,8 +196,33 @@ function safeHomedir(): string | null {
   }
 }
 
-export async function ensureOpenCode(): Promise<AgentAvailability> {
-  if (availability) return availability;
+let serverMajor: number | null = null;
+
+/** Parse an `opencode --version` output into a major version (dev builds = 2). */
+export function parseServerMajor(versionOutput: string): number | null {
+  if (versionOutput.includes("-dev")) return 2;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(versionOutput);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+export function isServerV2(): boolean {
+  return (serverMajor ?? 1) >= 2;
+}
+
+let ensureInFlight: Promise<AgentAvailability> | null = null;
+
+export function ensureOpenCode(): Promise<AgentAvailability> {
+  if (availability) return Promise.resolve(availability);
+  if (!ensureInFlight) {
+    ensureInFlight = ensureOpenCodeInner().then((result) => {
+      ensureInFlight = null;
+      return result;
+    });
+  }
+  return ensureInFlight;
+}
+
+async function ensureOpenCodeInner(): Promise<AgentAvailability> {
   // Binary discovery mirrors the original desktop shell-environment
   // probe: ask the login shell (`command -v`), then check the known
   // CLI dirs. (The Rust Binaries module does the same in-process and is
@@ -204,7 +231,8 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
   // works — so the bundle does not import it; see AGENTS.md.)
   const binary = (await discoverOpenCodeBinary()) ?? "opencode";
   try {
-    await run(binary, ["--version"], { timeoutMs: 5000 });
+    const versionOut = await run(binary, ["--version"], { timeoutMs: 5000 });
+    serverMajor = parseServerMajor(versionOut.stdout + versionOut.stderr);
   } catch (e) {
     availability = {
       ok: false,
@@ -214,6 +242,8 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
   }
   try {
     servePassword = generateServePassword();
+    servePortLocked = false;
+    serveBaseUrl = OPENCODE_BASE_URL;
     const isoData = isolatedDataDir();
     const home = safeHomedir();
     const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
@@ -221,7 +251,7 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
       ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
       : "";
     const pidFile = `${isoData}/opencode.pid`;
-    const killStale = `[ -f ${q(pidFile)} ] && kill $(cat ${q(pidFile)}) 2>/dev/null; /bin/sleep 1; `;
+    const killStale = `[ -f ${q(pidFile)} ] && kill $(cat ${q(pidFile)}) 2>/dev/null && /bin/sleep 1; `;
     const serveScript =
       `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
       `echo $$ > ${q(pidFile)}; ` +
@@ -235,8 +265,15 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
     const note = (line: string) => {
       serveOutput.push(line);
       if (serveOutput.length > 12) serveOutput.shift();
-      const m = /127\.0\.0\.1:(\d+)/.exec(line);
-      if (m) serveBaseUrl = `http://127.0.0.1:${m[1]}`;
+      // Only the listening line sets the port, and only once: later log
+      // lines may mention other local ports and must not retarget us.
+      if (!servePortLocked && /listening/i.test(line)) {
+        const m = /127\.0\.0\.1:(\d+)/.exec(line);
+        if (m) {
+          serveBaseUrl = `http://127.0.0.1:${m[1]}`;
+          servePortLocked = true;
+        }
+      }
     };
     serverChild.on("stdout", note);
     serverChild.on("stderr", note);
@@ -244,20 +281,35 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
       exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
     });
     let lastError = "health check timed out";
-    for (let i = 0; i < 40; i++) {
+    const healthPath = isServerV2() ? "/api/provider" : "/global/health";
+    // 30s budget before the port is known: a cold first boot (fresh
+    // isolated DB: migrations + catalog warm-up) can take well over
+    // the old 10s window. Once the listening line locks the port,
+    // give the endpoint a few seconds, then fail fast.
+    let failuresAfterLock = 0;
+    for (let i = 0; i < 120; i++) {
       if (exitInfo) break;
       try {
-        await fetchJson("/global/health");
+        const payload = await fetchJson(healthPath);
+        if (isServerV2() && !Array.isArray(asRecord(payload)?.data)) {
+          throw new Error("v2 health payload unexpected");
+        }
         availability = { ok: true };
         return availability;
       } catch (e) {
         lastError = errorText(e);
+        if (servePortLocked) {
+          failuresAfterLock++;
+          if (failuresAfterLock >= 12) break;
+        }
         await delay(250);
       }
     }
     const tail = serveOutput.join(" ").replace(/\s+/g, " ").trim().slice(-300);
     throw new Error(
-      exitInfo ? `${exitInfo}${tail ? `: ${tail}` : ""}` : lastError,
+      exitInfo
+        ? `${exitInfo}${tail ? `: ${tail}` : ""}`
+        : `${lastError} at ${serveBaseUrl}${tail ? `; serve output: ${tail}` : ""}`,
     );
   } catch (e) {
     availability = {
@@ -281,21 +333,27 @@ export async function promptOpenCode(
   threadKey: string,
   title: string,
   text: string,
+  model?: ModelSelection | null,
+  permissionMode: PermissionMode = "supervised",
 ): Promise<string> {
-  let sessionId = sessionByThread.get(threadKey);
-  if (!sessionId) {
-    const created = await fetchJson("/session", {
-      method: "POST",
-      body: JSON.stringify({ title }),
-    });
-    const id = extractSessionId(created);
-    if (!id) throw new Error("opencode session create returned no id");
-    sessionId = id;
-    sessionByThread.set(threadKey, id);
+  if (isServerV2()) {
+    return promptOpenCodeStreaming(
+      threadKey,
+      title,
+      text,
+      { onText: () => {}, onTool: () => {} },
+      { model: model ?? null, permissionMode },
+    );
   }
+  const sessionId = await ensureSessionId(threadKey, title, permissionMode);
   const reply = await fetchJson(`/session/${sessionId}/message`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text }] }),
+    body: JSON.stringify({
+      ...(model
+        ? { model: { providerID: model.providerID, modelID: model.modelID } }
+        : {}),
+      parts: [{ type: "text", text }],
+    }),
   });
   return parseAssistantText(reply);
 }
@@ -485,6 +543,19 @@ export async function replyPermission(
   permissionId: string,
   reply: PermissionReply,
 ): Promise<void> {
+  if (sessionId.startsWith("replay-")) {
+    if (!resolveReplayPermission(permissionId, reply)) {
+      throw new Error(`replay permission ${permissionId} is no longer pending`);
+    }
+    return;
+  }
+  if (isServerV2()) {
+    await fetchJson(`/api/session/${sessionId}/permission/${permissionId}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ decision: reply }),
+    });
+    return;
+  }
   await fetchJson(`/session/${sessionId}/permissions/${permissionId}`, {
     method: "POST",
     body: JSON.stringify({ response: reply }),
@@ -501,36 +572,428 @@ export function sessionStatusIdle(
   return entry.type === "idle";
 }
 
+export interface ModelSelection {
+  providerID: string;
+  modelID: string;
+  label: string;
+}
+
+export interface ProviderEntry {
+  id: string;
+  name: string;
+  models: { id: string; label: string }[];
+}
+
+export interface ModelCatalog {
+  providers: ProviderEntry[];
+  connected: string[];
+  defaults: Record<string, string>;
+  offline?: boolean;
+  offlineReason?: string;
+}
+
+/** Parse GET /provider (1.x): { all: [{id,name,models:{id:{id,name}}}], connected, default }. */
+export function parseProviderCatalog(payload: unknown): ModelCatalog {
+  const root = asRecord(payload);
+  // /config/providers answers { providers, default } (small);
+  // /provider answers { all, connected, default } (multi-MB catalog).
+  const allRaw = Array.isArray(root?.all)
+    ? root.all
+    : Array.isArray(root?.providers)
+      ? root.providers
+      : [];
+  const connectedRaw = Array.isArray(root?.connected)
+    ? root.connected.filter((x): x is string => typeof x === "string")
+    : [];
+  const connected = connectedRaw.length
+    ? connectedRaw
+    : allRaw
+        .map((e) => asRecord(e)?.id)
+        .filter((x): x is string => typeof x === "string");
+  const connectedSet = new Set(connected);
+  const providers: ProviderEntry[] = [];
+  for (const entry of allRaw) {
+    const p = asRecord(entry);
+    if (!p || typeof p.id !== "string") continue;
+    if (!connectedSet.has(p.id)) continue;
+    const modelsObj = asRecord(p.models) ?? {};
+    const models: { id: string; label: string }[] = [];
+    for (const [modelId, modelValue] of Object.entries(modelsObj)) {
+      const m = asRecord(modelValue);
+      models.push({
+        id: typeof m?.id === "string" ? m.id : modelId,
+        label: typeof m?.name === "string" && m.name ? m.name : modelId,
+      });
+    }
+    providers.push({
+      id: p.id,
+      name: typeof p.name === "string" && p.name ? p.name : p.id,
+      models,
+    });
+  }
+  // (connected computed above)
+  const defaults: Record<string, string> = {};
+  const rawDefaults = asRecord(root?.default);
+  if (rawDefaults) {
+    for (const [k, v] of Object.entries(rawDefaults)) {
+      if (typeof v === "string") defaults[k] = v;
+    }
+  }
+  return { providers, connected, defaults };
+}
+
+export const CATALOG_STORAGE_KEY = "t1code-nsh.catalog.v1";
+
+/** Append the synthetic Replay provider (dedupe by id). */
+export function withReplayProvider(catalog: ModelCatalog): ModelCatalog {
+  return {
+    ...catalog,
+    providers: [
+      ...catalog.providers.filter((p) => p.id !== REPLAY_PROVIDER.id),
+      REPLAY_PROVIDER,
+    ],
+    connected: [
+      ...catalog.connected.filter((c) => c !== REPLAY_PROVIDER.id),
+      REPLAY_PROVIDER.id,
+    ],
+  };
+}
+
+function isProviderEntry(v: unknown): v is ProviderEntry {
+  const r = asRecord(v);
+  return (
+    !!r &&
+    typeof r.id === "string" &&
+    Array.isArray(r.models) &&
+    r.models.every(
+      (m) =>
+        typeof asRecord(m)?.id === "string" &&
+        typeof asRecord(m)?.label === "string",
+    )
+  );
+}
+
+/** Last successful server catalog snapshot (real providers only). */
+export async function loadCatalogCache(): Promise<ModelCatalog | null> {
+  try {
+    const raw = await Storage.getItem(CATALOG_STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const providers = Array.isArray(data.providers)
+      ? data.providers.filter(isProviderEntry)
+      : [];
+    if (!providers.length) return null;
+    return {
+      providers,
+      connected: providers.map((p) => p.id),
+      defaults: {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function saveCatalogCache(catalog: ModelCatalog): Promise<void> {
+  try {
+    await Storage.setItem(
+      CATALOG_STORAGE_KEY,
+      JSON.stringify({
+        providers: catalog.providers.filter(
+          (p) => p.id !== REPLAY_PROVIDER.id,
+        ),
+      }),
+    );
+  } catch {
+    // best-effort cache
+  }
+}
+
+let cachedCatalog: ModelCatalog | null = null;
+
+export async function fetchModelCatalog(): Promise<ModelCatalog> {
+  if (cachedCatalog) return cachedCatalog;
+  try {
+    const availabilityNow = await ensureOpenCode();
+    if (!availabilityNow.ok) throw new Error(availabilityNow.reason);
+    let catalog: ModelCatalog;
+    if (isServerV2()) {
+      // The v2 model catalog populates asynchronously after serve
+      // startup (models-dev refresh); an empty list right after boot
+      // is transient, so retry briefly before giving up. Provider
+      // display names are cosmetic (id is used), so no extra fetch.
+      let v2Providers = parseV2ModelList(await fetchJson("/api/model"));
+      for (let attempt = 0; attempt < 20 && !v2Providers.length; attempt++) {
+        await delay(1000);
+        v2Providers = parseV2ModelList(await fetchJson("/api/model"));
+      }
+      if (!v2Providers.length) throw new Error("v2 model list is empty");
+      const v2Defaults: Record<string, string> = {};
+      try {
+        const def = asRecord(asRecord(await fetchJson("/api/model/default"))?.data);
+        if (typeof def?.providerID === "string" && typeof def?.modelID === "string") {
+          v2Defaults[def.providerID] = def.modelID;
+        }
+      } catch {
+        // defaults are cosmetic for the picker
+      }
+      catalog = {
+        providers: v2Providers,
+        connected: v2Providers.map((p) => p.id),
+        defaults: v2Defaults,
+      };
+    } else {
+      // /config/providers is the small effective-config catalog;
+      // /provider is a multi-MB full catalog and only a fallback.
+      catalog = parseProviderCatalog(await fetchJson("/config/providers"));
+      if (!catalog.providers.length) {
+        catalog = parseProviderCatalog(await fetchJson("/provider"));
+      }
+    }
+    cachedCatalog = withReplayProvider(catalog);
+    void saveCatalogCache(catalog);
+    return cachedCatalog;
+  } catch (e) {
+    // Offline-capable: the replay provider needs no server at all.
+    return {
+      providers: [REPLAY_PROVIDER],
+      connected: ["replay"],
+      defaults: {},
+      offline: true,
+      offlineReason: errorText(e),
+    };
+  }
+}
+
+export type PermissionMode = "supervised" | "auto-edits" | "full";
+
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+  supervised: "Supervised",
+  "auto-edits": "Auto-accept edits",
+  full: "Full access",
+};
+
+/** Ruleset per mode, from the original adapter's runtime-policy mapping:
+ * supervised = ask rules; auto-edits adds edit allow; full = the
+ * full-access allow-all pair. */
+export function permissionRulesForMode(
+  mode: PermissionMode,
+): { permission: string; pattern: string; action: string }[] {
+  if (mode === "full") {
+    return [
+      { permission: "*", pattern: "*", action: "allow" },
+      { permission: "external_directory", pattern: "*", action: "allow" },
+    ];
+  }
+  if (mode === "auto-edits") {
+    return [
+      ...DEFAULT_PERMISSION_RULES,
+      { permission: "edit", pattern: "*", action: "allow" },
+    ];
+  }
+  return DEFAULT_PERMISSION_RULES;
+}
+
+/** Convert v1 rules {permission,pattern,action} to v2 {action,resource,effect}. */
+export function toV2Rules(
+  rules: { permission: string; pattern: string; action: string }[],
+): { action: string; resource: string; effect: string }[] {
+  return rules.map((r) => ({
+    action: r.permission,
+    resource: r.pattern,
+    effect: r.action,
+  }));
+}
+
+/** Parse GET /api/model ({data:[{modelID/id,providerID,name}]}) grouped by provider. */
+export function parseV2ModelList(
+  payload: unknown,
+  providerNames?: Map<string, string>,
+): ProviderEntry[] {
+  const root = asRecord(payload);
+  const arr = Array.isArray(root?.data) ? root.data : Array.isArray(payload) ? payload : [];
+  const byProvider = new Map<string, ProviderEntry>();
+  for (const entry of arr) {
+    const m = asRecord(entry);
+    const providerID = typeof m?.providerID === "string" ? m.providerID : null;
+    const modelId =
+      typeof m?.modelID === "string"
+        ? m.modelID
+        : typeof m?.id === "string"
+          ? m.id
+          : null;
+    if (!providerID || !modelId) continue;
+    let provider = byProvider.get(providerID);
+    if (!provider) {
+      provider = {
+        id: providerID,
+        name: providerNames?.get(providerID) ?? providerID,
+        models: [],
+      };
+      byProvider.set(providerID, provider);
+    }
+    provider.models.push({
+      id: modelId,
+      label: typeof m?.name === "string" && m.name ? m.name : modelId,
+    });
+  }
+  return [...byProvider.values()];
+}
+
+/** Parse a v2 permission.asked event's data payload. */
+export function parsePermissionRequestV2(
+  data: unknown,
+): PermissionRequest | null {
+  const d = asRecord(data);
+  if (!d || typeof d.id !== "string" || typeof d.action !== "string") return null;
+  return {
+    id: d.id,
+    sessionID: typeof d.sessionID === "string" ? d.sessionID : "",
+    permission: d.action,
+    patterns: Array.isArray(d.resources)
+      ? d.resources.filter((x): x is string => typeof x === "string")
+      : [],
+  };
+}
+
+function v2MessageEntries(payload: unknown): JsonRecord[] {
+  const root = Array.isArray(payload)
+    ? payload
+    : (asRecord(payload)?.data as unknown[] | undefined);
+  if (!Array.isArray(root)) return [];
+  return root.filter((e): e is JsonRecord => asRecord(e) !== null).map((e) => asRecord(e)!);
+}
+
+function v2EntryTime(entry: JsonRecord): number {
+  const t = asRecord(entry.time);
+  return typeof t?.created === "number" ? t.created : 0;
+}
+
+/** Latest assistant message id in a v2 messages payload (by created time). */
+export function lastAssistantIdV2(payload: unknown): string | null {
+  let best: JsonRecord | null = null;
+  for (const entry of v2MessageEntries(payload)) {
+    if (entry.type !== "assistant") continue;
+    if (!best || v2EntryTime(entry) >= v2EntryTime(best)) best = entry;
+  }
+  return best && typeof best.id === "string" ? best.id : null;
+}
+
+/**
+ * Parse a v2 messages payload. Entries arrive newest-first-ish and
+ * include a terminal {type:"idle"} marker; `completed` means that
+ * marker exists at-or-after the latest assistant message.
+ */
+export function parseStreamSnapshotV2(
+  payload: unknown,
+  excludeAssistantId?: string | null,
+  sinceCreatedMs?: number,
+): StreamSnapshot {
+  const entries = v2MessageEntries(payload);
+  let lastAssistant: JsonRecord | null = null;
+  for (const entry of entries) {
+    if (entry.type !== "assistant") continue;
+    if (excludeAssistantId && entry.id === excludeAssistantId) continue;
+    if (
+      sinceCreatedMs != null &&
+      typeof asRecord(entry.time)?.created === "number" &&
+      (asRecord(entry.time)?.created as number) < sinceCreatedMs
+    ) {
+      continue;
+    }
+    if (!lastAssistant || v2EntryTime(entry) >= v2EntryTime(lastAssistant)) {
+      lastAssistant = entry;
+    }
+  }
+  if (!lastAssistant) {
+    return { found: false, text: "", tools: [], completed: false };
+  }
+  const content = Array.isArray(lastAssistant.content)
+    ? lastAssistant.content
+    : [];
+  const text = content
+    .map((c) => {
+      const p = asRecord(c);
+      return p?.type === "text" && typeof p.text === "string" ? p.text : "";
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const tools: StreamToolPart[] = [];
+  for (const c of content) {
+    const p = asRecord(c);
+    if (p?.type !== "tool") continue;
+    const state = asRecord(p.state);
+    tools.push({
+      id: typeof p.id === "string" ? p.id : "",
+      label: typeof p.name === "string" ? p.name : "tool",
+      text: typeof state?.status === "string" ? state.status : "",
+    });
+  }
+  const lastCreated = v2EntryTime(lastAssistant);
+  const hasIdleAfter = entries.some(
+    (e) => e.type === "idle" && v2EntryTime(e) >= lastCreated,
+  );
+  return { found: true, text, tools, completed: hasIdleAfter };
+}
+
 async function ensureSessionId(
   threadKey: string,
   title: string,
+  permissionMode: PermissionMode = "supervised",
 ): Promise<string> {
+  const rules = permissionRulesForMode(permissionMode);
   let sessionId = sessionByThread.get(threadKey);
   if (!sessionId) {
     const created = await fetchJson("/session", {
       method: "POST",
-      body: JSON.stringify({ title, permission: DEFAULT_PERMISSION_RULES }),
+      body: JSON.stringify(
+        isServerV2()
+          ? { title, permissions: toV2Rules(rules) }
+          : { title, permission: rules },
+      ),
     });
     const id = extractSessionId(created);
     if (!id) throw new Error("opencode session create returned no id");
     sessionId = id;
     sessionByThread.set(threadKey, id);
-  } else if (!patchedSessions.has(sessionId)) {
-    // Session restored from persisted storage may predate the ruleset:
-    // re-apply it once per app session (the server appends rather than
-    // replaces, so repeating this bloats the stored ruleset).
-    patchedSessions.add(sessionId);
+    lastRulesKeyBySession.set(sessionId, permissionMode);
+  } else if (lastRulesKeyBySession.get(sessionId) !== permissionMode) {
+    // Restored or mode-changed session: PATCH appends server-side, so
+    // only patch when the mode actually changed in this app process.
     try {
       await fetchJson(`/session/${sessionId}`, {
         method: "PATCH",
-        body: JSON.stringify({ permission: DEFAULT_PERMISSION_RULES }),
+        body: JSON.stringify(
+          isServerV2()
+            ? { permissions: toV2Rules(rules) }
+            : { permission: rules },
+        ),
       });
+      lastRulesKeyBySession.set(sessionId, permissionMode);
     } catch {
       // server may not accept permission on PATCH; create-time rules
       // already applied for sessions created by this build.
     }
   }
   return sessionId;
+}
+
+/** Apply a new permission mode to an existing session, if one exists. */
+export async function setPermissionMode(
+  threadKey: string,
+  mode: PermissionMode,
+): Promise<void> {
+  const sessionId = sessionByThread.get(threadKey);
+  if (!sessionId) return;
+  if (lastRulesKeyBySession.get(sessionId) === mode) return;
+  const rules = permissionRulesForMode(mode);
+  await fetchJson(`/session/${sessionId}`, {
+    method: "PATCH",
+    body: JSON.stringify(
+      isServerV2() ? { permissions: toV2Rules(rules) } : { permission: rules },
+    ),
+  });
+  lastRulesKeyBySession.set(sessionId, mode);
 }
 
 export interface StreamHandlers {
@@ -699,22 +1162,95 @@ export function sseReasoningTail(state: SseState): string {
  * they arrive, with the message poll as completion detector and fallback
  * (also used wholesale when the async endpoint is unavailable).
  */
+export interface StreamOptions {
+  model?: ModelSelection | null;
+  permissionMode?: PermissionMode;
+  timeoutMs?: number;
+  workspace?: string;
+}
+
+/** Fold one v2 envelope event ({type,data}) into the streaming state. */
+export function applySseEventV2(
+  state: SseState,
+  event: unknown,
+  sessionId: string,
+): void {
+  const ev = asRecord(event);
+  const data = asRecord(ev?.data) ?? asRecord(ev?.properties) ?? {};
+  if (typeof data.sessionID === "string" && data.sessionID !== sessionId) return;
+  const type = typeof ev?.type === "string" ? ev.type : "";
+  if (
+    type === "session.execution.succeeded" ||
+    type === "session.execution.failed" ||
+    type === "session.execution.interrupted"
+  ) {
+    if (data.sessionID === sessionId) state.idle = true;
+    return;
+  }
+  if (type === "permission.asked") {
+    const req = parsePermissionRequestV2(data);
+    if (req && !state.seenPermissions.has(req.id)) {
+      state.seenPermissions.add(req.id);
+      state.pendingPermissions.push(req);
+    }
+    return;
+  }
+  const mid = typeof data.assistantMessageID === "string" ? data.assistantMessageID : null;
+  if (!mid) return;
+  if (type === "session.step.started" || type === "session.text.started") {
+    state.assistantIds.add(mid);
+    return;
+  }
+  if (!state.assistantIds.has(mid)) return;
+  if (type === "session.text.delta" && typeof data.delta === "string") {
+    const key = `${mid}:${typeof data.ordinal === "number" ? data.ordinal : 0}`;
+    state.textByPart.set(key, (state.textByPart.get(key) ?? "") + data.delta);
+    return;
+  }
+  if (type.includes("reasoning") && type.includes("delta") && typeof data.delta === "string") {
+    state.reasoningByPart.set(
+      mid,
+      (state.reasoningByPart.get(mid) ?? "") + data.delta,
+    );
+  }
+}
+
 export async function promptOpenCodeStreaming(
   threadKey: string,
   title: string,
   text: string,
   handlers: StreamHandlers,
-  timeoutMs = 10 * 60 * 1000,
+  opts: StreamOptions = {},
 ): Promise<string> {
-  const sessionId = await ensureSessionId(threadKey, title);
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  if (opts.model?.providerID === "replay") {
+    const replaySessionId = `replay-${threadKey}`;
+    sessionByThread.set(threadKey, replaySessionId);
+    return playReplayTurn(
+      threadKey,
+      opts.model.modelID,
+      replaySessionId,
+      opts.workspace ?? "",
+      handlers,
+    );
+  }
+  const sessionId = await ensureSessionId(
+    threadKey,
+    title,
+    opts.permissionMode ?? "supervised",
+  );
   // Baseline: the previous turn's assistant message is already
   // "completed" — without excluding it, the first poll would return
   // the old reply instantly instead of waiting for the new one.
+  const messagesPath = isServerV2()
+    ? `/api/session/${sessionId}/message`
+    : `/session/${sessionId}/message`;
   let baselineAssistantId: string | null = null;
   try {
-    baselineAssistantId = lastAssistantId(
-      await fetchJson(`/session/${sessionId}/message`),
-    );
+    const baselinePayload = await fetchJson(messagesPath);
+    baselineAssistantId = isServerV2()
+      ? lastAssistantIdV2(baselinePayload)
+      : lastAssistantId(baselinePayload);
   } catch {
     baselineAssistantId = null;
   }
@@ -766,7 +1302,9 @@ export async function promptOpenCodeStreaming(
   };
   const sseTask = (async () => {
     try {
-      const res = await fetch(`${serveBaseUrl}/event`, {
+      const res = await fetch(
+        isServerV2() ? `${serveBaseUrl}/api/event` : `${serveBaseUrl}/event`,
+        {
         headers: {
           accept: "text/event-stream",
           ...(servePassword
@@ -786,7 +1324,8 @@ export async function promptOpenCodeStreaming(
         const { events, rest } = parseSseFrames(buffer);
         buffer = rest;
         for (const ev of events) {
-          applySseEvent(sseState, ev, sessionId);
+          if (isServerV2()) applySseEventV2(sseState, ev, sessionId);
+          else applySseEvent(sseState, ev, sessionId);
           drainSseTools();
           drainPermissions();
           const text = sseText(sseState);
@@ -802,28 +1341,79 @@ export async function promptOpenCodeStreaming(
   await Promise.race([sseTask.then(() => undefined), delay(1200)]);
 
   let asyncAccepted = false;
+  let asyncError: string | null = null;
   try {
-    const res = await fetch(`${serveBaseUrl}/session/${sessionId}/prompt_async`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(servePassword
-          ? { authorization: basicAuthHeader(servePassword) }
-          : {}),
-      },
-      body: JSON.stringify({ parts: [{ type: "text", text }] }),
-    });
-    asyncAccepted = res.status === 204 || res.status === 200;
-    if (asyncAccepted) {
-      const body = await res.text();
-      if (body.trimStart().startsWith("<")) asyncAccepted = false;
+    if (isServerV2()) {
+      const res = await fetch(`${serveBaseUrl}/api/session/${sessionId}/prompt`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(servePassword
+            ? { authorization: basicAuthHeader(servePassword) }
+            : {}),
+        },
+        body: JSON.stringify({
+          text,
+          ...(opts.model
+            ? {
+                model: {
+                  id: opts.model.modelID,
+                  providerID: opts.model.providerID,
+                },
+              }
+            : {}),
+        }),
+      });
+      if (res.ok) {
+        const body = await res.text();
+        asyncAccepted = !body.trimStart().startsWith("<");
+        if (!asyncAccepted) asyncError = `prompt returned HTTP ${res.status} (HTML fallback)`;
+      } else {
+        asyncError = `prompt failed HTTP ${res.status}`;
+      }
+    } else {
+      const res = await fetch(`${serveBaseUrl}/session/${sessionId}/prompt_async`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(servePassword
+            ? { authorization: basicAuthHeader(servePassword) }
+            : {}),
+        },
+        body: JSON.stringify({
+          ...(opts.model
+            ? {
+                model: {
+                  providerID: opts.model.providerID,
+                  modelID: opts.model.modelID,
+                },
+              }
+            : {}),
+          parts: [{ type: "text", text }],
+        }),
+      });
+      asyncAccepted = res.status === 204 || res.status === 200;
+      if (asyncAccepted) {
+        const body = await res.text();
+        if (body.trimStart().startsWith("<")) asyncAccepted = false;
+      }
     }
-  } catch {
+  } catch (e) {
+    asyncError = errorText(e);
     asyncAccepted = false;
   }
   if (!asyncAccepted) {
     try {
-      const full = await promptOpenCode(threadKey, title, text);
+      if (isServerV2()) {
+        throw new Error(asyncError ?? "v2 prompt not accepted");
+      }
+      const full = await promptOpenCode(
+        threadKey,
+        title,
+        text,
+        opts.model ?? null,
+        opts.permissionMode ?? "supervised",
+      );
       handlers.onText(full);
       return full;
     } finally {
@@ -834,11 +1424,10 @@ export async function promptOpenCodeStreaming(
   const deadline = Date.now() + timeoutMs;
   const finalSnapshotText = async (): Promise<string> => {
     try {
-      const snap = parseStreamSnapshot(
-        await fetchJson(`/session/${sessionId}/message`),
-        baselineAssistantId,
-        submittedAt - 2000,
-      );
+      const payload = await fetchJson(messagesPath);
+      const snap = isServerV2()
+        ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
+        : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
       return snap.text;
     } catch {
       return "";
@@ -855,7 +1444,9 @@ export async function promptOpenCodeStreaming(
           : (asRecord(pending)?.data as unknown[] | undefined);
         if (Array.isArray(list)) {
           for (const entry of list) {
-            const req = parsePermissionRequest(entry);
+            const req = isServerV2()
+              ? parsePermissionRequestV2(entry)
+              : parsePermissionRequest(entry);
             if (req) emitPermission(req);
           }
         }
@@ -869,12 +1460,10 @@ export async function promptOpenCodeStreaming(
       if (sseState.idle) {
         return (await finalSnapshotText()) || lastRealText || lastText;
       }
-      const payload = await fetchJson(`/session/${sessionId}/message`);
-      const snap = parseStreamSnapshot(
-        payload,
-        baselineAssistantId,
-        submittedAt - 2000,
-      );
+      const payload = await fetchJson(messagesPath);
+      const snap = isServerV2()
+        ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
+        : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
       if (snap.found) {
         if (snap.text && snap.text !== lastText) {
           lastText = snap.text;

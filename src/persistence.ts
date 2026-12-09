@@ -1,5 +1,5 @@
 import { Storage } from "nsh";
-import { restoreSessionIds, snapshotSessionIds } from "./agent";
+import { restoreSessionIds, snapshotSessionIds, type ModelSelection, type PermissionMode } from "./agent";
 import type { Thread } from "./data";
 
 // Thread persistence (Milestone 4 of docs/PLAN.md) via NSH Storage.
@@ -81,4 +81,66 @@ export function currentPersisted(
 
 export function applyPersistedSessions(state: PersistedState): void {
   restoreSessionIds(state.sessions);
+}
+
+
+export interface ModelPrefs {
+  models: Record<string, ModelSelection>;
+  modes: Record<string, PermissionMode>;
+  favorites: string[];
+}
+
+export const DEFAULT_MODEL_PREFS: ModelPrefs = {
+  models: {},
+  modes: {},
+  favorites: [],
+};
+
+export const MODEL_PREFS_KEY = "t1code-nsh.modelprefs.v1";
+
+function isModelSelection(v: unknown): v is ModelSelection {
+  if (typeof v !== "object" || v === null) return false;
+  const r = v as Record<string, unknown>;
+  return typeof r.providerID === "string" && typeof r.modelID === "string" && typeof r.label === "string";
+}
+
+export function parseModelPrefs(raw: string | null): ModelPrefs {
+  if (!raw) return DEFAULT_MODEL_PREFS;
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const models: Record<string, ModelSelection> = {};
+    if (typeof data.models === "object" && data.models !== null) {
+      for (const [k, v] of Object.entries(data.models)) {
+        if (isModelSelection(v)) models[k] = v;
+      }
+    }
+    const modes: Record<string, PermissionMode> = {};
+    if (typeof data.modes === "object" && data.modes !== null) {
+      for (const [k, v] of Object.entries(data.modes)) {
+        if (v === "supervised" || v === "auto-edits" || v === "full") modes[k] = v;
+      }
+    }
+    const favorites = Array.isArray(data.favorites)
+      ? data.favorites.filter((x): x is string => typeof x === "string")
+      : [];
+    return { models, modes, favorites };
+  } catch {
+    return DEFAULT_MODEL_PREFS;
+  }
+}
+
+export async function loadModelPrefs(): Promise<ModelPrefs> {
+  try {
+    return parseModelPrefs(await Storage.getItem(MODEL_PREFS_KEY));
+  } catch {
+    return DEFAULT_MODEL_PREFS;
+  }
+}
+
+export async function saveModelPrefs(prefs: ModelPrefs): Promise<void> {
+  try {
+    await Storage.setItem(MODEL_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // best-effort
+  }
 }

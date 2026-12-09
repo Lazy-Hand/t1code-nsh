@@ -4,9 +4,11 @@ import { Window } from "nsh/desktop";
 import { homedir } from "os";
 import {
   ensureOpenCode,
+  fetchModelCatalog,
   errorText,
   promptOpenCodeStreaming,
   replyPermission,
+  setPermissionMode,
   type PermissionRequest,
 } from "./src/agent";
 import { demoFiles, demoPatch, initialThreads, projects, type Thread } from "./src/data";
@@ -15,8 +17,12 @@ import { Sidebar } from "./src/Sidebar";
 import {
   applyPersistedSessions,
   currentPersisted,
+  DEFAULT_MODEL_PREFS,
+  loadModelPrefs,
   loadPersisted,
+  saveModelPrefs,
   savePersisted,
+  type ModelPrefs,
 } from "./src/persistence";
 import { SettingsView } from "./src/SettingsView";
 import { ThreadView } from "./src/ThreadView";
@@ -44,6 +50,7 @@ function App() {
   const columnOpen = signal(false);
   const settingsOpen = signal(false);
   const appearance = signal<AppearanceSettings>(DEFAULT_APPEARANCE);
+  const modelPrefs = signal<ModelPrefs>(DEFAULT_MODEL_PREFS);
   const openDiff = () => {
     surfaceTab.set("diff");
     columnOpen.set(true);
@@ -59,8 +66,11 @@ function App() {
   // `persistenceReady` guards the race where the save effect would
   // otherwise overwrite stored state with the demo seed before load ends.
   let persistenceReady = false;
+  let modelPrefsReady = false;
   void (async () => {
     appearance.set(await loadAppearance());
+    modelPrefs.set(await loadModelPrefs());
+    modelPrefsReady = true;
     const saved = await loadPersisted();
     if (saved) {
       applyPersistedSessions(saved);
@@ -94,6 +104,17 @@ function App() {
     const current = appearance();
     applyAppearance(current);
     if (appearanceReady) void saveAppearance(current);
+  });
+  effect(() => {
+    const prefs = modelPrefs();
+    if (modelPrefsReady) void saveModelPrefs(prefs);
+  });
+  // Warm the OpenCode serve + model catalog in the background at
+  // startup so the model picker and first send don't pay for it.
+  effect(() => {
+    void ensureOpenCode().then((a) => {
+      if (a.ok) void fetchModelCatalog().catch(() => {});
+    });
   });
 
   const selected = () =>
@@ -264,7 +285,11 @@ function App() {
     agentNote.set("OpenCode · connecting…");
     appendToThread(threadId, "user", text, "running");
     void (async () => {
-      const availability = await ensureOpenCode();
+      const replaySel = modelPrefs().models[threadId];
+      const isReplay = replaySel?.providerID === "replay";
+      const availability = isReplay
+        ? ({ ok: true } as const)
+        : await ensureOpenCode();
       if (!availability.ok) {
         agentNote.set(`OpenCode unavailable: ${availability.reason}`);
         appendToThread(
@@ -274,7 +299,9 @@ function App() {
         );
         return;
       }
-      agentNote.set("OpenCode · connected");
+      agentNote.set(
+        isReplay ? "Replay (dev) · offline" : "OpenCode · connected",
+      );
       const streamId = appendToThread(
         threadId,
         "assistant",
@@ -306,6 +333,11 @@ function App() {
               if (tool.id) toolMessageByPart.set(tool.id, msgId);
             }
           },
+        }, {
+          model: modelPrefs().models[threadId] ?? null,
+          permissionMode: modelPrefs().modes[threadId] ?? "supervised",
+          workspace:
+            projects.find((p) => p.id === selected().projectId)?.path ?? "",
         });
         updateMessage(
           threadId,
@@ -388,6 +420,41 @@ function App() {
                 terminalFontFamily={resolveFonts(appearance()).terminal}
                 terminalFontSize={resolveFonts(appearance()).terminalSize}
                 onApprovalReply={replyApproval}
+                modelLabel={
+                  modelPrefs().models[selected().id]?.label ?? selected().model
+                }
+                modelSelection={modelPrefs().models[selected().id] ?? null}
+                favorites={modelPrefs().favorites}
+                permissionMode={
+                  modelPrefs().modes[selected().id] ?? "supervised"
+                }
+                onSelectModel={(sel) =>
+                  modelPrefs.set({
+                    ...modelPrefs(),
+                    models: { ...modelPrefs().models, [selectedId()]: sel },
+                  })
+                }
+                onToggleFavorite={(key) => {
+                  const favs = modelPrefs().favorites;
+                  modelPrefs.set({
+                    ...modelPrefs(),
+                    favorites: favs.includes(key)
+                      ? favs.filter((f) => f !== key)
+                      : [...favs, key],
+                  });
+                }}
+                onPermissionMode={(mode) => {
+                  const threadId = selectedId();
+                  modelPrefs.set({
+                    ...modelPrefs(),
+                    modes: { ...modelPrefs().modes, [threadId]: mode },
+                  });
+                  void setPermissionMode(threadId, mode).catch((e) =>
+                    agentNote.set(
+                      `Permission mode failed: ${errorText(e)}`,
+                    ),
+                  );
+                }}
               />
               {detailsOpen() ? (
                 <View

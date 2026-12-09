@@ -131,6 +131,12 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     applySseEvent,
     sseText,
     sessionStatusIdle,
+    parseProviderCatalog,
+    parseStreamSnapshotV2,
+    parsePermissionRequestV2,
+    parseV2ModelList,
+    toV2Rules,
+    permissionRulesForMode,
   } = await import("./src/agent");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
@@ -272,6 +278,107 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   );
   expect(sseText(rs)).toBe("");
   expect(rs.reasoningByPart.get("rp1")).toBe("secret thinking");
+  // v2 shapes: grouped model list, message snapshot, permission parse.
+  const v2Models = parseV2ModelList({
+    data: [
+      { modelID: "big-pickle", providerID: "opencode", name: "Big Pickle" },
+      { id: "other-1", providerID: "opencode" },
+      { modelID: "grok-1", providerID: "xai", name: "Grok" },
+    ],
+  });
+  expect(v2Models.map((p) => p.id)).toEqual(["opencode", "xai"]);
+  expect(v2Models[0].models).toEqual([
+    { id: "big-pickle", label: "Big Pickle" },
+    { id: "other-1", label: "other-1" },
+  ]);
+  expect(toV2Rules([{ permission: "bash", pattern: "*", action: "ask" }])).toEqual([
+    { action: "bash", resource: "*", effect: "ask" },
+  ]);
+  const v2Snap = parseStreamSnapshotV2({
+    data: [
+      { id: "e2", type: "idle", time: { created: 50 } },
+      {
+        id: "a2",
+        type: "assistant",
+        time: { created: 40, completed: 45 },
+        content: [
+          { type: "reasoning", text: "" },
+          { type: "text", text: "final answer" },
+          { type: "tool", id: "c1", name: "bash", state: { status: "completed" } },
+        ],
+      },
+      {
+        id: "a1",
+        type: "assistant",
+        time: { created: 10, completed: 20 },
+        content: [{ type: "tool", id: "c0", name: "read", state: { status: "completed" } }],
+      },
+    ],
+  });
+  expect(v2Snap.text).toBe("final answer");
+  expect(v2Snap.completed).toBe(true);
+  expect(v2Snap.tools).toEqual([{ id: "c1", label: "bash", text: "completed" }]);
+  expect(
+    parsePermissionRequestV2({
+      id: "per_1",
+      sessionID: "s1",
+      action: "edit",
+      resources: ["probe-x.txt"],
+    }),
+  ).toEqual({
+    id: "per_1",
+    sessionID: "s1",
+    permission: "edit",
+    patterns: ["probe-x.txt"],
+  });
+  // Model catalog parsing + permission mode rulesets.
+  const catalog = parseProviderCatalog({
+    all: [
+      {
+        id: "opencode",
+        name: "OpenCode",
+        models: {
+          "big-pickle": { id: "big-pickle", name: "Big Pickle" },
+          plain: {},
+        },
+      },
+      { id: "xai", name: "SpaceXSI", models: { grok: { id: "grok", name: "Grok" } } },
+    ],
+    connected: ["opencode"],
+    default: { opencode: "big-pickle" },
+  });
+  expect(catalog.connected).toEqual(["opencode"]);
+  expect(catalog.providers[0].models).toEqual([
+    { id: "big-pickle", label: "Big Pickle" },
+    { id: "plain", label: "plain" },
+  ]);
+  expect(catalog.defaults.opencode).toBe("big-pickle");
+  // Non-connected providers are dropped before building model lists.
+  expect(catalog.providers.map((p) => p.id)).toEqual(["opencode"]);
+  const fromConfig = parseProviderCatalog({
+    providers: [
+      {
+        id: "opencode",
+        name: "OpenCode",
+        models: { "big-pickle": { id: "big-pickle", name: "Big Pickle" } },
+      },
+    ],
+    default: { opencode: "big-pickle" },
+  });
+  expect(fromConfig.providers[0].models).toEqual([
+    { id: "big-pickle", label: "Big Pickle" },
+  ]);
+  expect(permissionRulesForMode("full")).toEqual([
+    { permission: "*", pattern: "*", action: "allow" },
+    { permission: "external_directory", pattern: "*", action: "allow" },
+  ]);
+  const autoRules = permissionRulesForMode("auto-edits");
+  expect(autoRules[autoRules.length - 1]).toEqual({
+    permission: "edit",
+    pattern: "*",
+    action: "allow",
+  });
+  expect(permissionRulesForMode("supervised").length).toBeGreaterThan(10);
   // Multi-step turn: intermediate assistant completed with no text,
   // final assistant carries the answer; session status decides done.
   const multiStep = [
@@ -344,4 +451,36 @@ test("persisted pending approvals load as expired", async () => {
   await app.waitUntil(() => app.texts().some((t) => t.includes("Expired")), {
     timeout: 15000,
   });
+});
+
+test("model picker shows offline replay models headless", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Model picker");
+  // No server in headless: the offline Replay (dev) provider still lists.
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Showcase")),
+    { timeout: 15000 },
+  );
+  await app.press("Close model picker");
+});
+
+test("replay approval scenario asks then resumes", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Model picker");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Write approval")),
+    { timeout: 15000 },
+  );
+  await app.press("Write approval");
+  await app.type("Ask anything. @ files, $ skills, / commands", "go");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("APPROVAL NEEDED")),
+    { timeout: 20000 },
+  );
+  await app.press("Allow once");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Allowed once")),
+    { timeout: 15000 },
+  );
 });
