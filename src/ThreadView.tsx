@@ -368,6 +368,11 @@ export function ThreadView(props: {
                       {item().text}
                     </Text>
                   ) : null}
+                  {item().output ? (
+                    <Text class="text-xs font-mono leading-5 text-foreground">
+                      {item().output}
+                    </Text>
+                  ) : null}
                   {item().toolStatus ? (
                     <Text class="text-xs text-muted-foreground">{item().toolStatus}</Text>
                   ) : null}

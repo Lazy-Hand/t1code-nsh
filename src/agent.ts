@@ -387,6 +387,22 @@ export interface StreamToolPart {
   tool?: string;
   /** Input summary (command / file path / pattern) for the expanded row. */
   detail?: string;
+  /** Tool output text for the expanded row (capped). */
+  output?: string;
+}
+
+/** Extract/cap a tool part's output text for the expanded row. */
+export function toolOutputText(state: unknown): string | undefined {
+  const rec = asRecord(state);
+  if (!rec) return undefined;
+  const raw =
+    typeof rec.output === "string" && rec.output.trim()
+      ? rec.output
+      : typeof rec.error === "string" && rec.error.trim()
+        ? rec.error
+        : null;
+  if (!raw) return undefined;
+  return raw.length > 6000 ? raw.slice(0, 6000) + "\n… (truncated)" : raw;
 }
 
 /** Summarize a tool part's state.input into the detail line shown when a
@@ -442,6 +458,8 @@ export interface StreamSnapshot {
   text: string;
   tools: StreamToolPart[];
   completed: boolean;
+  /** Server id of the assistant message this snapshot came from. */
+  assistantId?: string;
 }
 
 /**
@@ -507,11 +525,13 @@ export function parseStreamSnapshot(
     if (p?.type !== "tool") continue;
     const state = asRecord(p.state);
     const detail = toolInputDetail(state?.input);
+    const output = toolOutputText(state);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.tool === "string" ? p.tool : "tool",
       text: typeof state?.status === "string" ? state.status : "",
       ...(detail ? { detail } : {}),
+      ...(output ? { output } : {}),
     });
   }
   const info = asRecord(lastAssistant.info);
@@ -521,6 +541,7 @@ export function parseStreamSnapshot(
     text,
     tools,
     completed: time?.completed != null,
+    ...(typeof info?.id === "string" ? { assistantId: info.id } : {}),
   };
 }
 
@@ -978,18 +999,28 @@ export function parseStreamSnapshotV2(
     if (p?.type !== "tool") continue;
     const state = asRecord(p.state);
     const detail = toolInputDetail(state?.input);
+    const output = toolOutputText(state);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.name === "string" ? p.name : "tool",
       text: typeof state?.status === "string" ? state.status : "",
       ...(detail ? { detail } : {}),
+      ...(output ? { output } : {}),
     });
   }
   const lastCreated = v2EntryTime(lastAssistant);
   const hasIdleAfter = entries.some(
     (e) => e.type === "idle" && v2EntryTime(e) >= lastCreated,
   );
-  return { found: true, text, tools, completed: hasIdleAfter };
+  return {
+    found: true,
+    text,
+    tools,
+    completed: hasIdleAfter,
+    ...(typeof lastAssistant.id === "string"
+      ? { assistantId: lastAssistant.id }
+      : {}),
+  };
 }
 
 async function ensureSessionId(
@@ -1168,11 +1199,13 @@ export function applySseEvent(
     } else if (part.type === "tool" && typeof part.id === "string") {
       const toolState = asRecord(part.state);
       const detail = toolInputDetail(toolState?.input);
+      const output = toolOutputText(toolState);
       state.pendingTools.push({
         id: part.id,
         label: typeof part.tool === "string" ? part.tool : "tool",
         text: typeof toolState?.status === "string" ? toolState.status : "",
         ...(detail ? { detail } : {}),
+        ...(output ? { output } : {}),
       });
     }
     return;
@@ -1354,6 +1387,18 @@ export async function promptOpenCodeStreaming(
       handlers.onText(t);
     }
   };
+  // Poll snapshots only ever carry the LATEST assistant message;
+  // record each message's text by server id and emit the joined
+  // whole-turn text ("\n" like sseText) so poll and SSE channels
+  // agree on one cumulative string the app can segment by appends.
+  const pollSegments = new Map<string, string>();
+  const recordSnap = (snap: StreamSnapshot): string => {
+    if (snap.assistantId && snap.text) {
+      pollSegments.set(snap.assistantId, snap.text);
+      return [...pollSegments.values()].join("\n");
+    }
+    return snap.text;
+  };
   const emitReasoning = () => {
     if (lastRealText) return;
     if (handlers.onReasoning) {
@@ -1520,7 +1565,7 @@ export async function promptOpenCodeStreaming(
       const snap = isServerV2()
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
-      return snap.text;
+      return recordSnap(snap);
     } catch {
       return "";
     }
@@ -1557,9 +1602,10 @@ export async function promptOpenCodeStreaming(
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
       if (snap.found) {
-        if (snap.text && snap.text !== lastText) {
-          lastText = snap.text;
-          emitReal(snap.text);
+        const joined = recordSnap(snap);
+        if (joined && joined !== lastText) {
+          lastText = joined;
+          emitReal(joined);
         }
         for (const tool of snap.tools) emitTool(tool);
         if (snap.completed && snap.text) {
@@ -1576,9 +1622,9 @@ export async function promptOpenCodeStreaming(
             idle = null;
           }
           if (idle === true) {
-            return snap.text || lastRealText || lastText;
+            return lastText || lastRealText;
           }
-          if (idle === null) return snap.text;
+          if (idle === null) return lastText || lastRealText;
         }
       }
       if (sseState.idle) {

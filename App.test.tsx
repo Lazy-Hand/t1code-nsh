@@ -2,7 +2,7 @@
 // falls back to a demo reply (with the reason) when unavailable — this
 // asserts that degradation is visible, whichever path the machine takes.
 import { expect, open, test } from "nsh/test";
-import { STORAGE_KEY } from "./src/persistence";
+import { MODEL_PREFS_KEY, STORAGE_KEY } from "./src/persistence";
 
 test("shows a thread and replies to a message (real or demo fallback)", async () => {
   // Desktop viewport: the default headless size is a phone (390pt), which
@@ -415,6 +415,34 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     },
   ];
   expect(parseStreamSnapshot(multiStep).text).toBe("ls output summary");
+  expect(parseStreamSnapshot(multiStep).assistantId).toBe("a2");
+  const toolOut = parseStreamSnapshot([
+    {
+      info: { id: "msg_x", role: "assistant", time: { completed: 9 } },
+      parts: [
+        {
+          type: "tool",
+          id: "prt9",
+          tool: "bash",
+          state: {
+            status: "completed",
+            input: { command: "ls -la" },
+            output: "a.txt\nb.txt",
+          },
+        },
+      ],
+    },
+  ]);
+  expect(toolOut.assistantId).toBe("msg_x");
+  expect(toolOut.tools).toEqual([
+    {
+      id: "prt9",
+      label: "bash",
+      text: "completed",
+      detail: "ls -la",
+      output: "a.txt\nb.txt",
+    },
+  ]);
   expect(sessionStatusIdle({ s1: { type: "busy" } }, "s1")).toBe(false);
   expect(sessionStatusIdle({ s1: { type: "idle" } }, "s1")).toBe(true);
   expect(sessionStatusIdle({}, "s1")).toBeNull();
@@ -506,4 +534,62 @@ test("replay approval scenario asks then resumes", async () => {
     () => app.texts().some((t) => t.includes("Approved once")),
     { timeout: 15000 },
   );
+});
+
+test("showcase turn interleaves answer segments and tool rows", async () => {
+  // Seed the Replay Showcase selection via storage prefs: pressing the
+  // picker row is flaky on the macOS target (row has no native view).
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "showcase",
+            label: "Showcase",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  // Composer chip shows the seeded label once prefs finish loading.
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Showcase")),
+    { timeout: 15000 },
+  );
+  await app.type("Ask anything. @ files, $ skills, / commands", "go-tour");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("Waiting for approval")),
+    { timeout: 30000 },
+  );
+  await app.press("Approve");
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("I added")),
+    { timeout: 30000 },
+  );
+  const texts = app.texts();
+  const userIdx = texts.findIndex((x) => x.includes("go-tour"));
+  const firstSeg = texts.findIndex(
+    (x, i) => i > userIdx && x.includes("single math module"),
+  );
+  const editIdx = texts.findIndex(
+    (x, i) => i > userIdx && x.includes("Edit src/math.ts"),
+  );
+  const doneIdx = texts.findIndex(
+    (x, i) => i > editIdx && x.includes("I added"),
+  );
+  expect(userIdx).toBeGreaterThan(-1);
+  expect(firstSeg).toBeGreaterThan(userIdx);
+  expect(editIdx).toBeGreaterThan(firstSeg);
+  expect(doneIdx).toBeGreaterThan(editIdx);
+  // No duplication: the first segment's sentence appears in exactly one row.
+  const seg1Mentions = texts.filter(
+    (x, i) => i > userIdx && x.includes("single math module"),
+  );
+  expect(seg1Mentions.length).toBe(1);
 });

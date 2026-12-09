@@ -357,18 +357,58 @@ function App() {
         patchMessage(threadId, id, { label: "Thought", active: false });
       }
     };
-    const ensureAssistant = (full: string): string => {
-      if (!assistantId) {
-        assistantId = appendToThread(threadId, "assistant", full, "running");
+    // Answer text streams in as one cumulative whole-turn string.
+    // A tool/approval row closing the current segment makes the
+    // next text append start AFTER it, so segments interleave with
+    // work rows chronologically like the original timeline.
+    let segBaseLen = 0;
+    let lastFull = "";
+    let segTextNow = "";
+    const closeSegment = () => {
+      if (assistantId) patchMessage(threadId, assistantId, { time: nowTime() });
+      assistantId = null;
+      // Next segment starts after everything streamed so far.
+      segBaseLen = lastFull.length;
+    };
+    const onStreamText = (full: string) => {
+      let segText: string;
+      if (lastFull && full.startsWith(lastFull)) {
+        segText = full.slice(segBaseLen);
       } else {
-        updateMessage(threadId, assistantId, full);
+        segBaseLen = 0;
+        segText = full;
       }
-      return assistantId;
+      if (!assistantId) {
+        const lead = /^\n+/.exec(segText)?.[0].length ?? 0;
+        segBaseLen += lead;
+        segText = segText.slice(lead);
+      }
+      if (!segText.trim()) {
+        lastFull = full;
+        return;
+      }
+      if (!assistantId) {
+        assistantId = appendToThread(threadId, "assistant", segText, "running");
+      } else {
+        updateMessage(threadId, assistantId, segText);
+      }
+      segTextNow = segText;
+      lastFull = full;
     };
     const landAssistant = (full: string) => {
-      const id = ensureAssistant(full);
-      updateMessage(threadId, id, full, "idle");
-      patchMessage(threadId, id, { time: nowTime() });
+      onStreamText(full);
+      if (!assistantId) {
+        assistantId = appendToThread(
+          threadId,
+          "assistant",
+          full || "(empty response)",
+          "idle",
+        );
+      } else {
+        updateMessage(threadId, assistantId, segTextNow, "idle");
+      }
+      patchMessage(threadId, assistantId, { time: nowTime() });
+      assistantId = null;
     };
     void (async () => {
       const replaySel = modelPrefs().models[threadId];
@@ -401,7 +441,7 @@ function App() {
               }
               return;
             }
-            ensureAssistant(full);
+            onStreamText(full);
           },
           onReasoning: (full) => {
             if (!reasoningId) {
@@ -421,7 +461,10 @@ function App() {
               active: true,
             });
           },
-          onPermission: (req) => appendApproval(threadId, req),
+          onPermission: (req) => {
+            appendApproval(threadId, req);
+            closeSegment();
+          },
           onTool: (tool) => {
             const rawName = tool.tool ?? tool.label;
             // Live tools carry the raw name as their label; replay tools
@@ -430,11 +473,14 @@ function App() {
               tool.label === rawName
                 ? toolDisplayLabel(rawName, tool.label, tool.detail, tool.text)
                 : tool.label;
+            // Updates may carry only a new status: missing detail/output
+            // must not erase what an earlier sighting provided.
             const extra: Partial<Message> = {
               label,
-              text: tool.detail ?? "",
               toolName: rawName,
+              ...(tool.detail ? { text: tool.detail } : {}),
               ...(tool.text ? { toolStatus: tool.text } : {}),
+              ...(tool.output ? { output: tool.output } : {}),
             };
             const existing = tool.id ? toolMessageByPart.get(tool.id) : undefined;
             if (existing) {
@@ -450,6 +496,7 @@ function App() {
               );
               if (tool.id) toolMessageByPart.set(tool.id, msgId);
             }
+            closeSegment();
           },
         }, {
           model: modelPrefs().models[threadId] ?? null,
@@ -461,6 +508,7 @@ function App() {
         landAssistant(reply || "(empty response)");
       } catch (e) {
         finalizeReasoning();
+        closeSegment();
         landAssistant(
           `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
         );

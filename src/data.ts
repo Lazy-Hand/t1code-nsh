@@ -15,6 +15,8 @@ export interface Message {
   toolName?: string;
   /** tool rows: lifecycle status (pending/running/completed/error). */
   toolStatus?: string;
+  /** tool rows: tool output text shown in the expanded detail. */
+  output?: string;
   // approval messages only:
   permissionId?: string;
   permissionType?: string;

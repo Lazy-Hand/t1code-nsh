@@ -256,6 +256,17 @@ streaming verified by the user via nsh run.
   message meta is always visible (NSH has no hover here);
   warning/message tokens are static hex (contrast/glass
   overrides do not adjust them); no ticking Working timer.
+  Follow-up (segment interleaving): a tool/approval row now
+  closes the current assistant segment (stamped with its time);
+  the next streamed text starts a new segment after it, so
+  text/tool/approval rows stay chronological within a turn.
+  Poll snapshots record per-server-message text (assistantId) and
+  emit joined whole-turn text matching the SSE cumulative
+  stream. Tool rows carry state.output into the expanded detail
+  (capped 6000 chars). Deviation: segment text is derived from
+  the cumulative stream by prefix slicing, so a poll that first
+  sees a later server message without its predecessors loses
+  those segments in poll-only mode (SSE unaffected).
   Follow-up (scrollbar): the conversation List now spans the full
   pane (chat width applied per row + footer) so its scrollbar sits
   at the pane right edge instead of mid-window at the 736px column
