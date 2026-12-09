@@ -1,0 +1,11 @@
+{
+  "name": "t1code-nsh",
+  "id": "com.example.t1codensh",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "t1code-nsh-native": {
+      "path": "ext/t1code-nsh-native"
+    }
+  }
+}
