@@ -163,10 +163,17 @@ function turnHeader(
   );
 }
 
+/** A follow-up held while a turn runs (queue mode). */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  attachments: AttachmentInput[];
+}
+
 export function ThreadView(props: {
   thread: Thread;
   project: Project;
-  onSend: (text: string) => void;
+  onSend: (text: string, flip?: boolean) => void;
   onToggleDetails: () => void;
   onToggleRightPanel: () => void;
   onOpenDiff: () => void;
@@ -188,6 +195,9 @@ export function ThreadView(props: {
   ) => void;
   onToggleExpand: (messageId: string) => void;
   draft: string;
+  queued: QueuedMessage[];
+  onDequeue: (id: string) => void;
+  onEditQueued: (item: QueuedMessage) => void;
   onDraftChange: (value: string) => void;
   onFork: (messageId: string) => void;
   onUndo: (messageId: string) => void;
@@ -316,7 +326,7 @@ export function ThreadView(props: {
     const start = props.draft.length - m[1].length - 1;
     props.onDraftChange(props.draft.slice(0, start) + "$" + id + " ");
   };
-  const send = () => {
+  const send = (flip = false) => {
     // Enter picks the first slash/skill/@mention match instead of sending.
     if (slashOf() !== null && slashMatches().length) {
       props.onDraftChange("/" + slashMatches()[0].name + " ");
@@ -337,7 +347,7 @@ export function ThreadView(props: {
     const text = props.draft.trim();
     if (!text && props.attachments.length === 0) return;
     props.onDraftChange("");
-    props.onSend(text);
+    props.onSend(text, flip);
   };
   // NOTE: no consts derived from props here. NSH components run once;
   // read props.* directly at each JSX use site so updates follow along.
@@ -776,6 +786,29 @@ export function ThreadView(props: {
             </View>
           ) : null}
           <View class="border border-border bg-card rounded-[20px] shadow-sm px-3.5 pt-2.5 pb-1.5 gap-1">
+            {props.queued.length ? (
+              <View class="flex-row flex-wrap gap-1.5 pb-1">
+                {props.queued.map((q) => (
+                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
+                    <Icon name="history" size={12} />
+                    <Button
+                      class="rounded hover:bg-accent px-1"
+                      accessibilityLabel={t("Edit queued message")}
+                      onPress={() => props.onEditQueued(q)}
+                    >
+                      <Text class="text-xs text-foreground">{q.text}</Text>
+                    </Button>
+                    <Button
+                      class="size-5 items-center justify-center rounded hover:bg-accent"
+                      accessibilityLabel={t("Remove queued message")}
+                      onPress={() => props.onDequeue(q.id)}
+                    >
+                      <Icon name="x" size={11} />
+                    </Button>
+                  </View>
+                ))}
+              </View>
+            ) : null}
             {props.attachments.length ? (
               <View class="flex-row flex-wrap gap-1.5 pb-1">
                 {props.attachments.map((a) => (
@@ -804,7 +837,7 @@ export function ThreadView(props: {
               testID="composer-input"
               value={props.draft}
               onChange={(e) => props.onDraftChange(e.value)}
-              onSubmit={send}
+              onSubmit={() => send()}
               submitBehavior="submit"
               multiline
               placeholder={t("Ask anything. @ files, $ skills, / commands")}
@@ -883,8 +916,22 @@ export function ThreadView(props: {
                 ) : null}
               </View>
               <IconButton icon="mic" label={t("Dictate")} />
-              {props.thread.status === "running" ? (
+              <View class="flex-row items-center gap-1.5">
                 <Button
+                  class={`size-8 items-center justify-center rounded-full ${
+                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-muted"
+                  }`}
+                  accessibilityLabel={t("Send message")}
+                  onPress={() => send()}
+                >
+                  <Icon
+                    name="arrow-up"
+                    size={16}
+                    color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
+                  />
+                </Button>
+                {props.thread.status === "running" ? (
+                  <Button
                   class="size-8 items-center justify-center rounded-full"
                   style={{ backgroundColor: "#ef4444" }}
                   accessibilityLabel={stopping() ? t("Stopping") : t("Stop generation")}
@@ -895,21 +942,8 @@ export function ThreadView(props: {
                 >
                   <Icon name="stop-square" size={12} />
                 </Button>
-              ) : (
-                <Button
-                  class={`size-8 items-center justify-center rounded-full ${
-                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-muted"
-                  }`}
-                  accessibilityLabel={t("Send message")}
-                  onPress={send}
-                >
-                  <Icon
-                    name="arrow-up"
-                    size={16}
-                    color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
-                  />
-                </Button>
-              )}
+                ) : null}
+              </View>
             </View>
           </View>
           {props.composerContext ? (

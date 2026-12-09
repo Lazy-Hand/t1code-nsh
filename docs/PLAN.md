@@ -397,3 +397,13 @@ streaming verified by the user via nsh run.
   object param not replicated); compact completion lands
   as "Conversation compacted" text instead of a compaction
   timeline item; v1 skills menu unavailable.
+  Follow-up (queue/steer): while a turn runs, Send stays
+  available beside Stop. followUpBehavior (default steer,
+  General > Follow-ups) decides: steer starts a concurrent
+  turn on the same session (pending approvals are declined
+  first, as original); queue holds chips above the composer
+  (edit loads back into the draft, x removes) and drains
+  one per completed turn (not after Stop). /compact forces
+  queue. Deviations: Cmd+Enter flip not wired (NSH button/
+  submit events carry no modifiers); steer runs a second
+  concurrent stream loop rather than true in-run steering.

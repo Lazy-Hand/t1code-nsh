@@ -12,6 +12,7 @@ import {
   stopGeneration,
   toolDisplayLabel,
   fetchSlashData,
+  parseSlashCommand,
   type AttachmentInput,
   type SkillEntry,
   type SlashCommand,
@@ -43,7 +44,7 @@ import {
   setLanguageSetting,
   t,
 } from "./src/i18n";
-import { ThreadView } from "./src/ThreadView";
+import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import {
   applyAppearance,
   CHAT_WIDTH_PX,
@@ -91,6 +92,9 @@ function App() {
   const drafts = signal<Record<string, string>>({});
   const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
   const stopMarks = new Set<string>();
+  const activeStreams = new Set<string>();
+  const activeCompact = new Set<string>();
+  const queuedByThread = signal<Record<string, QueuedMessage[]>>({});
   const slashData = signal<{ commands: SlashCommand[]; skills: SkillEntry[] }>({
     commands: [],
     skills: [],
@@ -449,14 +453,24 @@ function App() {
   // headless) on machines without opencode or without the capabilities.
   const toolMessageByPart = new Map<string, string>();
 
-  const send = (text: string) => {
-    const threadId = selectedId();
-    const title = selected().title;
+  function drainQueue(threadId: string) {
+    const q = queuedByThread()[threadId];
+    if (!q?.length || activeStreams.has(threadId)) return;
+    const [first, ...rest] = q;
+    queuedByThread.set({ ...queuedByThread(), [threadId]: rest });
+    startTurn(threadId, first.text, first.attachments);
+  }
+  const startTurn = (
+    threadId: string,
+    text: string,
+    sendAttachments: AttachmentInput[],
+  ) => {
+    const title = threads().find((x) => x.id === threadId)?.title ?? "";
     agentNote.set(t("OpenCode · connecting…"));
     appendToThread(threadId, "user", text, "running");
-    const sendAttachments = attachmentsByThread()[threadId] ?? [];
-    if (sendAttachments.length) {
-      attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
+    activeStreams.add(threadId);
+    if (parseSlashCommand(text)?.name === "compact") {
+      activeCompact.add(threadId);
     }
     // The reasoning row lands first and doubles as the working row
     // (original: WorkingTimelineRow / live thought entry). It is
@@ -466,6 +480,7 @@ function App() {
     // work rows stay in chronological order and the answer lands in
     // place instead of overwriting a placeholder.
     const turnStart = Date.now();
+    let stoppedFlag = false;
     let reasoningId: string | null = appendToThread(
       threadId,
       "reasoning",
@@ -579,17 +594,20 @@ function App() {
         updateMessage(threadId, assistantId, segTextNow, "idle");
       }
       patchMessage(threadId, assistantId, { time: nowTime() });
+      const wasStopped = stopMarks.delete(threadId);
+      stoppedFlag = wasStopped;
       const headerTarget = headerMsgId ?? assistantId;
       if (headerTarget) {
         patchMessage(threadId, headerTarget, {
           durationMs: Date.now() - turnStart,
-          ...(stopMarks.delete(threadId) ? { stopped: true } : {}),
+          ...(wasStopped ? { stopped: true } : {}),
         });
       }
       assistantId = null;
       notifyThread(threadId, kind);
     };
     void (async () => {
+      try {
       const replaySel = modelPrefs().models[threadId];
       const isReplay = replaySel?.providerID === "replay";
       const availability = isReplay
@@ -698,7 +716,62 @@ function App() {
         );
         autoTitle();
       }
+      } finally {
+        activeStreams.delete(threadId);
+        activeCompact.delete(threadId);
+        if (!stoppedFlag) drainQueue(threadId);
+      }
     })();
+  };
+
+  /** Dispatch a composer send: start a turn, steer the running one, or queue it. */
+  const send = (text: string, flip = false) => {
+    const threadId = selectedId();
+    const atts = attachmentsByThread()[threadId] ?? [];
+    const clearAtts = () => {
+      if (atts.length) {
+        attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
+      }
+    };
+    if (!activeStreams.has(threadId)) {
+      clearAtts();
+      startTurn(threadId, text, atts);
+      return;
+    }
+    const pendingApprovals =
+      threads()
+        .find((x) => x.id === threadId)
+        ?.messages.filter(
+          (m) => m.role === "approval" && m.approvalState === "pending",
+        ) ?? [];
+    let behavior = general().followUpBehavior;
+    if (pendingApprovals.length) behavior = "steer";
+    if (flip) behavior = behavior === "queue" ? "steer" : "queue";
+    const canSteer = !activeCompact.has(threadId);
+    if (behavior === "queue" || !canSteer) {
+      const item: QueuedMessage = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        attachments: atts,
+      };
+      queuedByThread.set({
+        ...queuedByThread(),
+        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+      });
+      clearAtts();
+      return;
+    }
+    // Steer: decline visible pending approvals to redirect the run.
+    for (const m of pendingApprovals) {
+      if (m.permissionId) {
+        void replyPermission(m.approvalSessionId ?? "", m.permissionId, "reject").catch(
+          () => {},
+        );
+      }
+      patchMessage(threadId, m.id, { approvalState: "reject" });
+    }
+    clearAtts();
+    startTurn(threadId, text, atts);
   };
 
   /** Fork: clone the thread up to (and including) the given message. */
@@ -827,6 +900,37 @@ function App() {
                   })
                 }
                 files={files()}
+                queued={queuedByThread()[selected().id] ?? []}
+                onDequeue={(id) =>
+                  queuedByThread.set({
+                    ...queuedByThread(),
+                    [selected().id]: (
+                      queuedByThread()[selected().id] ?? []
+                    ).filter((q) => q.id !== id),
+                  })
+                }
+                onEditQueued={(item) => {
+                  const tid = selected().id;
+                  queuedByThread.set({
+                    ...queuedByThread(),
+                    [tid]: (queuedByThread()[tid] ?? []).filter(
+                      (q) => q.id !== item.id,
+                    ),
+                  });
+                  drafts.set({
+                    ...drafts(),
+                    [tid]: drafts()[tid] ? drafts()[tid] + "\n" + item.text : item.text,
+                  });
+                  if (item.attachments.length) {
+                    attachmentsByThread.set({
+                      ...attachmentsByThread(),
+                      [tid]: [
+                        ...(attachmentsByThread()[tid] ?? []),
+                        ...item.attachments,
+                      ],
+                    });
+                  }
+                }}
                 slashCommands={slashData().commands}
                 skills={slashData().skills}
                 onStop={() => {

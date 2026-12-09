@@ -162,12 +162,14 @@ export interface GeneralSettings {
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
+  followUpBehavior: "queue" | "steer";
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   notificationMode: "off",
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
+  followUpBehavior: "steer",
 };
 
 export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
@@ -189,6 +191,7 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         grouping === "repository_path" || grouping === "separate"
           ? grouping
           : "repository",
+      followUpBehavior: data?.followUpBehavior === "queue" ? "queue" : "steer",
     };
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };

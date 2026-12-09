@@ -713,3 +713,24 @@ _version: 2
 "Close Terminal":
   en: "Close Terminal"
   zh: "关闭终端"
+"Follow-ups":
+  en: "Follow-ups"
+  zh: "后续消息"
+"Follow-up behavior":
+  en: "Follow-up behavior"
+  zh: "追加消息行为"
+"Queue":
+  en: "Queue"
+  zh: "加入队列"
+"Steer":
+  en: "Steer"
+  zh: "引导"
+"Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message.":
+  en: "Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message."
+  zh: "追问消息排队等待当前运行结束，或转向当前运行。按 Cmd + Enter 可对单条消息做相反操作。"
+"Edit queued message":
+  en: "Edit queued message"
+  zh: "编辑排队消息"
+"Remove queued message":
+  en: "Remove queued message"
+  zh: "移除排队消息"

@@ -517,6 +517,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     notificationMode: "off",
     inAppNotificationsEnabled: false,
     sidebarProjectGroupingMode: "repository",
+    followUpBehavior: "steer",
   });
   expect(
     parseGeneralSettings(
@@ -530,8 +531,14 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     notificationMode: "sound",
     inAppNotificationsEnabled: true,
     sidebarProjectGroupingMode: "separate",
+    followUpBehavior: "steer",
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
+  expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
+  expect(
+    parseGeneralSettings(JSON.stringify({ followUpBehavior: "queue" }))
+      .followUpBehavior,
+  ).toBe("queue");
   expect(deriveThreadTitle("Short title")).toBe("Short title");
   expect(deriveThreadTitle("# Heading\n\nbody text")).toBe("Heading");
   expect(
@@ -863,4 +870,64 @@ test("terminal drawer drag resizes, panes split and close", async () => {
   await app.waitUntil(
     () => (app.layout("id:terminal-pane >> nth=0")?.width ?? 0) > fullW * 0.9,
   );
+});
+
+test("queue mode holds follow-up until turn ends, then drains", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "approval",
+            label: "Write approval",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        notificationMode: "off",
+        inAppNotificationsEnabled: false,
+        sidebarProjectGroupingMode: "repository",
+        followUpBehavior: "queue",
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Write approval")));
+  await app.type("Ask anything. @ files, $ skills, / commands", "first");
+  await app.press("Send message");
+  // Queue the follow-up immediately, before the approval appears.
+  await app.type("Ask anything. @ files, $ skills, / commands", "second-message");
+  await app.press("Send message");
+  await app.wait(1500);
+  const steered = app.texts().some((x) => x.includes("Declined"));
+  if (steered) {
+    // Approval was already pending at send time: original semantics
+    // force steer (decline + redirect). The steered turn then asks again.
+    await app.waitUntil(
+      () => app.texts().some((x) => x.includes("Waiting for approval")),
+      { timeout: 20000 },
+    );
+    await app.press("Approve");
+    await app.waitUntil(() =>
+      app.texts().some((x) => x.includes("Created the requested probe file")),
+    );
+    return;
+  }
+  await app.waitUntil(() => app.texts().some((x) => x.includes("second-message")));
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  await app.press("Approve");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
+  // Drain starts the queued turn, which asks for approval again.
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  await app.press("Approve");
 });

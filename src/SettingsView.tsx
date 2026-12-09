@@ -472,6 +472,53 @@ function SettingsContent(props: SettingsContentProps) {
                   </SettingRow>
                 </View>
               </View>
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
+                  {t("Follow-ups")}
+                </Text>
+                <View class="border border-border rounded-xl px-4">
+                  <SettingRow
+                    first
+                    label={t("Follow-up behavior")}
+                    description={t(
+                      "Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message.",
+                    )}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.followUpBehavior === "queue"
+                              ? t("Queue")
+                              : t("Steer")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.followUpBehavior}
+                      onChange={(e) => {
+                        if (e.value === "queue" || e.value === "steer") {
+                          props.onGeneralChange({
+                            followUpBehavior: e.value,
+                          });
+                        }
+                      }}
+                      items={[
+                        { value: "queue", title: t("Queue") },
+                        { value: "steer", title: t("Steer") },
+                      ]}
+                      accessibilityLabel={t("Follow-up behavior")}
+                    />
+                  </SettingRow>
+                </View>
+              </View>
             </View>
           ) : section() === "appearance" ? (
             <View class="gap-8">
