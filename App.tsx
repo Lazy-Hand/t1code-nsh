@@ -5,7 +5,7 @@ import { homedir } from "os";
 import {
   ensureOpenCode,
   errorText,
-  promptOpenCode,
+  promptOpenCodeStreaming,
 } from "./src/agent";
 import { demoFiles, demoPatch, initialThreads, projects, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
@@ -129,11 +129,12 @@ function App() {
 
   const appendToThread = (
     threadId: string,
-    role: "user" | "assistant",
+    role: "user" | "assistant" | "tool",
     text: string,
     status: Thread["status"] = "idle",
-  ) => {
-    const suffix = `${Date.now()}-${role}`;
+    label?: string,
+  ): string => {
+    const id = `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     threads.set(
       threads().map((t) =>
         t.id !== threadId
@@ -141,10 +142,29 @@ function App() {
           : {
               ...t,
               status,
-              messages: [
-                ...t.messages,
-                { id: `${role}-${suffix}`, role, text },
-              ],
+              messages: [...t.messages, { id, role, text, label }],
+            },
+      ),
+    );
+    return id;
+  };
+
+  const updateMessage = (
+    threadId: string,
+    messageId: string,
+    text: string,
+    status: Thread["status"] = "running",
+  ) => {
+    threads.set(
+      threads().map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              status,
+              messages: t.messages.map((m) =>
+                m.id === messageId ? { ...m, text } : m,
+              ),
             },
       ),
     );
@@ -170,14 +190,36 @@ function App() {
         return;
       }
       agentNote.set("OpenCode · connected");
+      const streamId = appendToThread(
+        threadId,
+        "assistant",
+        "Working…",
+        "running",
+      );
       try {
-        const reply = await promptOpenCode(threadId, title, text);
-        appendToThread(threadId, "assistant", reply || "(empty reply from OpenCode)");
-      } catch (e) {
-        appendToThread(
+        const reply = await promptOpenCodeStreaming(threadId, title, text, {
+          onText: (full) => updateMessage(threadId, streamId, full),
+          onTool: (tool) =>
+            appendToThread(
+              threadId,
+              "tool",
+              tool.text ? `${tool.label}: ${tool.text}` : tool.label,
+              "running",
+              tool.label,
+            ),
+        });
+        updateMessage(
           threadId,
-          "assistant",
+          streamId,
+          reply || "(empty reply from OpenCode)",
+          "idle",
+        );
+      } catch (e) {
+        updateMessage(
+          threadId,
+          streamId,
           `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
+          "idle",
         );
       }
     })();

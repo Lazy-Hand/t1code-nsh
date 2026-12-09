@@ -16,6 +16,10 @@ import { platform, run, spawn } from "process";
 
 export const OPENCODE_PORT = 14096;
 export const OPENCODE_BASE_URL = `http://127.0.0.1:${OPENCODE_PORT}`;
+// The serve port is assigned by the server (--port 0) and parsed from its
+// listening line, because a previous app session's serve child can
+// outlive it and keep holding the fixed port.
+let serveBaseUrl = OPENCODE_BASE_URL;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -65,7 +69,7 @@ async function fetchJson(
   path: string,
   init?: RequestInit,
 ): Promise<unknown> {
-  const res = await fetch(`${OPENCODE_BASE_URL}${path}`, {
+  const res = await fetch(`${serveBaseUrl}${path}`, {
     ...init,
     headers: {
       "content-type": "application/json",
@@ -215,9 +219,12 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
     const copyAuth = home
       ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
       : "";
+    const pidFile = `${isoData}/opencode.pid`;
+    const killStale = `[ -f ${q(pidFile)} ] && kill $(cat ${q(pidFile)}) 2>/dev/null; /bin/sleep 1; `;
     const serveScript =
-      `mkdir -p ${q(`${isoData}/opencode`)}; ${copyAuth}` +
-      `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}; exec ${q(binary)} serve --hostname 127.0.0.1 --port ${OPENCODE_PORT}`;
+      `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
+      `echo $$ > ${q(pidFile)}; ` +
+      `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}; exec ${q(binary)} serve --hostname 127.0.0.1 --port 0 --print-logs`;
     serverChild = spawn("/bin/zsh", ["-c", serveScript], { lines: true });
     // Capture serve output so a startup crash (e.g. an incompatible
     // opencode data DB) surfaces its own message instead of a bare
@@ -227,6 +234,8 @@ export async function ensureOpenCode(): Promise<AgentAvailability> {
     const note = (line: string) => {
       serveOutput.push(line);
       if (serveOutput.length > 12) serveOutput.shift();
+      const m = /127\.0\.0\.1:(\d+)/.exec(line);
+      if (m) serveBaseUrl = `http://127.0.0.1:${m[1]}`;
     };
     serverChild.on("stdout", note);
     serverChild.on("stderr", note);
@@ -309,4 +318,416 @@ export function stopOpenCodeServer(): void {
     // already gone
   }
   serverChild = null;
+}
+
+export interface StreamToolPart {
+  id: string;
+  label: string;
+  text: string;
+}
+
+export interface StreamSnapshot {
+  found: boolean;
+  text: string;
+  tools: StreamToolPart[];
+  completed: boolean;
+}
+
+/**
+ * Parse a `GET /session/{id}/message` payload into the latest assistant
+ * message's streaming state. Pure helper (unit-tested headlessly).
+ */
+/** The id of the last assistant message in a messages payload, if any. */
+export function lastAssistantId(payload: unknown): string | null {
+  const root = Array.isArray(payload)
+    ? payload
+    : (asRecord(payload)?.data as unknown[] | undefined);
+  const messages = Array.isArray(root) ? root : [];
+  let found: string | null = null;
+  for (const entry of messages) {
+    const info = asRecord(asRecord(entry)?.info);
+    if (info?.role === "assistant" && typeof info.id === "string") {
+      found = info.id;
+    }
+  }
+  return found;
+}
+
+export function parseStreamSnapshot(
+  payload: unknown,
+  excludeAssistantId?: string | null,
+  sinceCreatedMs?: number,
+): StreamSnapshot {
+  const root = Array.isArray(payload)
+    ? payload
+    : (asRecord(payload)?.data as unknown[] | undefined);
+  const messages = Array.isArray(root) ? root : [];
+  let lastAssistant: JsonRecord | null = null;
+  for (const entry of messages) {
+    const message = asRecord(entry);
+    const info = asRecord(message?.info);
+    if (info?.role !== "assistant") continue;
+    if (excludeAssistantId && info?.id === excludeAssistantId) continue;
+    const created = asRecord(info?.time)?.created;
+    if (
+      sinceCreatedMs != null &&
+      typeof created === "number" &&
+      created < sinceCreatedMs
+    ) {
+      continue;
+    }
+    lastAssistant = message;
+  }
+  if (!lastAssistant) {
+    return { found: false, text: "", tools: [], completed: false };
+  }
+  const parts = Array.isArray(lastAssistant.parts) ? lastAssistant.parts : [];
+  const text = parts
+    .map((part) => {
+      const p = asRecord(part);
+      return p?.type === "text" && typeof p.text === "string" ? p.text : "";
+    })
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  const tools: StreamToolPart[] = [];
+  for (const part of parts) {
+    const p = asRecord(part);
+    if (p?.type !== "tool") continue;
+    const state = asRecord(p.state);
+    tools.push({
+      id: typeof p.id === "string" ? p.id : "",
+      label: typeof p.tool === "string" ? p.tool : "tool",
+      text: typeof state?.status === "string" ? state.status : "",
+    });
+  }
+  const info = asRecord(lastAssistant.info);
+  const time = asRecord(info?.time);
+  return {
+    found: true,
+    text,
+    tools,
+    completed: time?.completed != null,
+  };
+}
+
+async function ensureSessionId(
+  threadKey: string,
+  title: string,
+): Promise<string> {
+  let sessionId = sessionByThread.get(threadKey);
+  if (!sessionId) {
+    const created = await fetchJson("/session", {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    });
+    const id = extractSessionId(created);
+    if (!id) throw new Error("opencode session create returned no id");
+    sessionId = id;
+    sessionByThread.set(threadKey, id);
+  }
+  return sessionId;
+}
+
+export interface StreamHandlers {
+  onText: (fullText: string) => void;
+  onTool: (tool: StreamToolPart) => void;
+}
+
+/**
+ * Stream a reply by submitting via prompt_async and polling the session
+ * messages until the assistant message completes. Falls back to the
+ * blocking prompt when the async endpoint is unavailable (a 200 HTML
+ * SPA fallback from a wrong route is treated as unavailable, hence the
+ * raw status check: prompt_async answers 204).
+ */
+export interface SseState {
+  assistantIds: Set<string>;
+  partTypes: Map<string, string>;
+  textByPart: Map<string, string>;
+  reasoningByPart: Map<string, string>;
+  seenTools: Set<string>;
+  pendingTools: StreamToolPart[];
+  idle: boolean;
+}
+
+export function newSseState(): SseState {
+  return {
+    assistantIds: new Set(),
+    partTypes: new Map(),
+    textByPart: new Map(),
+    reasoningByPart: new Map(),
+    seenTools: new Set(),
+    pendingTools: [],
+    idle: false,
+  };
+}
+
+/** Split an SSE buffer into complete frames; returns leftover partial frame. */
+export function parseSseFrames(buffer: string): {
+  events: unknown[];
+  rest: string;
+} {
+  const normalized = buffer.replace(/\r\n/g, "\n");
+  const frames = normalized.split("\n\n");
+  const rest = frames.pop() ?? "";
+  const events: unknown[] = [];
+  for (const frame of frames) {
+    const dataLines = frame
+      .split("\n")
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim());
+    if (!dataLines.length) continue;
+    try {
+      events.push(JSON.parse(dataLines.join("\n")));
+    } catch {
+      // keepalive / partial JSON: skip the frame
+    }
+  }
+  return { events, rest };
+}
+
+/**
+ * Fold one raw server event into the streaming state. Only events for
+ * this session whose message belongs to an assistant message announced
+ * after subscribe count, so the user's own text parts are ignored.
+ */
+export function applySseEvent(
+  state: SseState,
+  event: unknown,
+  sessionId: string,
+): void {
+  const ev = asRecord(event);
+  const props = asRecord(ev?.properties);
+  if (!ev || !props || props.sessionID !== sessionId) return;
+  const type = typeof ev.type === "string" ? ev.type : "";
+  if (type === "session.idle") {
+    state.idle = true;
+    return;
+  }
+  if (type === "message.updated") {
+    const info = asRecord(props.info);
+    if (info?.role === "assistant" && typeof info.id === "string") {
+      state.assistantIds.add(info.id);
+      if (asRecord(info.time)?.completed != null) state.idle = true;
+    }
+    return;
+  }
+  if (type === "message.part.updated") {
+    const part = asRecord(props.part);
+    if (!part || typeof part.messageID !== "string") return;
+    if (!state.assistantIds.has(part.messageID)) return;
+    if (typeof part.id === "string" && typeof part.type === "string") {
+      state.partTypes.set(part.id, part.type);
+    }
+    if (part.type === "text" && typeof part.id === "string") {
+      state.textByPart.set(part.id, typeof part.text === "string" ? part.text : "");
+    } else if (part.type === "reasoning" && typeof part.id === "string") {
+      state.reasoningByPart.set(
+        part.id,
+        typeof part.text === "string" ? part.text : "",
+      );
+    } else if (part.type === "tool" && typeof part.id === "string") {
+      if (!state.seenTools.has(part.id)) {
+        state.seenTools.add(part.id);
+        const toolState = asRecord(part.state);
+        state.pendingTools.push({
+          id: part.id,
+          label: typeof part.tool === "string" ? part.tool : "tool",
+          text: typeof toolState?.status === "string" ? toolState.status : "",
+        });
+      }
+    }
+    return;
+  }
+  if (type === "message.part.delta") {
+    if (typeof props.messageID !== "string") return;
+    if (!state.assistantIds.has(props.messageID)) return;
+    if (
+      props.field === "text" &&
+      typeof props.partID === "string" &&
+      typeof props.delta === "string"
+    ) {
+      // Deltas carry no part type: route by the type registered from
+      // the part's creation event, so reasoning deltas never leak
+      // into the visible assistant text.
+      const partType = state.partTypes.get(props.partID);
+      if (partType === "text") {
+        state.textByPart.set(
+          props.partID,
+          (state.textByPart.get(props.partID) ?? "") + props.delta,
+        );
+      } else if (partType === "reasoning") {
+        state.reasoningByPart.set(
+          props.partID,
+          (state.reasoningByPart.get(props.partID) ?? "") + props.delta,
+        );
+      }
+    }
+  }
+}
+
+export function sseText(state: SseState): string {
+  return [...state.textByPart.values()].filter(Boolean).join("\n").trim();
+}
+
+export function sseReasoningTail(state: SseState): string {
+  const all = [...state.reasoningByPart.values()].filter(Boolean).join("\n");
+  return all.trim().slice(-200);
+}
+
+/**
+ * Stream a reply: subscribe to the server event stream first, submit via
+ * prompt_async, then surface incremental text/tool/reasoning updates as
+ * they arrive, with the message poll as completion detector and fallback
+ * (also used wholesale when the async endpoint is unavailable).
+ */
+export async function promptOpenCodeStreaming(
+  threadKey: string,
+  title: string,
+  text: string,
+  handlers: StreamHandlers,
+  timeoutMs = 10 * 60 * 1000,
+): Promise<string> {
+  const sessionId = await ensureSessionId(threadKey, title);
+  // Baseline: the previous turn's assistant message is already
+  // "completed" — without excluding it, the first poll would return
+  // the old reply instantly instead of waiting for the new one.
+  let baselineAssistantId: string | null = null;
+  try {
+    baselineAssistantId = lastAssistantId(
+      await fetchJson(`/session/${sessionId}/message`),
+    );
+  } catch {
+    baselineAssistantId = null;
+  }
+  const submittedAt = Date.now();
+
+  // SSE subscription (best-effort): established before submitting so no
+  // early deltas are missed. Any failure just leaves polling in charge.
+  const sseState = newSseState();
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  let lastRealText = "";
+  let lastShownText = "";
+  const emitReal = (t: string) => {
+    if (t && t !== lastShownText) {
+      lastRealText = t;
+      lastShownText = t;
+      handlers.onText(t);
+    }
+  };
+  const emitReasoning = () => {
+    if (lastRealText) return;
+    const tail = sseReasoningTail(sseState);
+    if (!tail) return;
+    const shown = `Working… ${tail}`;
+    if (shown !== lastShownText) {
+      lastShownText = shown;
+      handlers.onText(shown);
+    }
+  };
+  const drainSseTools = () => {
+    for (const tool of sseState.pendingTools) handlers.onTool(tool);
+    sseState.pendingTools.length = 0;
+  };
+  const sseTask = (async () => {
+    try {
+      const res = await fetch(`${serveBaseUrl}/event`, {
+        headers: {
+          accept: "text/event-stream",
+          ...(servePassword
+            ? { authorization: basicAuthHeader(servePassword) }
+            : {}),
+        },
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok || !res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, rest } = parseSseFrames(buffer);
+        buffer = rest;
+        for (const ev of events) {
+          applySseEvent(sseState, ev, sessionId);
+          drainSseTools();
+          const text = sseText(sseState);
+          if (text) emitReal(text);
+          else emitReasoning();
+        }
+      }
+    } catch {
+      // SSE unavailable in this runtime/server: polling below still works.
+    }
+  })();
+  // Give the subscription a moment to establish before submitting.
+  await Promise.race([sseTask.then(() => undefined), delay(1200)]);
+
+  let asyncAccepted = false;
+  try {
+    const res = await fetch(`${serveBaseUrl}/session/${sessionId}/prompt_async`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(servePassword
+          ? { authorization: basicAuthHeader(servePassword) }
+          : {}),
+      },
+      body: JSON.stringify({ parts: [{ type: "text", text }] }),
+    });
+    asyncAccepted = res.status === 204 || res.status === 200;
+    if (asyncAccepted) {
+      const body = await res.text();
+      if (body.trimStart().startsWith("<")) asyncAccepted = false;
+    }
+  } catch {
+    asyncAccepted = false;
+  }
+  if (!asyncAccepted) {
+    controller?.abort();
+    const full = await promptOpenCode(threadKey, title, text);
+    handlers.onText(full);
+    return full;
+  }
+  const seenTools = new Set<string>();
+  let lastText = "";
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (Date.now() < deadline) {
+      drainSseTools();
+      const sseNow = sseText(sseState);
+      if (sseNow) emitReal(sseNow);
+      else emitReasoning();
+      if (sseState.idle && lastRealText) return lastRealText;
+      const payload = await fetchJson(`/session/${sessionId}/message`);
+      const snap = parseStreamSnapshot(
+        payload,
+        baselineAssistantId,
+        submittedAt - 2000,
+      );
+      if (snap.found) {
+        if (snap.text && snap.text !== lastText) {
+          lastText = snap.text;
+          emitReal(snap.text);
+        }
+        for (const tool of snap.tools) {
+          const key = tool.id || tool.label;
+          if (!seenTools.has(key)) {
+            seenTools.add(key);
+            handlers.onTool(tool);
+          }
+        }
+        if (snap.completed) return lastText || snap.text;
+      }
+      if (sseState.idle) return lastRealText || lastText;
+      await delay(600);
+    }
+  } finally {
+    controller?.abort();
+  }
+  throw new Error("streaming timed out waiting for the assistant reply");
 }

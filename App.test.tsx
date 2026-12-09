@@ -120,3 +120,155 @@ test("appearance settings: open, switch scheme/accent/width, close", async () =>
     { timeout: 15000 },
   );
 });
+
+test("parseStreamSnapshot extracts text/tools/completion", async () => {
+  const {
+    parseStreamSnapshot,
+    basicAuthHeader,
+    lastAssistantId,
+    newSseState,
+    parseSseFrames,
+    applySseEvent,
+    sseText,
+  } = await import("./src/agent");
+  expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
+  const running = parseStreamSnapshot({
+    data: [
+      { info: { role: "user" }, parts: [{ type: "text", text: "hi" }] },
+      {
+        info: { role: "assistant", time: { created: 1 } },
+        parts: [
+          { type: "step-start" },
+          { type: "text", text: "partial" },
+          {
+            type: "tool",
+            id: "prt1",
+            tool: "bash",
+            state: { status: "running" },
+          },
+        ],
+      },
+    ],
+  });
+  expect(running.found).toBe(true);
+  expect(running.text).toBe("partial");
+  expect(running.completed).toBe(false);
+  expect(running.tools).toEqual([
+    { id: "prt1", label: "bash", text: "running" },
+  ]);
+  const done = parseStreamSnapshot([
+    {
+      info: { role: "assistant", time: { completed: 2 } },
+      parts: [{ type: "text", text: "final" }],
+    },
+  ]);
+  expect(done.completed).toBe(true);
+  expect(done.text).toBe("final");
+  expect(parseStreamSnapshot({ data: [] }).found).toBe(false);
+  // Excluding the previous turn's assistant id must not resurrect its
+  // (already completed) reply as the new turn's result.
+  const twoTurns = [
+    {
+      info: { id: "msg_old", role: "assistant", time: { completed: 1 } },
+      parts: [{ type: "text", text: "old reply" }],
+    },
+    {
+      info: { id: "msg_new", role: "assistant", time: { created: 2 } },
+      parts: [{ type: "text", text: "new partial" }],
+    },
+  ];
+  expect(lastAssistantId(twoTurns)).toBe("msg_new");
+  const excluded = parseStreamSnapshot(twoTurns, "msg_old");
+  expect(excluded.text).toBe("new partial");
+  expect(excluded.completed).toBe(false);
+  expect(parseStreamSnapshot(twoTurns, "msg_new").text).toBe("old reply");
+  expect(
+    parseStreamSnapshot([twoTurns[0]], "msg_old").found,
+  ).toBe(false);
+  // A still-running previous assistant (created before this submit)
+  // must be skipped by the since filter even without an id baseline.
+  const stillRunningPrev = parseStreamSnapshot(
+    [
+      {
+        info: { id: "msg_prev", role: "assistant", time: { created: 1000 } },
+        parts: [{ type: "text", text: "prev partial" }],
+      },
+    ],
+    null,
+    5000,
+  );
+  expect(stillRunningPrev.found).toBe(false);
+
+  // SSE reducer: user text parts ignored, deltas accumulate, idle ends.
+  const state = newSseState();
+  const frames = parseSseFrames(
+    'data: {"type":"message.updated","properties":{"sessionID":"s1","info":{"id":"m1","role":"assistant"}}}\n\n' +
+      'data: {"type":"message.part.updated","properties":{"sessionID":"s1","part":{"id":"p1","messageID":"m1","type":"text","text":""}}}\n\n' +
+      'data: {"type":"message.part.delta","properties":{"sessionID":"s1","messageID":"m1","partID":"p1","field":"text","delta":"Hel"}}\n\n' +
+      'data: {"type":"message.part.delta","properties":{"sessionID":"s1","messageID":"m1","partID":"p1","field":"text","delta":"lo"}}\n\npartial-fr',
+  );
+  expect(frames.events.length).toBe(4);
+  expect(frames.rest).toBe("partial-fr");
+  for (const ev of frames.events) applySseEvent(state, ev, "s1");
+  expect(sseText(state)).toBe("Hello");
+  applySseEvent(
+    state,
+    {
+      type: "message.part.updated",
+      properties: {
+        sessionID: "s1",
+        part: { id: "p2", messageID: "m1", type: "text", text: "USER-ECHO-SKIP" },
+      },
+    },
+    "other-session",
+  );
+  expect(sseText(state)).toBe("Hello");
+  applySseEvent(
+    state,
+    { type: "session.idle", properties: { sessionID: "s1" } },
+    "s1",
+  );
+  expect(state.idle).toBe(true);
+  // Reasoning deltas must not leak into the visible text: the delta
+  // event carries field:"text" even for reasoning parts, so routing
+  // is by the part type registered at creation.
+  const rs = newSseState();
+  applySseEvent(
+    rs,
+    {
+      type: "message.updated",
+      properties: {
+        sessionID: "s1",
+        info: { id: "m9", role: "assistant" },
+      },
+    },
+    "s1",
+  );
+  applySseEvent(
+    rs,
+    {
+      type: "message.part.updated",
+      properties: {
+        sessionID: "s1",
+        part: { id: "rp1", messageID: "m9", type: "reasoning", text: "" },
+      },
+    },
+    "s1",
+  );
+  applySseEvent(
+    rs,
+    {
+      type: "message.part.delta",
+      properties: {
+        sessionID: "s1",
+        messageID: "m9",
+        partID: "rp1",
+        field: "text",
+        delta: "secret thinking",
+      },
+    },
+    "s1",
+  );
+  expect(sseText(rs)).toBe("");
+  expect(rs.reasoningByPart.get("rp1")).toBe("secret thinking");
+});

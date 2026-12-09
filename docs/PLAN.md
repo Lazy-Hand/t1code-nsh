@@ -145,3 +145,38 @@ but no fake tok/s readout.
   DiffView softWrap). Stored-only deviations (NSH has no API): panel
   animation duration, font smoothing, interface font size; original
   custom-theme import/editor not ported (accent presets instead).
+
+## Milestone 7 — streaming replies (P1) [x]
+
+Source first: original v1 uses client.event.subscribe (GET /event SSE)
++ session.promptAsync (adapter.ts:3352, 3689); v2 uses GET /api/event.
+Verified against the real 1.19.6 serve: POST /session/{id}/prompt_async
+answers 204 (the SDK-newer /message/async route returns the SPA HTML),
+and GET /session/{id}/message polls show the assistant message going
+running -> completed with parts. NSH feasibility: TS polling chosen -
+a Rust nshm streaming client (reqwest + poll API on a class) is
+possible but currently unreachable from TS on the macOS dev host
+(module-load failure, see AGENTS.md) and heavier; fetch streaming
+(Response.body) exists in types but is unverified in the NSH runtime,
+so deterministic polling (600ms) ships first.
+Implementation (src/agent.ts): promptOpenCodeStreaming submits via
+prompt_async (raw status check; HTML fallback = not accepted), polls
+and emits onText/onTool; parseStreamSnapshot is a pure exported helper.
+App.tsx renders a placeholder assistant message updated in place,
+tool parts appended as tool rows, thread status running -> idle.
+Fallback to the blocking prompt if prompt_async is unavailable.
+Deviation: tool rows appear after the streaming text block (not
+interleaved chronologically). Verified: curl-level protocol probe +
+headless/macos tests (incl. pure snapshot parsing test); in-app real
+streaming verified by the user via nsh run.
+- Follow-up: curl polling proved the server only flushes the text part
+  at completion (text_len 0 -> full), so polling alone cannot stream.
+  Added SSE as primary channel: subscribe GET /event before submit,
+  fold message.part.delta/part.updated via applySseEvent (assistant-
+  message-id filtered), reasoning parts surface as Working... updates;
+  the 600ms poll remains as completion detector + fallback when SSE
+  is unavailable. Verified empirically inside the NSH runtime: a
+  macos-target probe with platform macos + live network sampled an
+  intermediate reply state (counting reached 15 before 29 existed),
+  which polling alone cannot produce. Probe test removed after
+  verification (depends on a real model call).
