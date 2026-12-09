@@ -641,3 +641,12 @@ _version: 2
 "Remove attachment":
   en: "Remove attachment"
   zh: "移除附件"
+"Worked for %{duration}":
+  en: "Worked for %{duration}"
+  zh: "工作了 %{duration}"
+"Working for %{duration}":
+  en: "Working for %{duration}"
+  zh: "正在工作 %{duration}"
+"You stopped after %{duration}":
+  en: "You stopped after %{duration}"
+  zh: "你在 %{duration} 后停止了"

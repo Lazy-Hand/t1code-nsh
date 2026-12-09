@@ -11,7 +11,7 @@ import {
   type ModelSelection,
   type PermissionMode,
 } from "./agent";
-import { t } from "./i18n";
+import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
 
@@ -111,6 +111,46 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/**
+ * Turn duration header (original WorkingTimelineRow while running;
+ * MessagesTimelineLogic fold label when done: "Worked for …" /
+ * "You stopped after …"). Not collapsible yet.
+ */
+function turnHeader(
+  startedAt: number,
+  durationMs: number | undefined,
+  stopped: boolean | undefined,
+  nowMs: number,
+) {
+  if (durationMs == null) {
+    return (
+      <View class="border-b border-border/60 pb-2 pt-1">
+        <View class="flex h-6 items-baseline gap-2 px-1">
+          <Text class="text-sm leading-relaxed text-muted-foreground tabular-nums">
+            {t("Working for %{duration}", {
+              duration: formatDuration(Math.max(0, nowMs - startedAt)),
+            })}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View class="flex-row items-center gap-1 px-1 pb-2">
+      <Text class="text-sm text-muted-foreground">
+        {stopped
+          ? t("You stopped after %{duration}", {
+              duration: formatDuration(durationMs),
+            })
+          : t("Worked for %{duration}", {
+              duration: formatDuration(durationMs),
+            })}
+      </Text>
+      <Icon name="chevron-right" size={14} />
+    </View>
+  );
+}
+
 export function ThreadView(props: {
   thread: Thread;
   project: Project;
@@ -152,6 +192,8 @@ export function ThreadView(props: {
   onPermissionMode: (mode: PermissionMode) => void;
 }) {
   const stopping = signal(false);
+  const nowTick = signal(Date.now());
+  setInterval(() => nowTick.set(Date.now()), 250);
   effect(() => {
     if (props.thread.status !== "running") stopping.set(false);
   });
@@ -347,6 +389,14 @@ export function ThreadView(props: {
             </View>
           ) : item().role === "reasoning" ? (
             <View class="pb-1">
+              {item().turnStartedAt
+                ? turnHeader(
+                    item().turnStartedAt!,
+                    item().durationMs,
+                    item().stopped,
+                    nowTick(),
+                  )
+                : null}
               <Button
                 class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
                 accessibilityLabel={
@@ -439,12 +489,19 @@ export function ThreadView(props: {
             </View>
           ) : (
             <View class="px-1 pt-0.5 pb-5">
-              {item().role === "assistant" &&
-              index() ===
-                props.thread.messages.findIndex(
-                  (x) => x.role === "assistant",
-                ) &&
-              props.thread.activityLabel ? (
+              {item().turnStartedAt
+                ? turnHeader(
+                    item().turnStartedAt!,
+                    item().durationMs,
+                    item().stopped,
+                    nowTick(),
+                  )
+                : item().role === "assistant" &&
+                  index() ===
+                    props.thread.messages.findIndex(
+                      (x) => x.role === "assistant",
+                    ) &&
+                  props.thread.activityLabel ? (
                 <View class="flex-row items-center gap-1 pb-2">
                   <Text class="text-sm text-muted-foreground">
                     {props.thread.activityLabel}

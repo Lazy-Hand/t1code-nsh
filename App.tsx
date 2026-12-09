@@ -52,6 +52,7 @@ function App() {
   const threads = signal<Thread[]>(initialThreads);
   const drafts = signal<Record<string, string>>({});
   const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
+  const stopMarks = new Set<string>();
   const selectedId = signal(initialThreads[0].id);
   const surfaceTab = signal<RightTab | null>(null);
   // Two-column by default: the third column (right panel) starts
@@ -342,14 +343,16 @@ function App() {
     // only created when the first real answer text streams in, so
     // work rows stay in chronological order and the answer lands in
     // place instead of overwriting a placeholder.
+    const turnStart = Date.now();
     let reasoningId: string | null = appendToThread(
       threadId,
       "reasoning",
       "",
       "running",
       "Thinking",
-      { active: true },
+      { active: true, turnStartedAt: turnStart },
     );
+    let headerMsgId: string | null = reasoningId;
     let assistantId: string | null = null;
     const nowTime = () =>
       new Date().toLocaleTimeString(locale(), {
@@ -364,6 +367,7 @@ function App() {
         .find((x) => x.id === threadId)
         ?.messages.find((m) => m.id === id);
       if (!msg || !msg.text.trim()) {
+        if (headerMsgId === id) headerMsgId = assistantId;
         threads.set(
           threads().map((x) =>
             x.id !== threadId
@@ -406,7 +410,16 @@ function App() {
         return;
       }
       if (!assistantId) {
-        assistantId = appendToThread(threadId, "assistant", segText, "running");
+        const firstOfTurn = headerMsgId === null;
+        assistantId = appendToThread(
+          threadId,
+          "assistant",
+          segText,
+          "running",
+          undefined,
+          firstOfTurn ? { turnStartedAt: turnStart } : undefined,
+        );
+        if (firstOfTurn) headerMsgId = assistantId;
       } else {
         updateMessage(threadId, assistantId, segText);
       }
@@ -427,16 +440,27 @@ function App() {
     const landAssistant = (full: string) => {
       onStreamText(full);
       if (!assistantId) {
+        const firstOfTurn = headerMsgId === null;
         assistantId = appendToThread(
           threadId,
           "assistant",
           full || "(empty response)",
           "idle",
+          undefined,
+          firstOfTurn ? { turnStartedAt: turnStart } : undefined,
         );
+        if (firstOfTurn) headerMsgId = assistantId;
       } else {
         updateMessage(threadId, assistantId, segTextNow, "idle");
       }
       patchMessage(threadId, assistantId, { time: nowTime() });
+      const headerTarget = headerMsgId ?? assistantId;
+      if (headerTarget) {
+        patchMessage(threadId, headerTarget, {
+          durationMs: Date.now() - turnStart,
+          ...(stopMarks.delete(threadId) ? { stopped: true } : {}),
+        });
+      }
       assistantId = null;
     };
     void (async () => {
@@ -675,6 +699,7 @@ function App() {
                 }
                 files={files()}
                 onStop={() => {
+                  stopMarks.add(selected().id);
                   agentNote.set(t("Stopping…"));
                   void stopGeneration(selectedId());
                 }}

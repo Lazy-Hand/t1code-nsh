@@ -140,12 +140,20 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     buildV2Prompt,
     isTextAttachment,
   } = await import("./src/agent");
-  const { t: tr, setLanguageSetting } = await import("./src/i18n");
+  const { t: tr, setLanguageSetting, formatDuration } = await import(
+    "./src/i18n"
+  );
   setLanguageSetting("zh");
   expect(tr("Search")).toBe("搜索");
   expect(tr("%{count} changed files", { count: 3 })).toBe("3 个已更改文件");
+  expect(formatDuration(5800)).toBe("5.8 秒");
+  expect(formatDuration(125000)).toBe("2分 5秒");
+  expect(formatDuration(500)).toBe("500毫秒");
   setLanguageSetting("en");
   expect(tr("Search")).toBe("Search");
+  expect(formatDuration(5800)).toBe("5.8s");
+  expect(formatDuration(125000)).toBe("2m 5s");
+  expect(formatDuration(3723000)).toBe("1h 2m 3s");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
     data: [
@@ -679,6 +687,10 @@ test("stop generation ends a replay turn without later text", async () => {
   await app.waitUntil(() => app.texts().some((t) => t.includes("Stopping")), {
     timeout: 15000,
   });
+  await app.waitUntil(
+    () => app.texts().some((t) => t.includes("You stopped after")),
+    { timeout: 15000 },
+  );
   // Replay playback continues silently to the end of the turn; give it
   // time to drain, then the composer must offer Send again.
   try {
@@ -731,6 +743,9 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
   );
   await app.waitUntil(() =>
     app.texts().some((x) => x === "Please refactor the sidebar grouping logic…"),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Worked for")),
   );
   // Copy must not throw (clipboard may be unavailable headless).
   await app.press("Copy message");

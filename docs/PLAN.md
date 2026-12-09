@@ -357,3 +357,12 @@ streaming verified by the user via nsh run.
   none). @mention popover inserts workspace paths as text
   tokens; Enter picks the first match. $skills//commands
   menus remain placeholders (follow-up).
+  Follow-up (turn timing): each turn stamps turnStartedAt on
+  its first message; ThreadView shows a ticking "Working for
+  {duration}" row while running (250ms interval, format:"ms<
+  1s, one-decimal s <10s, then s/m+s/h+m+s per original
+  formatDuration; zh units 毫秒/秒/分/小时） and a "Worked for
+  {duration}" / "You stopped after {duration}" header when
+  done (stopped via stopGeneration mark). Deviations: header
+  is not collapsible (original folds the work group); demo
+  seed activityLabel still shows for seeded turns.

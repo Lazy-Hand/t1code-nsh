@@ -17,6 +17,12 @@ export interface Message {
   toolStatus?: string;
   /** tool rows: tool output text shown in the expanded detail. */
   output?: string;
+  /** First message of a turn: when the turn started (drives the duration header). */
+  turnStartedAt?: number;
+  /** Header-carrying message of a finished turn: elapsed ms. */
+  durationMs?: number;
+  /** Header-carrying message of a stopped turn. */
+  stopped?: boolean;
   // approval messages only:
   permissionId?: string;
   permissionType?: string;
