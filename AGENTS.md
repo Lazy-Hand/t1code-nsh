@@ -16,6 +16,15 @@ cannot support something the original does, implement the closest
 equivalent and record the deviation + source reference explicitly —
 never silently fake it or quietly drop it.
 
+After reading the original source, also check the NSH documentation
+(https://nsh.dev/zh-CN/docs/ — the platform capability may already
+exist natively: i18n, formatting, components, bridge semantics)
+before writing custom infrastructure. Prefer the documented native
+mechanism; cite the docs page you used alongside the original
+source. The generated types in `.nsh/types/` are a hint, not a
+substitute for the docs. If you skip the docs check, say so
+explicitly instead of implying coverage.
+
 ## Layout
 
 - `App.tsx` — entry (mounted via `mount(App)` from `nsh`): the desktop shell
