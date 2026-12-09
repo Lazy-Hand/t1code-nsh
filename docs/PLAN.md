@@ -180,3 +180,15 @@ streaming verified by the user via nsh run.
   intermediate reply state (counting reached 15 before 29 existed),
   which polling alone cannot produce. Probe test removed after
   verification (depends on a real model call).
+- Follow-up (P2 permissions): sessions are created with the original's
+  default approval ruleset (deny seed -> ask -> always-allowed
+  whitelist; adapter.ts openCodePermissionRules). permission.asked
+  events (SSE) and the /api pending-permissions poll both feed
+  onPermission; the chat shows an APPROVAL NEEDED card (Allow once /
+  Allow session / Decline) and replies via POST
+  /session/{id}/permissions/{id} {response}.allow-session maps to
+  "once" on v1 exactly like the original toOpenCodePermissionReply
+  (v1 "always" is project-wide). Verified against a live 1.19.6
+  serve with curl, and end-to-end inside the app by a macOS-target
+  probe (platform macos, live network): bash prompt -> card ->
+  Allow once -> resolved state (probe removed after verification).

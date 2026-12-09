@@ -6,6 +6,8 @@ import {
   ensureOpenCode,
   errorText,
   promptOpenCodeStreaming,
+  replyPermission,
+  type PermissionRequest,
 } from "./src/agent";
 import { demoFiles, demoPatch, initialThreads, projects, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
@@ -62,7 +64,19 @@ function App() {
     const saved = await loadPersisted();
     if (saved) {
       applyPersistedSessions(saved);
-      threads.set(saved.threads);
+      // Pending approvals persisted from a previous app session can no
+      // longer be answered (their generation ended with that session):
+      // render them as expired instead of live buttons.
+      threads.set(
+        saved.threads.map((t) => ({
+          ...t,
+          messages: t.messages.map((m) =>
+            m.role === "approval" && m.approvalState === "pending"
+              ? { ...m, approvalState: "expired" as const }
+              : m,
+          ),
+        })),
+      );
       selectedId.set(saved.selectedId);
     }
     persistenceReady = true;
@@ -170,9 +184,80 @@ function App() {
     );
   };
 
+  const appendApproval = (threadId: string, req: PermissionRequest) => {
+    const id = `approval-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    threads.set(
+      threads().map((t) =>
+        t.id !== threadId
+          ? t
+          : {
+              ...t,
+              status: "running" as const,
+              messages: [
+                ...t.messages,
+                {
+                  id,
+                  role: "approval" as const,
+                  text: req.patterns.join("\n"),
+                  permissionId: req.id,
+                  permissionType: req.permission,
+                  patterns: req.patterns,
+                  approvalSessionId: req.sessionID,
+                  approvalState: "pending" as const,
+                },
+              ],
+            },
+      ),
+    );
+    return id;
+  };
+
+  // Original adapter mapping (toOpenCodePermissionReply): for the v1
+  // server both "Allow once" and "Allow session" reply "once" (v1
+  // "always" is project-wide, broader than a session).
+  const replyApproval = (
+    messageId: string,
+    decision: "once" | "session" | "reject",
+  ) => {
+    let target: { sessionId: string; permissionId: string } | null = null;
+    for (const thread of threads()) {
+      for (const m of thread.messages) {
+        if (m.id === messageId && m.role === "approval" && m.permissionId) {
+          target = {
+            sessionId: m.approvalSessionId ?? "",
+            permissionId: m.permissionId,
+          };
+        }
+      }
+    }
+    if (!target) return;
+    const { sessionId, permissionId } = target;
+    void (async () => {
+      try {
+        await replyPermission(
+          sessionId,
+          permissionId,
+          decision === "reject" ? "reject" : "once",
+        );
+        threads.set(
+          threads().map((t) => ({
+            ...t,
+            messages: t.messages.map((m) =>
+              m.id === messageId ? { ...m, approvalState: decision } : m,
+            ),
+          })),
+        );
+      } catch (e) {
+        agentNote.set(`Permission reply failed: ${errorText(e)}`);
+      }
+    })();
+  };
+
   // Milestone 1: try real OpenCode; fall back to a demo reply with the
   // reason attached. The fallback keeps the shell usable (and testable
   // headless) on machines without opencode or without the capabilities.
+  const toolMessageByPart = new Map<string, string>();
+
   const send = (text: string) => {
     const threadId = selectedId();
     const title = selected().title;
@@ -199,14 +284,28 @@ function App() {
       try {
         const reply = await promptOpenCodeStreaming(threadId, title, text, {
           onText: (full) => updateMessage(threadId, streamId, full),
-          onTool: (tool) =>
-            appendToThread(
-              threadId,
-              "tool",
-              tool.text ? `${tool.label}: ${tool.text}` : tool.label,
-              "running",
-              tool.label,
-            ),
+          onPermission: (req) => appendApproval(threadId, req),
+          onTool: (tool) => {
+            const text = tool.text ? `${tool.label}: ${tool.text}` : tool.label;
+            const existing = tool.id ? toolMessageByPart.get(tool.id) : undefined;
+            if (existing) {
+              const current = threads()
+                .find((t) => t.id === threadId)
+                ?.messages.find((m) => m.id === existing)?.text;
+              if (current !== text) {
+                updateMessage(threadId, existing, text, "running");
+              }
+            } else {
+              const msgId = appendToThread(
+                threadId,
+                "tool",
+                text,
+                "running",
+                tool.label,
+              );
+              if (tool.id) toolMessageByPart.set(tool.id, msgId);
+            }
+          },
         });
         updateMessage(
           threadId,
@@ -288,6 +387,7 @@ function App() {
                 wordWrap={appearance().wordWrap}
                 terminalFontFamily={resolveFonts(appearance()).terminal}
                 terminalFontSize={resolveFonts(appearance()).terminalSize}
+                onApprovalReply={replyApproval}
               />
               {detailsOpen() ? (
                 <View

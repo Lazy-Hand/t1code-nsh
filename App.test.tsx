@@ -130,6 +130,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     parseSseFrames,
     applySseEvent,
     sseText,
+    sessionStatusIdle,
   } = await import("./src/agent");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
   const running = parseStreamSnapshot({
@@ -271,4 +272,76 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   );
   expect(sseText(rs)).toBe("");
   expect(rs.reasoningByPart.get("rp1")).toBe("secret thinking");
+  // Multi-step turn: intermediate assistant completed with no text,
+  // final assistant carries the answer; session status decides done.
+  const multiStep = [
+    {
+      info: { id: "a1", role: "assistant", time: { created: 10, completed: 20 } },
+      parts: [{ type: "tool", id: "t1", tool: "bash", state: { status: "completed" } }],
+    },
+    {
+      info: { id: "a2", role: "assistant", time: { created: 30, completed: 40 } },
+      parts: [{ type: "text", text: "ls output summary" }],
+    },
+  ];
+  expect(parseStreamSnapshot(multiStep).text).toBe("ls output summary");
+  expect(sessionStatusIdle({ s1: { type: "busy" } }, "s1")).toBe(false);
+  expect(sessionStatusIdle({ s1: { type: "idle" } }, "s1")).toBe(true);
+  expect(sessionStatusIdle({}, "s1")).toBeNull();
+  expect(sessionStatusIdle(null, "s1")).toBeNull();
+  // permission.asked folds into pendingPermissions exactly once.
+  const ps = newSseState();
+  const permEvent = {
+    type: "permission.asked",
+    properties: {
+      id: "per_1",
+      sessionID: "s1",
+      permission: "bash",
+      patterns: ["ls"],
+      metadata: { command: "ls" },
+    },
+  };
+  applySseEvent(ps, permEvent, "s1");
+  applySseEvent(ps, permEvent, "s1");
+  expect(ps.pendingPermissions).toEqual([
+    { id: "per_1", sessionID: "s1", permission: "bash", patterns: ["ls"] },
+  ]);
+});
+
+test("persisted pending approvals load as expired", async () => {
+  const persisted = JSON.stringify({
+    threads: [
+      {
+        id: "t-exp",
+        projectId: "p-nsh",
+        title: "Expiry check",
+        status: "idle",
+        updatedAt: "now",
+        branch: "main",
+        model: "opencode (demo)",
+        messages: [
+          {
+            id: "ap1",
+            role: "approval",
+            text: "ls",
+            permissionId: "per_old",
+            permissionType: "bash",
+            patterns: ["ls"],
+            approvalSessionId: "ses_old",
+            approvalState: "pending",
+          },
+        ],
+      },
+    ],
+    selectedId: "t-exp",
+    sessions: {},
+  });
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [STORAGE_KEY]: persisted },
+  });
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Expired")), {
+    timeout: 15000,
+  });
 });

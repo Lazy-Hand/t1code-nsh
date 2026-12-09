@@ -103,6 +103,7 @@ export type AgentAvailability =
 let serverChild: ReturnType<typeof spawn> | null = null;
 let availability: AgentAvailability | null = null;
 const sessionByThread = new Map<string, string>();
+const patchedSessions = new Set<string>();
 let servePassword = "";
 
 /** Basic auth header for the opencode server password (opencode:<password>). */
@@ -411,6 +412,95 @@ export function parseStreamSnapshot(
   };
 }
 
+/** Default permission ruleset from the original adapter
+ * (openCodeRuntimePermissionRules, approval-required branch): deny seed,
+ * then ask for everything, then the always-allowed whitelist; last
+ * matching rule wins. `.env` reads ask, `.env.example` allows. */
+export const DEFAULT_PERMISSION_RULES: {
+  permission: string;
+  pattern: string;
+  action: string;
+}[] = [
+  { permission: "*", pattern: "*", action: "deny" },
+  ...[
+    "bash",
+    "edit",
+    "webfetch",
+    "websearch",
+    "codesearch",
+    "external_directory",
+    "doom_loop",
+  ].map((permission) => ({ permission, pattern: "*", action: "deny" })),
+  { permission: "*", pattern: "*", action: "ask" },
+  ...[
+    "bash",
+    "edit",
+    "webfetch",
+    "websearch",
+    "codesearch",
+    "external_directory",
+    "doom_loop",
+  ].map((permission) => ({ permission, pattern: "*", action: "ask" })),
+  ...["question", "read", "glob", "grep", "lsp", "todowrite", "task", "skill"].map(
+    (permission) => ({ permission, pattern: "*", action: "allow" }),
+  ),
+  { permission: "read", pattern: "*.env", action: "ask" },
+  { permission: "read", pattern: "*.env.*", action: "ask" },
+  { permission: "read", pattern: "*.env.example", action: "allow" },
+];
+
+export interface PermissionRequest {
+  id: string;
+  sessionID: string;
+  permission: string;
+  patterns: string[];
+}
+
+/** Parse a permission.asked event's properties (1.x shape). */
+export function parsePermissionRequest(
+  props: unknown,
+): PermissionRequest | null {
+  const p = asRecord(props);
+  if (!p || typeof p.id !== "string" || typeof p.permission !== "string") {
+    return null;
+  }
+  const patterns = Array.isArray(p.patterns)
+    ? p.patterns.filter((x): x is string => typeof x === "string")
+    : typeof p.pattern === "string"
+      ? [p.pattern]
+      : [];
+  return {
+    id: p.id,
+    sessionID: typeof p.sessionID === "string" ? p.sessionID : "",
+    permission: p.permission,
+    patterns,
+  };
+}
+
+export type PermissionReply = "once" | "always" | "reject";
+
+/** Reply to a pending permission request. */
+export async function replyPermission(
+  sessionId: string,
+  permissionId: string,
+  reply: PermissionReply,
+): Promise<void> {
+  await fetchJson(`/session/${sessionId}/permissions/${permissionId}`, {
+    method: "POST",
+    body: JSON.stringify({ response: reply }),
+  });
+}
+
+/** Whether `/session/status` reports this session idle (null = unknown). */
+export function sessionStatusIdle(
+  payload: unknown,
+  sessionId: string,
+): boolean | null {
+  const entry = asRecord(asRecord(payload)?.[sessionId]);
+  if (!entry || typeof entry.type !== "string") return null;
+  return entry.type === "idle";
+}
+
 async function ensureSessionId(
   threadKey: string,
   title: string,
@@ -419,12 +509,26 @@ async function ensureSessionId(
   if (!sessionId) {
     const created = await fetchJson("/session", {
       method: "POST",
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, permission: DEFAULT_PERMISSION_RULES }),
     });
     const id = extractSessionId(created);
     if (!id) throw new Error("opencode session create returned no id");
     sessionId = id;
     sessionByThread.set(threadKey, id);
+  } else if (!patchedSessions.has(sessionId)) {
+    // Session restored from persisted storage may predate the ruleset:
+    // re-apply it once per app session (the server appends rather than
+    // replaces, so repeating this bloats the stored ruleset).
+    patchedSessions.add(sessionId);
+    try {
+      await fetchJson(`/session/${sessionId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ permission: DEFAULT_PERMISSION_RULES }),
+      });
+    } catch {
+      // server may not accept permission on PATCH; create-time rules
+      // already applied for sessions created by this build.
+    }
   }
   return sessionId;
 }
@@ -432,6 +536,7 @@ async function ensureSessionId(
 export interface StreamHandlers {
   onText: (fullText: string) => void;
   onTool: (tool: StreamToolPart) => void;
+  onPermission?: (req: PermissionRequest) => void;
 }
 
 /**
@@ -448,6 +553,8 @@ export interface SseState {
   reasoningByPart: Map<string, string>;
   seenTools: Set<string>;
   pendingTools: StreamToolPart[];
+  seenPermissions: Set<string>;
+  pendingPermissions: PermissionRequest[];
   idle: boolean;
 }
 
@@ -459,6 +566,8 @@ export function newSseState(): SseState {
     reasoningByPart: new Map(),
     seenTools: new Set(),
     pendingTools: [],
+    seenPermissions: new Set(),
+    pendingPermissions: [],
     idle: false,
   };
 }
@@ -505,6 +614,14 @@ export function applySseEvent(
     state.idle = true;
     return;
   }
+  if (type === "permission.asked") {
+    const req = parsePermissionRequest(props);
+    if (req && !state.seenPermissions.has(req.id)) {
+      state.seenPermissions.add(req.id);
+      state.pendingPermissions.push(req);
+    }
+    return;
+  }
   if (type === "message.updated") {
     const info = asRecord(props.info);
     if (info?.role === "assistant" && typeof info.id === "string") {
@@ -528,15 +645,12 @@ export function applySseEvent(
         typeof part.text === "string" ? part.text : "",
       );
     } else if (part.type === "tool" && typeof part.id === "string") {
-      if (!state.seenTools.has(part.id)) {
-        state.seenTools.add(part.id);
-        const toolState = asRecord(part.state);
-        state.pendingTools.push({
-          id: part.id,
-          label: typeof part.tool === "string" ? part.tool : "tool",
-          text: typeof toolState?.status === "string" ? toolState.status : "",
-        });
-      }
+      const toolState = asRecord(part.state);
+      state.pendingTools.push({
+        id: part.id,
+        label: typeof part.tool === "string" ? part.tool : "tool",
+        text: typeof toolState?.status === "string" ? toolState.status : "",
+      });
     }
     return;
   }
@@ -572,8 +686,11 @@ export function sseText(state: SseState): string {
 }
 
 export function sseReasoningTail(state: SseState): string {
-  const all = [...state.reasoningByPart.values()].filter(Boolean).join("\n");
-  return all.trim().slice(-200);
+  const all = [...state.reasoningByPart.values()].filter(Boolean).join("\n").trim();
+  if (all.length <= 200) return all;
+  const tail = all.slice(-200);
+  const cut = tail.indexOf(" ");
+  return cut > 0 ? tail.slice(cut + 1) : tail;
 }
 
 /**
@@ -627,9 +744,25 @@ export async function promptOpenCodeStreaming(
       handlers.onText(shown);
     }
   };
+  // No dedupe here: tool status progresses (pending -> running ->
+  // completed) across sightings, and the app updates the existing
+  // tool row in place by part id.
+  const emitTool = (tool: StreamToolPart) => {
+    handlers.onTool(tool);
+  };
   const drainSseTools = () => {
-    for (const tool of sseState.pendingTools) handlers.onTool(tool);
+    for (const tool of sseState.pendingTools) emitTool(tool);
     sseState.pendingTools.length = 0;
+  };
+  const seenPermissionIds = new Set<string>();
+  const emitPermission = (req: PermissionRequest) => {
+    if (seenPermissionIds.has(req.id)) return;
+    seenPermissionIds.add(req.id);
+    handlers.onPermission?.(req);
+  };
+  const drainPermissions = () => {
+    for (const req of sseState.pendingPermissions) emitPermission(req);
+    sseState.pendingPermissions.length = 0;
   };
   const sseTask = (async () => {
     try {
@@ -655,6 +788,7 @@ export async function promptOpenCodeStreaming(
         for (const ev of events) {
           applySseEvent(sseState, ev, sessionId);
           drainSseTools();
+          drainPermissions();
           const text = sseText(sseState);
           if (text) emitReal(text);
           else emitReasoning();
@@ -688,21 +822,53 @@ export async function promptOpenCodeStreaming(
     asyncAccepted = false;
   }
   if (!asyncAccepted) {
-    controller?.abort();
-    const full = await promptOpenCode(threadKey, title, text);
-    handlers.onText(full);
-    return full;
+    try {
+      const full = await promptOpenCode(threadKey, title, text);
+      handlers.onText(full);
+      return full;
+    } finally {
+      controller?.abort();
+    }
   }
-  const seenTools = new Set<string>();
   let lastText = "";
   const deadline = Date.now() + timeoutMs;
+  const finalSnapshotText = async (): Promise<string> => {
+    try {
+      const snap = parseStreamSnapshot(
+        await fetchJson(`/session/${sessionId}/message`),
+        baselineAssistantId,
+        submittedAt - 2000,
+      );
+      return snap.text;
+    } catch {
+      return "";
+    }
+  };
   try {
     while (Date.now() < deadline) {
       drainSseTools();
+      drainPermissions();
+      try {
+        const pending = await fetchJson(`/api/session/${sessionId}/permission`);
+        const list = Array.isArray(pending)
+          ? pending
+          : (asRecord(pending)?.data as unknown[] | undefined);
+        if (Array.isArray(list)) {
+          for (const entry of list) {
+            const req = parsePermissionRequest(entry);
+            if (req) emitPermission(req);
+          }
+        }
+      } catch {
+        // No pending-permissions list on this server version: SSE above
+        // is the primary channel, polling messages is the fallback.
+      }
       const sseNow = sseText(sseState);
       if (sseNow) emitReal(sseNow);
       else emitReasoning();
-      if (sseState.idle && lastRealText) return lastRealText;
+      if (sseState.idle) {
+        return (await finalSnapshotText()) || lastRealText || lastText;
+      }
       const payload = await fetchJson(`/session/${sessionId}/message`);
       const snap = parseStreamSnapshot(
         payload,
@@ -714,16 +880,29 @@ export async function promptOpenCodeStreaming(
           lastText = snap.text;
           emitReal(snap.text);
         }
-        for (const tool of snap.tools) {
-          const key = tool.id || tool.label;
-          if (!seenTools.has(key)) {
-            seenTools.add(key);
-            handlers.onTool(tool);
+        for (const tool of snap.tools) emitTool(tool);
+        if (snap.completed && snap.text) {
+          // A completed step does not mean the turn is over (tool-call
+          // steps complete with no text, then a final step speaks).
+          // Only the session-level status distinguishes them.
+          let idle: boolean | null = null;
+          try {
+            idle = sessionStatusIdle(
+              await fetchJson("/session/status"),
+              sessionId,
+            );
+          } catch {
+            idle = null;
           }
+          if (idle === true) {
+            return snap.text || lastRealText || lastText;
+          }
+          if (idle === null) return snap.text;
         }
-        if (snap.completed) return lastText || snap.text;
       }
-      if (sseState.idle) return lastRealText || lastText;
+      if (sseState.idle) {
+        return (await finalSnapshotText()) || lastRealText || lastText;
+      }
       await delay(600);
     }
   } finally {

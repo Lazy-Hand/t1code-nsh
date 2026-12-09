@@ -83,6 +83,10 @@ export function ThreadView(props: {
   wordWrap: boolean;
   terminalFontFamily: string;
   terminalFontSize: number;
+  onApprovalReply: (
+    messageId: string,
+    decision: "once" | "session" | "reject",
+  ) => void;
 }) {
   const draft = signal("");
   const terminalOpen = signal(false);
@@ -149,7 +153,64 @@ export function ThreadView(props: {
           // Read item()/index() at every use site: the row function runs
           // once per recycled cell, and the accessors change on reuse.
           <View class="gap-2">
-            {item().role === "user" ? (
+            {item().role === "approval" ? (
+              <View class="border border-border bg-card rounded-xl px-4 py-3 gap-2 max-w-[480px]">
+                <Text class="text-[11px] font-semibold text-muted-foreground">
+                  APPROVAL NEEDED
+                </Text>
+                <Text class="text-sm font-semibold text-foreground">
+                  {item().permissionType}
+                </Text>
+                <Text class="text-sm font-mono text-foreground">
+                  {(item().patterns ?? []).join("\n")}
+                </Text>
+                {item().approvalState === "once" ||
+                item().approvalState === "session" ||
+                item().approvalState === "reject" ||
+                item().approvalState === "expired" ? (
+                  <View class="flex-row items-center gap-1.5 pt-1">
+                    <Icon
+                      name={item().approvalState === "reject" || item().approvalState === "expired" ? "x" : "circle-check"}
+                      size={14}
+                      color={item().approvalState === "reject" ? "#dc2626" : item().approvalState === "expired" ? "#8e8e93" : "#16a34a"}
+                    />
+                    <Text class="text-sm text-muted-foreground">
+                      {item().approvalState === "expired"
+                        ? "Expired"
+                        : item().approvalState === "reject"
+                          ? "Declined"
+                        : item().approvalState === "session"
+                          ? "Allowed for session"
+                          : "Allowed once"}
+                    </Text>
+                  </View>
+                ) : (
+                  <View class="gap-1.5 pt-1">
+                    <Button
+                      class="w-full h-9 items-center justify-center rounded-lg bg-primary"
+                      accessibilityLabel="Allow once"
+                      onPress={() => props.onApprovalReply(item().id, "once")}
+                    >
+                      <Text class="text-sm font-medium text-primary-foreground">Allow once</Text>
+                    </Button>
+                    <Button
+                      class="w-full h-8 items-center justify-center rounded-lg hover:bg-accent"
+                      accessibilityLabel="Allow session"
+                      onPress={() => props.onApprovalReply(item().id, "session")}
+                    >
+                      <Text class="text-sm text-muted-foreground">Allow session</Text>
+                    </Button>
+                    <Button
+                      class="w-full h-9 items-center justify-center rounded-lg bg-destructive/10"
+                      accessibilityLabel="Decline"
+                      onPress={() => props.onApprovalReply(item().id, "reject")}
+                    >
+                      <Text class="text-sm font-medium text-destructive">Decline</Text>
+                    </Button>
+                  </View>
+                )}
+              </View>
+            ) : item().role === "user" ? (
               <View class="self-end max-w-[85%] bg-accent rounded-2xl px-4 py-3">
                 <Text class="text-[15px] leading-6 text-foreground">
                   {item().text}

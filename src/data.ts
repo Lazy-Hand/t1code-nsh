@@ -1,4 +1,4 @@
-export type Role = "user" | "assistant" | "tool";
+export type Role = "user" | "assistant" | "tool" | "approval";
 
 export interface Message {
   id: string;
@@ -6,6 +6,12 @@ export interface Message {
   text: string;
   label?: string;
   time?: string;
+  // approval messages only:
+  permissionId?: string;
+  permissionType?: string;
+  patterns?: string[];
+  approvalSessionId?: string;
+  approvalState?: "pending" | "once" | "session" | "reject" | "expired";
 }
 
 export interface Thread {
