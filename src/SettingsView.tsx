@@ -31,9 +31,11 @@ import type {
   ProviderDriverKind,
   ProviderInstance,
   SourceControlSettings,
+  ThreadDefaults,
   WorktreeCleanupRules,
   WorktreeSettings,
 } from "./persistence";
+import type { Thread } from "./data";
 import {
   defaultProjectDefaults,
   deriveAvailableInstanceId,
@@ -441,8 +443,14 @@ export function SettingsView(props: {
   onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
   catalog: ModelCatalog | null;
   onRunProjectAction: (projectId: string, action: ProjectAction) => void;
+  threadDefaults: ThreadDefaults;
+  onThreadDefaultsChange: (patch: Partial<ThreadDefaults>) => void;
+  threads: Thread[];
+  onUnarchiveThread: (id: string) => void;
+  onDeleteThread: (id: string) => void;
+  initialSection?: string;
 }) {
-  const section = signal("appearance");
+  const section = signal(props.initialSection ?? "appearance");
   const loginFor = signal<ProviderInstance | null>(null);
   const query = signal("");
   return (
@@ -525,6 +533,11 @@ export function SettingsView(props: {
           onSourceControlChange={props.onSourceControlChange}
           catalog={props.catalog}
           onRunProjectAction={props.onRunProjectAction}
+          threadDefaults={props.threadDefaults}
+          onThreadDefaultsChange={props.onThreadDefaultsChange}
+          threads={props.threads}
+          onUnarchiveThread={props.onUnarchiveThread}
+          onDeleteThread={props.onDeleteThread}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -549,6 +562,11 @@ export function SettingsView(props: {
           onSourceControlChange={props.onSourceControlChange}
           catalog={props.catalog}
           onRunProjectAction={props.onRunProjectAction}
+          threadDefaults={props.threadDefaults}
+          onThreadDefaultsChange={props.onThreadDefaultsChange}
+          threads={props.threads}
+          onUnarchiveThread={props.onUnarchiveThread}
+          onDeleteThread={props.onDeleteThread}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -603,6 +621,11 @@ type SettingsContentProps = {
   onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
   catalog: ModelCatalog | null;
   onRunProjectAction: (projectId: string, action: ProjectAction) => void;
+  threadDefaults: ThreadDefaults;
+  onThreadDefaultsChange: (patch: Partial<ThreadDefaults>) => void;
+  threads: Thread[];
+  onUnarchiveThread: (id: string) => void;
+  onDeleteThread: (id: string) => void;
   onLoginRequest: (inst: ProviderInstance) => void;
   section: () => string;
 };
@@ -1125,6 +1148,351 @@ function SettingsContent(props: SettingsContentProps) {
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
+const deleteArmedId = signal<string | null>(null);
+const renderThreads = () => {
+  const td = (): ThreadDefaults => props.threadDefaults;
+  const setTd = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("New projects")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Add project base directory")}
+            description={t("Leave empty to use \"~/\" when the Add Project browser opens.")}
+          >
+            <DraftInput
+              value={td().addProjectBaseDirectory}
+              onChange={(v) => setTd({ addProjectBaseDirectory: v })}
+              placeholder="~/"
+              accessibilityLabel={t("Add project base directory")}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Clone into host folders")}
+            description={t("Clones go to github.com/owner/repo under the folder above, like ghq.")}
+          >
+            <SettingsSwitch
+              checked={td().ghqCloneLayout}
+              label={t("Clone into host folders")}
+              onChange={(v) => setTd({ ghqCloneLayout: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Model")}
+            description={t("Default model for new threads. Projects can override it.")}
+          >
+            <ModelSelect
+              catalog={props.catalog}
+              value={td().model}
+              noneLabel={t("App default")}
+              accessibilityLabel={t("Model")}
+              onChange={(sel) => setTd({ model: sel })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Fallback model")}
+            description={t(
+              "Used for new threads when the default model's provider is out of usage.",
+            )}
+          >
+            <ModelSelect
+              catalog={props.catalog}
+              value={td().fallbackModel}
+              noneLabel={t("None")}
+              accessibilityLabel={t("Fallback model")}
+              onChange={(sel) => setTd({ fallbackModel: sel })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Default permissions")}
+            description={t("Default permissions for new threads. Projects can override them.")}
+          >
+            <MiniSelect
+              value={td().permissionMode ?? "__none"}
+              options={[
+                { value: "__none", label: t("App default") },
+                ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                  value: m,
+                  label: t(PERMISSION_MODE_LABELS[m]),
+                })),
+              ]}
+              accessibilityLabel={t("Default permissions")}
+              onChange={(v) =>
+                setTd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
+              }
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Usage limits")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Resume after usage limits")}
+            description={t(
+              "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().autoResumeLimitedThreads}
+              label={t("Resume after usage limits")}
+              onChange={(v) => setTd({ autoResumeLimitedThreads: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Snooze until limits reset")}
+            description={t(
+              "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().snoozeLimitedThreads}
+              label={t("Snooze until limits reset")}
+              onChange={(v) => setTd({ snoozeLimitedThreads: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Auto-settle")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Auto-settle merged threads")}
+            description={t(
+              "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().sidebarAutoSettleOnMerge}
+              label={t("Auto-settle merged threads")}
+              onChange={(v) => setTd({ sidebarAutoSettleOnMerge: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Auto-settle inactive threads")}
+            description={t("Sidebar threads with no activity for this long settle automatically.")}
+          >
+            <SettingsSwitch
+              checked={td().sidebarAutoSettleAfterDays !== null}
+              label={t("Auto-settle inactive threads")}
+              onChange={(v) => setTd({ sidebarAutoSettleAfterDays: v ? 7 : null })}
+            />
+          </SettingRow>
+          {td().sidebarAutoSettleAfterDays !== null ? (
+            <SettingRow
+              label={t("Days of inactivity before auto-settle")}
+              description={t("Any new activity un-settles a thread automatically.")}
+            >
+              <RetentionInput
+                label={t("Days of inactivity before auto-settle")}
+                value={td().sidebarAutoSettleAfterDays}
+                min={1}
+                onChange={(n) => setTd({ sidebarAutoSettleAfterDays: n })}
+              />
+            </SettingRow>
+          ) : null}
+          {td().sidebarAutoSettleAfterDays !== null ? (
+            <SettingRow
+              label={t("Keep threads with a PR")}
+              description={t(
+                "Inactivity does not settle threads with a pull request. Merge and close still do.",
+              )}
+            >
+              <SettingsSwitch
+                checked={td().sidebarAutoSettleKeepPullRequests}
+                label={t("Keep threads with a PR")}
+                onChange={(v) => setTd({ sidebarAutoSettleKeepPullRequests: v })}
+              />
+            </SettingRow>
+          ) : null}
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Text generation")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Text generation model")}
+            description={t(
+              "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",
+            )}
+          >
+            <ModelSelect
+              catalog={props.catalog}
+              value={td().textGenerationModel}
+              noneLabel={t("App default")}
+              accessibilityLabel={t("Text generation model")}
+              onChange={(sel) => setTd({ textGenerationModel: sel })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Thread title instructions")}
+            description={t("Appended to the prompt for new and regenerated thread titles.")}
+          >
+            <DraftInput
+              value={td().titleInstructions}
+              onChange={(v) => setTd({ titleInstructions: v })}
+              placeholder={t("Keep titles to a few words. Lead with the main subject.")}
+              accessibilityLabel={t("Thread title instructions")}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Response streaming")}
+            description={t(
+              td().responseStreamingMode === "turn"
+                ? "Text appears once the agent finishes its turn."
+                : "Each paragraph or code block appears as soon as it is complete.",
+            )}
+          >
+            <MiniSelect
+              value={td().responseStreamingMode}
+              options={[
+                { value: "turn", label: t("Wait for the full response") },
+                { value: "paragraph", label: t("Show finished paragraphs") },
+              ]}
+              accessibilityLabel={t("Response streaming")}
+              onChange={(v) =>
+                setTd({ responseStreamingMode: v === "turn" ? "turn" : "paragraph" })
+              }
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Updates")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Check provider versions")}
+            description={t(
+              "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().checkProviderUpdates}
+              label={t("Check provider versions")}
+              onChange={(v) => setTd({ checkProviderUpdates: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Continue threads after restarts")}
+            description={t(
+              "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().continueAfterRestarts}
+              label={t("Continue threads after restarts")}
+              onChange={(v) => setTd({ continueAfterRestarts: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">
+          {t("Background activity")}
+        </Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Keep awake while agents work")}
+            description={t(
+              "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+            )}
+          >
+            <SettingsSwitch
+              checked={td().keepAwake}
+              label={t("Keep awake while agents work")}
+              onChange={(v) => setTd({ keepAwake: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "Usage limits, auto-settle, updates and background settings are stored for now — NSH has no server-side counterparts yet. The fallback model is not enforced when a provider is out of usage.",
+        )}
+      </Text>
+    </View>
+  );
+};
+const renderArchived = () => {
+  const archived = props.threads.filter((x) => x.archived);
+  const groups: { projectId: string; name: string; threads: Thread[] }[] = [];
+  for (const p of props.projects) {
+    const ts = archived.filter((x) => x.projectId === p.id);
+    if (ts.length) groups.push({ projectId: p.id, name: p.name, threads: ts });
+  }
+  const orphans = archived.filter(
+    (x) => !props.projects.some((p) => p.id === x.projectId),
+  );
+  if (orphans.length) groups.push({ projectId: "", name: "", threads: orphans });
+  return (
+    <View class="gap-6">
+      {archived.length === 0 ? (
+        <View class="border border-border rounded-xl px-4 py-4">
+          <Text class="text-sm text-muted-foreground">{t("No archived threads")}</Text>
+        </View>
+      ) : null}
+      {groups.map((g) => (
+        <View class="gap-3">
+          {g.name ? (
+            <Text class="text-base font-semibold text-foreground">{g.name}</Text>
+          ) : null}
+          <View class="border border-border rounded-xl px-4">
+            {g.threads.map((x, idx) => (
+              <View
+                class={`flex-row items-center gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
+              >
+                <View class="flex-1 gap-0.5">
+                  <Text class="text-sm text-foreground">{x.title}</Text>
+                  <Text class="text-xs text-muted-foreground">{x.updatedAt}</Text>
+                </View>
+                <Button
+                  class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Unarchive")}
+                  onPress={() => props.onUnarchiveThread(x.id)}
+                >
+                  <Text class="text-sm text-foreground">{t("Unarchive")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-2.5 items-center rounded-md hover:bg-accent"
+                  accessibilityLabel={
+                    deleteArmedId() === x.id ? t("Confirm delete") : t("Delete")
+                  }
+                  onPress={() => {
+                    if (deleteArmedId() === x.id) {
+                      deleteArmedId.set(null);
+                      props.onDeleteThread(x.id);
+                    } else {
+                      deleteArmedId.set(x.id);
+                    }
+                  }}
+                >
+                  <Text
+                    class={`text-sm ${deleteArmedId() === x.id ? "text-red-600 font-medium" : "text-foreground"}`}
+                  >
+                    {deleteArmedId() === x.id ? t("Confirm delete") : t("Delete")}
+                  </Text>
+                </Button>
+              </View>
+            ))}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+};
 const renderSourceControl = () => {
   const setSc = (patch: Partial<SourceControlSettings>) =>
     props.onSourceControlChange(patch);
@@ -2968,6 +3336,10 @@ const renderProjects = () => {
             renderSourceControl()
           ) : section() === "worktrees" ? (
             renderWorktrees()
+          ) : section() === "threads" ? (
+            renderThreads()
+          ) : section() === "archived" ? (
+            renderArchived()
           ) : (
             <View class="gap-2 py-4">
               <Text class="text-base font-semibold text-foreground">
@@ -3005,6 +3377,11 @@ function SettingsContentZh(props: SettingsContentProps) {
       onSourceControlChange={props.onSourceControlChange}
       catalog={props.catalog}
       onRunProjectAction={props.onRunProjectAction}
+      threadDefaults={props.threadDefaults}
+      onThreadDefaultsChange={props.onThreadDefaultsChange}
+      threads={props.threads}
+      onUnarchiveThread={props.onUnarchiveThread}
+      onDeleteThread={props.onDeleteThread}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
@@ -3033,6 +3410,11 @@ function SettingsContentEn(props: SettingsContentProps) {
       onSourceControlChange={props.onSourceControlChange}
       catalog={props.catalog}
       onRunProjectAction={props.onRunProjectAction}
+      threadDefaults={props.threadDefaults}
+      onThreadDefaultsChange={props.onThreadDefaultsChange}
+      threads={props.threads}
+      onUnarchiveThread={props.onUnarchiveThread}
+      onDeleteThread={props.onDeleteThread}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />

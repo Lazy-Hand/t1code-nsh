@@ -1,5 +1,5 @@
-import { appInfo, colorScheme, effect, locale, mount, Notifications, signal, Sound, Text, View } from "nsh";
-import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { appInfo, colorScheme, effect, locale, mount, Notifications, Scroll, signal, Sound, Text, View } from "nsh";
+import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
 import {
@@ -29,6 +29,25 @@ import {
   type SkillEntry,
   type SlashCommand,
   type PermissionRequest,
+  autoPullProject,
+  buildCommitPrompt,
+  buildPrPrompt,
+  createGhPr,
+  generateTextWithModel,
+  gitCommitFiles,
+  gitCommitsAhead,
+  gitDiffForPaths,
+  gitMenuItems,
+  gitPull,
+  gitPush,
+  gitRecentSubjects,
+  gitStatusSummary,
+  parseGeneratedPr,
+  readPrTemplate,
+  resolveGitQuickAction,
+  type GitActionId,
+  type GitStatusSummary,
+  type ModelSelection,
 } from "./src/agent";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
@@ -54,9 +73,12 @@ import {
   DEFAULT_SOURCE_CONTROL_SETTINGS,
   DEFAULT_WORKTREE_SETTINGS,
   defaultProjectDefaults,
+  DEFAULT_THREAD_DEFAULTS,
   loadProjectSettings,
   loadSourceControlSettings,
+  loadThreadDefaults,
   loadWorktreeSettings,
+  saveThreadDefaults,
   saveProjectSettings,
   saveSourceControlSettings,
   saveWorktreeSettings,
@@ -64,6 +86,7 @@ import {
   type ProjectDefaults,
   type ProjectSettingsMap,
   type SourceControlSettings,
+  type ThreadDefaults,
   type WorktreeSettings,
 } from "./src/persistence";
 import { TerminalPane } from "./src/TerminalPane";
@@ -222,7 +245,295 @@ function App() {
     const pid = threads().find((x) => x.id === threadId)?.projectId;
     return pid ? (projectSettings()[pid] ?? null) : null;
   };
-  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  const threadDefaults = signal<ThreadDefaults>({ ...DEFAULT_THREAD_DEFAULTS });
+  const updateThreadDefaults = (patch: Partial<ThreadDefaults>) => {
+    const next = { ...threadDefaults(), ...patch };
+    threadDefaults.set(next);
+    void saveThreadDefaults(next);
+  };
+  const archiveThread = (threadId: string) => {
+    const next = threads().map((t) =>
+      t.id === threadId ? { ...t, archived: true, status: "idle" as const } : t,
+    );
+    threads.set(next);
+    if (selectedId() === threadId) {
+      detailsOpen.set(false);
+      const fallback = next.find((t) => !t.archived);
+      if (fallback) selectedId.set(fallback.id);
+    }
+  };
+  const unarchiveThread = (threadId: string) => {
+    threads.set(
+      threads().map((t) => (t.id === threadId ? { ...t, archived: false } : t)),
+    );
+  };
+  const deleteThread = (threadId: string) => {
+    const next = threads().filter((t) => t.id !== threadId);
+    threads.set(next);
+    if (selectedId() === threadId) {
+      const fallback = next.find((t) => !t.archived) ?? next[0];
+      if (fallback) selectedId.set(fallback.id);
+    }
+  };  const togglePinThread = (threadId: string) => {
+    threads.set(
+      threads().map((t) =>
+        t.id === threadId
+          ? { ...t, pinned: !t.pinned, settled: !t.pinned ? false : t.settled }
+          : t,
+      ),
+    );
+  };
+  const renameThread = (threadId: string, title: string) => {
+    threads.set(threads().map((t) => (t.id === threadId ? { ...t, title } : t)));
+  };
+  const sidebarOpen = signal(true);
+  const settingsSection = signal("appearance");
+  const openSettingsAt = (section: string) => {
+    settingsSection.set(section);
+    settingsOpen.set(true);
+  };
+  const setThreadSettled = (threadId: string, settled: boolean) => {
+    threads.set(
+      threads().map((t) => (t.id === threadId ? { ...t, settled } : t)),
+    );
+  };
+  const setThreadUnread = (threadId: string, unread: boolean) => {
+    threads.set(
+      threads().map((t) => (t.id === threadId ? { ...t, unread } : t)),
+    );
+  };
+  const moveThreadToProject = (threadId: string, projectId: string) => {
+    threads.set(
+      threads().map((t) => (t.id === threadId ? { ...t, projectId } : t)),
+    );
+  };
+  const newThreadOnBranch = (threadId: string) => {
+    const src = threads().find((t) => t.id === threadId);
+    if (!src) return;
+    const id = `t-new-${Date.now()}`;
+    threads.set([
+      ...threads(),
+      {
+        id,
+        projectId: src.projectId,
+        branch: src.branch,
+        title: "Untitled thread",
+        status: "idle",
+        updatedAt: "now",
+        model: "opencode (demo)",
+        messages: [],
+      },
+    ]);
+    selectedId.set(id);
+  };
+  const regenerateThreadTitle = (threadId: string) => {
+    const t = threads().find((x) => x.id === threadId);
+    const firstUser = t?.messages.find((m) => m.role === "user");
+    if (!t || !firstUser) return;
+    const title = deriveThreadTitle(firstUser.text);
+    threads.set(threads().map((x) => (x.id === threadId ? { ...x, title } : x)));
+  };
+  const discardThreadDraft = (threadId: string) => {
+    drafts.set({ ...drafts(), [threadId]: "" });
+  };
+  const selectThread = (threadId: string) => {
+    selectedId.set(threadId);
+    const t = threads().find((x) => x.id === threadId);
+    if (t?.unread) {
+      threads.set(
+        threads().map((x) => (x.id === threadId ? { ...x, unread: false } : x)),
+      );
+    }
+  };  const gitStatus = signal<GitStatusSummary | null>(null);
+  const gitBusy = signal(false);
+  const commitDialog = signal<{ pushAfter: boolean; createPrAfter: boolean } | null>(null);
+  const commitSelected = signal<string[]>([]);
+  const commitMessage = signal("");
+  const commitError = signal("");
+  const commitGenerating = signal(false);
+  const commitTotals = () => {
+    const files = (gitStatus()?.files ?? []).filter((f) =>
+      commitSelected().includes(f.path),
+    );
+    return files.reduce(
+      (acc, f) => ({
+        additions: acc.additions + f.additions,
+        deletions: acc.deletions + f.deletions,
+      }),
+      { additions: 0, deletions: 0 },
+    );
+  };
+  const prDialogOpen = signal(false);
+  const prTitle = signal("");
+  const prBody = signal("");
+  const prError = signal("");
+  let lastRootDir = "";
+  const selectedProjectPath = () =>
+    projects.find((p) => p.id === selected().projectId)?.path ?? "";
+  const generationModelFor = (): ModelSelection | null =>
+    sourceControlSettings().writerModel ??
+    modelPrefs().models[selected().id] ??
+    projectDefaultsFor(selected().id)?.model ??
+    threadDefaults().model;
+  const refreshGit = async () => {
+    if (!lastRootDir) return;
+    const summary = await gitStatusSummary(lastRootDir).catch(() => null);
+    gitStatus.set(summary);
+    try {
+      diffText.set(await loadGitDiff(lastRootDir));
+      diffNote.set(`git diff HEAD — ${selected().projectId}`);
+    } catch {}
+  };
+  /** Run a git operation with busy state + agentNote result; always refreshes. */
+  const runGitBusy = async (fn: () => Promise<string>) => {
+    if (gitBusy()) return;
+    gitBusy.set(true);
+    try {
+      agentNote.set(await fn());
+    } catch (e) {
+      agentNote.set(t("Git action failed: %{reason}", { reason: errorText(e) }));
+    } finally {
+      gitBusy.set(false);
+      void refreshGit();
+    }
+  };
+  const openCreatePr = async () => {
+    if (gitBusy()) return;
+    gitBusy.set(true);
+    try {
+      const cwd = selectedProjectPath();
+      const status = await gitStatusSummary(cwd);
+      if (!status?.hasUpstream || status.ahead > 0) await gitPush(cwd);
+      const sc = sourceControlSettings();
+      const [commits, template] = await Promise.all([
+        gitCommitsAhead(cwd),
+        sc.followChangeRequestTemplates
+          ? readPrTemplate(cwd)
+          : Promise.resolve(null),
+      ]);
+      const generated = await generateTextWithModel({
+        model: generationModelFor(),
+        workspace: cwd,
+        prompt: buildPrPrompt({
+          styleMode: sc.writingStyleMode,
+          customInstructions: sc.writingStyleCustom,
+          commits,
+          diffStat: "",
+          template,
+        }),
+      });
+      const parsed = parseGeneratedPr(generated);
+      if (!parsed.title) throw new Error(t("Generation returned an empty title."));
+      prTitle.set(parsed.title);
+      prBody.set(parsed.body);
+      prError.set("");
+      prDialogOpen.set(true);
+    } catch (e) {
+      agentNote.set(t("Git action failed: %{reason}", { reason: errorText(e) }));
+    } finally {
+      gitBusy.set(false);
+      void refreshGit();
+    }
+  };
+  const handleGitAction = (action: GitActionId) => {
+    const cwd = selectedProjectPath();
+    if (action === "commit" || action === "commit_push" || action === "commit_push_pr") {
+      commitSelected.set((gitStatus()?.files ?? []).map((f) => f.path));
+      commitMessage.set("");
+      commitError.set("");
+      commitDialog.set({
+        pushAfter: action !== "commit",
+        createPrAfter: action === "commit_push_pr",
+      });
+      return;
+    }
+    if (action === "pull") {
+      void runGitBusy(async () => {
+        await gitPull(cwd);
+        return t("Pulled latest changes.");
+      });
+      return;
+    }
+    if (action === "push") {
+      void runGitBusy(async () => {
+        await gitPush(cwd);
+        return t("Pushed.");
+      });
+      return;
+    }
+    if (action === "create_pr") {
+      void openCreatePr();
+    }
+  };
+  const handleGitQuickPress = () => {
+    const quick = resolveGitQuickAction(gitStatus(), gitBusy());
+    if (quick.disabled) {
+      if (quick.hint) agentNote.set(t(quick.hint));
+      return;
+    }
+    if (quick.action) handleGitAction(quick.action);
+  };
+  const confirmCommit = async () => {
+    const dlg = commitDialog();
+    if (!dlg || gitBusy() || commitGenerating()) return;
+    const cwd = selectedProjectPath();
+    gitBusy.set(true);
+    try {
+      let message = commitMessage().trim();
+      if (!message) {
+        commitGenerating.set(true);
+        const sc = sourceControlSettings();
+        const [recent, diff] = await Promise.all([
+          gitRecentSubjects(cwd),
+          gitDiffForPaths(cwd, commitSelected()),
+        ]);
+        message = (
+          await generateTextWithModel({
+            model: generationModelFor(),
+            workspace: cwd,
+            prompt: buildCommitPrompt({
+              styleMode: sc.writingStyleMode,
+              customInstructions: sc.writingStyleCustom,
+              diff,
+              recentSubjects: recent,
+            }),
+          })
+        )
+          .split("\n")[0]
+          .trim()
+          .replace(/^"+|"+$/g, "");
+        commitGenerating.set(false);
+        if (!message) throw new Error(t("Generation returned an empty message."));
+      }
+      await gitCommitFiles(cwd, commitSelected(), message);
+      if (dlg.pushAfter || dlg.createPrAfter) await gitPush(cwd);
+      commitDialog.set(null);
+      agentNote.set(t("Committed: %{subject}", { subject: message }));
+      if (dlg.createPrAfter) void openCreatePr();
+    } catch (e) {
+      commitGenerating.set(false);
+      commitError.set(errorText(e));
+      agentNote.set(t("Git action failed: %{reason}", { reason: errorText(e) }));
+    } finally {
+      gitBusy.set(false);
+      void refreshGit();
+    }
+  };
+  const confirmPr = async () => {
+    if (gitBusy() || !prTitle().trim()) return;
+    gitBusy.set(true);
+    prError.set("");
+    try {
+      const url = await createGhPr(selectedProjectPath(), prTitle().trim(), prBody());
+      prDialogOpen.set(false);
+      agentNote.set(t("Pull request created: %{url}", { url }));
+    } catch (e) {
+      prError.set(errorText(e));
+    } finally {
+      gitBusy.set(false);
+      void refreshGit();
+    }
+  };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
@@ -338,6 +649,25 @@ function App() {
     projectSettings.set(await loadProjectSettings());
     worktreeSettings.set(await loadWorktreeSettings());
     sourceControlSettings.set(await loadSourceControlSettings());
+    threadDefaults.set(await loadThreadDefaults());
+    // Startup auto-pull for projects that opted in (original runs at
+    // startup and on the fetch interval; NSH: startup only).
+    for (const proj of projects) {
+      if (projectSettings()[proj.id]?.autoPull) {
+        void autoPullProject(proj.path).then((res) => {
+          if (res.pulled) {
+            agentNote.set(t("Auto-pulled %{name}", { name: proj.name }));
+          } else if (res.reason !== "up-to-date") {
+            agentNote.set(
+              t("Auto-pull skipped for %{name}: %{reason}", {
+                name: proj.name,
+                reason: res.reason,
+              }),
+            );
+          }
+        });
+      }
+    }
     const saved = await loadPersisted();
     if (saved) {
       applyPersistedSessions(saved);
@@ -355,6 +685,10 @@ function App() {
         })),
       );
       selectedId.set(saved.selectedId);
+      if (threads().find((t) => t.id === selectedId())?.archived) {
+        const firstActive = threads().find((t) => !t.archived);
+        if (firstActive) selectedId.set(firstActive.id);
+      }
     }
     persistenceReady = true;
   })();
@@ -421,23 +755,27 @@ function App() {
       }
     }
     const rootDir = project.path.replace(/^~/, home);
+    lastRootDir = rootDir;
     void (async () => {
       try {
-        const [list, diff] = await Promise.all([
+        const [list, diff, summary] = await Promise.all([
           loadProjectFiles(rootDir),
           loadGitDiff(rootDir),
+          gitStatusSummary(rootDir),
         ]);
         if (token !== loadToken) return;
         files.set(list.length ? list : ["(empty directory)"]);
         filesNote.set(`${project.name} — ${rootDir}`);
         diffText.set(diff);
         diffNote.set(`git diff HEAD — ${project.name}`);
+        gitStatus.set(summary);
       } catch (e) {
         if (token !== loadToken) return;
         files.set(demoFiles);
         filesNote.set(`Demo file tree — real read failed (${errorText(e)})`);
         diffText.set(demoPatch);
         diffNote.set(`Demo patch — git diff failed (${errorText(e)})`);
+        gitStatus.set(null);
       }
     })();
   });
@@ -875,10 +1213,12 @@ function App() {
           model:
             modelPrefs().models[threadId] ??
             projectDefaultsFor(threadId)?.model ??
+            threadDefaults().model ??
             null,
           permissionMode:
             modelPrefs().modes[threadId] ??
             projectDefaultsFor(threadId)?.permissionMode ??
+            threadDefaults().permissionMode ??
             "supervised",
           workspace:
             projects.find((p) => p.id === selected().projectId)?.path ?? "",
@@ -1082,7 +1422,8 @@ function App() {
       ...threads(),
       {
         id,
-        projectId: projects[1].id,
+        projectId:
+          threads().find((t) => t.id === selectedId())?.projectId ?? projects[1].id,
         title: "Untitled thread",
         status: "idle",
         updatedAt: "now",
@@ -1102,15 +1443,30 @@ function App() {
           handleClass="bg-border"
           handleAccessibilityLabel="Resize panel"
         >
-          <ResizablePanel size={256} minSize={208} fixed class="border-r border-sidebar-border">
+          <ResizablePanel size={256} minSize={208} fixed visible={sidebarOpen()} class="border-r border-sidebar-border">
             <Sidebar
               projects={projects}
-              threads={threads()}
+              threads={threads().filter((t) => !t.archived)}
               selectedId={selectedId()}
               agentNote={agentNote()}
-              onSelect={selectedId.set}
+              onSelect={selectThread}
               onNewThread={newThread}
-              onOpenSettings={() => settingsOpen.set(true)}
+              onOpenSettings={() => openSettingsAt("appearance")}
+              onArchiveThread={archiveThread}
+              onTogglePinThread={togglePinThread}
+              onDeleteThread={deleteThread}
+              onRenameThread={renameThread}
+              onSettleThread={setThreadSettled}
+              onMarkUnread={setThreadUnread}
+              onMoveThreadToProject={moveThreadToProject}
+              onNewThreadOnBranch={newThreadOnBranch}
+              onRegenerateTitle={regenerateThreadTitle}
+              onDiscardDraft={discardThreadDraft}
+              onOpenProjectSettings={() => openSettingsAt("projects")}
+              draftThreadIds={Object.keys(drafts()).filter((id) => drafts()[id]?.trim())}
+              onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
+              onAddProject={() => openSettingsAt("projects")}
+              onOpenBots={() => openSettingsAt("bots")}
               envMode={appearance().environmentIdentification}
               envIsDev={appInfo().development}
               envVersion={appInfo().version ?? undefined}
@@ -1126,6 +1482,7 @@ function App() {
                 }
                 onSend={send}
                 onToggleDetails={() => detailsOpen.set(!detailsOpen())}
+                onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
                 onToggleRightPanel={() => columnOpen.set(!columnOpen())}
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
@@ -1271,6 +1628,11 @@ function App() {
                     prs={selected().prs ?? []}
                     diffText={diffText()}
                     onOpenDiff={openDiff}
+                    onArchive={() => archiveThread(selected().id)}
+                    gitQuickAction={resolveGitQuickAction(gitStatus(), gitBusy())}
+                    gitMenuItems={gitMenuItems(gitStatus(), gitBusy())}
+                    onGitAction={handleGitAction}
+                    onGitQuickPress={handleGitQuickPress}
                   />
                 </View>
               ) : null}
@@ -1304,7 +1666,188 @@ function App() {
             />
           </ResizablePanel>
         </ResizablePanelGroup>
-              {toast() ? (
+      {commitDialog() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {t("Commit changes")}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => commitDialog.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <View class="px-4 py-3 gap-3">
+              <Text class="text-sm text-muted-foreground">
+                {t(
+                  "Review and confirm your commit. Leave the message blank to auto-generate one.",
+                )}
+              </Text>
+              <Button
+                class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent"
+                accessibilityLabel={t("Include all files")}
+                onPress={() => {
+                  const all = (gitStatus()?.files ?? []).map((f) => f.path);
+                  commitSelected.set(
+                    commitSelected().length === all.length ? [] : all,
+                  );
+                }}
+              >
+                <View class="size-4 items-center justify-center rounded border border-border">
+                  {commitSelected().length ===
+                  (gitStatus()?.files ?? []).length &&
+                  commitSelected().length > 0 ? (
+                    <Icon name="check" size={12} />
+                  ) : null}
+                </View>
+                <Text class="flex-1 text-sm text-foreground">
+                  {t("Include all files")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  +{commitTotals().additions} -{commitTotals().deletions}
+                </Text>
+              </Button>
+              <Scroll class="max-h-56">
+                <View class="gap-0.5">
+                  {(gitStatus()?.files ?? []).map((f) => {
+                    const selected = commitSelected().includes(f.path);
+                    return (
+                      <Button
+                        class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent"
+                        accessibilityLabel={f.path}
+                        onPress={() =>
+                          commitSelected.set(
+                            selected
+                              ? commitSelected().filter((x) => x !== f.path)
+                              : [...commitSelected(), f.path],
+                          )
+                        }
+                      >
+                        <View class="size-4 items-center justify-center rounded border border-border">
+                          {selected ? <Icon name="check" size={12} /> : null}
+                        </View>
+                        <Text class="flex-1 text-sm text-foreground">{f.path}</Text>
+                        <Text class="text-xs text-muted-foreground">
+                          +{f.additions} -{f.deletions}
+                        </Text>
+                      </Button>
+                    );
+                  })}
+                </View>
+              </Scroll>
+              <Input
+                value={commitMessage()}
+                onChange={(e) => commitMessage.set(e.value)}
+                placeholder={t("Leave empty to auto-generate")}
+                accessibilityLabel={t("Commit message")}
+                class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+              {commitGenerating() ? (
+                <Text class="text-xs text-muted-foreground">{t("Generating…")}</Text>
+              ) : null}
+              {commitError() ? (
+                <Text class="text-xs text-red-600">{commitError()}</Text>
+              ) : null}
+              <View class="flex-row items-center gap-2 justify-end">
+                <Button
+                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Cancel")}
+                  onPress={() => commitDialog.set(null)}
+                >
+                  <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  accessibilityLabel={
+                    commitDialog()!.createPrAfter
+                      ? t("Commit, push & PR")
+                      : commitDialog()!.pushAfter
+                        ? t("Commit & push")
+                        : t("Commit")
+                  }
+                  onPress={() => void confirmCommit()}
+                >
+                  <Text class="text-sm text-primary-foreground">
+                    {commitDialog()!.createPrAfter
+                      ? t("Commit, push & PR")
+                      : commitDialog()!.pushAfter
+                        ? t("Commit & push")
+                        : t("Commit")}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {prDialogOpen() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {t("Create pull request")}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => prDialogOpen.set(false)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <View class="px-4 py-3 gap-3">
+              <Text class="text-sm text-muted-foreground">{t("Pull request title")}</Text>
+              <Input
+                value={prTitle()}
+                onChange={(e) => prTitle.set(e.value)}
+                placeholder={t("Pull request title")}
+                accessibilityLabel={t("Pull request title")}
+                class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+              <Text class="text-sm text-muted-foreground">{t("Body")}</Text>
+              <Input
+                value={prBody()}
+                onChange={(e) => prBody.set(e.value)}
+                placeholder={t("Body")}
+                accessibilityLabel={t("Body")}
+                class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+              {prError() ? (
+                <Text class="text-xs text-red-600">{prError()}</Text>
+              ) : null}
+              <View class="flex-row items-center gap-2 justify-end">
+                <Button
+                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Cancel")}
+                  onPress={() => prDialogOpen.set(false)}
+                >
+                  <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  accessibilityLabel={t("Create pull request")}
+                  onPress={() => void confirmPr()}
+                >
+                  <Text class="text-sm text-primary-foreground">
+                    {t("Create pull request")}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {toast() ? (
                 <View
                   style={{
                     position: "absolute",
@@ -1379,6 +1922,12 @@ function App() {
                     onSourceControlChange={updateSourceControl}
                     catalog={catalogCache()}
                     onRunProjectAction={runProjectAction}
+                    threadDefaults={threadDefaults()}
+                    onThreadDefaultsChange={updateThreadDefaults}
+                    threads={threads()}
+                    onUnarchiveThread={unarchiveThread}
+                    onDeleteThread={deleteThread}
+                    initialSection={settingsSection()}
                   />
                     </View>
                   </View>

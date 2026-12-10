@@ -239,6 +239,7 @@ export function ThreadView(props: {
   project: Project;
   onSend: (text: string, flip?: boolean) => void;
   onToggleDetails: () => void;
+  onToggleSidebar?: () => void;
   onToggleRightPanel: () => void;
   onOpenDiff: () => void;
   chatMaxWidth?: number;
@@ -681,6 +682,13 @@ export function ThreadView(props: {
         <Text class="flex-1 text-sm font-medium text-foreground">
           {props.thread.title}
         </Text>
+        {props.onToggleSidebar ? (
+          <IconButton
+            icon="panel-left"
+            label={t("Toggle sidebar")}
+            onPress={props.onToggleSidebar}
+          />
+        ) : null}
         <IconButton icon="play" label={t("Run commands")} />
         <IconButton
           icon="square-menu"

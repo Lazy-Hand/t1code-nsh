@@ -573,6 +573,103 @@ export async function saveSourceControlSettings(s: SourceControlSettings): Promi
   } catch {}
 }
 
+// Threads page settings (original ThreadsSettingsPanel sections:
+// New projects, ProjectDefaultsSettings category "general" global
+// defaults, Usage limits, Auto-settle, Text generation + title
+// instructions, Updates, Background activity; contracts defaults).
+export interface ThreadDefaults {
+  model: ModelSelection | null;
+  fallbackModel: ModelSelection | null;
+  permissionMode: PermissionMode | null;
+  addProjectBaseDirectory: string;
+  ghqCloneLayout: boolean;
+  autoResumeLimitedThreads: boolean;
+  snoozeLimitedThreads: boolean;
+  sidebarAutoSettleOnMerge: boolean;
+  sidebarAutoSettleAfterDays: number | null;
+  sidebarAutoSettleKeepPullRequests: boolean;
+  textGenerationModel: ModelSelection | null;
+  titleInstructions: string;
+  responseStreamingMode: "turn" | "paragraph";
+  checkProviderUpdates: boolean;
+  continueAfterRestarts: boolean;
+  keepAwake: boolean;
+}
+
+export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
+  model: null,
+  fallbackModel: null,
+  permissionMode: null,
+  addProjectBaseDirectory: "",
+  ghqCloneLayout: false,
+  autoResumeLimitedThreads: false,
+  snoozeLimitedThreads: false,
+  sidebarAutoSettleOnMerge: true,
+  sidebarAutoSettleAfterDays: 7,
+  sidebarAutoSettleKeepPullRequests: false,
+  textGenerationModel: null,
+  titleInstructions: "",
+  responseStreamingMode: "paragraph",
+  checkProviderUpdates: true,
+  continueAfterRestarts: true,
+  keepAwake: true,
+};
+
+export const THREAD_DEFAULTS_KEY = "t1code-nsh.thread-defaults.v1";
+
+export function parseThreadDefaults(raw: string | null): ThreadDefaults {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_THREAD_DEFAULTS };
+    const days = (x: unknown): number | null =>
+      typeof x === "number" && Number.isFinite(x) && x >= 1 ? Math.floor(x) : null;
+    return {
+      model: isModelSelection(r.model) ? r.model : null,
+      fallbackModel: isModelSelection(r.fallbackModel) ? r.fallbackModel : null,
+      permissionMode:
+        r.permissionMode === "supervised" ||
+        r.permissionMode === "auto-edits" ||
+        r.permissionMode === "full"
+          ? r.permissionMode
+          : null,
+      addProjectBaseDirectory:
+        typeof r.addProjectBaseDirectory === "string" ? r.addProjectBaseDirectory : "",
+      ghqCloneLayout: r.ghqCloneLayout === true,
+      autoResumeLimitedThreads: r.autoResumeLimitedThreads === true,
+      snoozeLimitedThreads: r.snoozeLimitedThreads === true,
+      sidebarAutoSettleOnMerge: r.sidebarAutoSettleOnMerge !== false,
+      sidebarAutoSettleAfterDays:
+        r.sidebarAutoSettleAfterDays === null
+          ? null
+          : (days(r.sidebarAutoSettleAfterDays) ?? 7),
+      sidebarAutoSettleKeepPullRequests: r.sidebarAutoSettleKeepPullRequests === true,
+      textGenerationModel: isModelSelection(r.textGenerationModel)
+        ? r.textGenerationModel
+        : null,
+      titleInstructions: typeof r.titleInstructions === "string" ? r.titleInstructions : "",
+      responseStreamingMode: r.responseStreamingMode === "turn" ? "turn" : "paragraph",
+      checkProviderUpdates: r.checkProviderUpdates !== false,
+      continueAfterRestarts: r.continueAfterRestarts !== false,
+      keepAwake: r.keepAwake !== false,
+    };
+  } catch {
+    return { ...DEFAULT_THREAD_DEFAULTS };
+  }
+}
+
+export async function loadThreadDefaults(): Promise<ThreadDefaults> {
+  try {
+    return parseThreadDefaults(await Storage.getItem(THREAD_DEFAULTS_KEY));
+  } catch {
+    return { ...DEFAULT_THREAD_DEFAULTS };
+  }
+}
+
+export async function saveThreadDefaults(s: ThreadDefaults): Promise<void> {
+  try {
+    await Storage.setItem(THREAD_DEFAULTS_KEY, JSON.stringify(s));
+  } catch {}
+}
 // Provider instances (Settings > Providers). The original stores a
 // per-driver instance map server-side (contracts providerInstance.ts:
 // driver, displayName, environment, enabled, usageAccess); NSH keeps the

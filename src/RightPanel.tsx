@@ -1,5 +1,6 @@
 import { colorScheme, signal, Text, View, WebView } from "nsh";
-import { Button, DiffView, Tab, Tabs } from "nsh/base";
+import { Button, DiffView, Menu, MenuItem, Tab, Tabs } from "nsh/base";
+import type { GitActionId, GitQuickAction } from "./agent";
 import { type Project } from "./data";
 import { Icon } from "./Icon";
 import { t, type TranslationKey } from "./i18n";
@@ -39,6 +40,11 @@ export function DetailsCard(props: {
   prs: string[];
   diffText: string;
   onOpenDiff: () => void;
+  onArchive?: () => void;
+  gitQuickAction: GitQuickAction;
+  gitMenuItems: { id: GitActionId; label: GitQuickAction["label"]; disabled: boolean }[];
+  onGitAction: (id: GitActionId) => void;
+  onGitQuickPress: () => void;
 }) {
   const prsExpanded = signal(true);
   return (
@@ -66,7 +72,42 @@ export function DetailsCard(props: {
         </Button>
       ) : null}
       <View class="border-t border-border/60 my-1.5" />
-      <DetailRow icon="git-commit-horizontal" label={t("Commit")} chevron />
+      <View class="flex-row items-center gap-1 px-2 pt-1">
+        <Button
+          class="flex-1 flex-row items-center gap-2 rounded-md px-2 h-8 hover:bg-accent"
+          accessibilityLabel={t(props.gitQuickAction.label)}
+          onPress={props.onGitQuickPress}
+        >
+          <Icon name="git-commit-horizontal" size={15} />
+          <Text class="text-sm text-foreground">{t(props.gitQuickAction.label)}</Text>
+        </Button>
+        <Menu
+          trigger={
+            <View
+              class="size-8 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Git action options")}
+            >
+              <Icon name="ellipsis" size={15} />
+            </View>
+          }
+          popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-lg"
+        >
+          {props.gitMenuItems.map((item) => (
+            <MenuItem
+              disabled={item.disabled}
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => props.onGitAction(item.id)}
+            >
+              <Text>{t(item.label)}</Text>
+            </MenuItem>
+          ))}
+        </Menu>
+      </View>
+      {props.gitQuickAction.disabled && props.gitQuickAction.hint ? (
+        <Text class="px-2 pb-1 text-xs text-muted-foreground">
+          {t(props.gitQuickAction.hint)}
+        </Text>
+      ) : null}
       <Button
         class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
         accessibilityLabel={t("Changes")}
@@ -83,6 +124,16 @@ export function DetailsCard(props: {
           -{diffStats(props.diffText).deletions}
         </Text>
       </Button>
+      {props.onArchive ? (
+        <Button
+          class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
+          accessibilityLabel={t("Archive")}
+          onPress={props.onArchive}
+        >
+          <Icon name="archive" size={15} />
+          <Text class="text-sm text-foreground">{t("Archive")}</Text>
+        </Button>
+      ) : null}
     </View>
   );
 }

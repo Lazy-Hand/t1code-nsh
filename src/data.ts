@@ -52,6 +52,14 @@ export interface Thread {
   title: string;
   /** Display-only statuses for the demo shell; real ones will come from the agent process. */
   status: "idle" | "running" | "waiting";
+  /** Archived threads leave the sidebar lists and live on the Archived settings page. */
+  archived?: boolean;
+  /** Pinned threads sort to the top of the sidebar list. */
+  pinned?: boolean;
+  /** Settled threads collect in the sidebar Settled shelf (original thread-settled state). */
+  settled?: boolean;
+  /** Unread completion marker: cleared when the thread is selected. */
+  unread?: boolean;
   updatedAt: string;
   branch: string;
   model: string;

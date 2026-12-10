@@ -847,3 +847,150 @@ streaming verified by the user via nsh run.
   test persisting autoPull, branch prefix, and a GitHub offer
   toggle. Manual macOS screenshot pass still pending (same class
   of check as prior milestones).
+- Follow-up (settings Threads + Archived threads): thread lifecycle
+  completion. Threads page (original ThreadsSettingsPanel sections,
+  contracts defaults): New projects (base directory + ghq clone
+  layout), New threads global defaults (model/fallback/permissions
+  from ProjectDefaultsSettings category "general"; precedence is
+  now thread pref > project default > global default, wired at
+  send time in App.tsx), Usage limits (auto-resume/snooze
+  switches), Auto-settle (merged switch, inactive switch + days
+  input defaulting to 7, keep-with-PR switch), Text generation
+  (text-generation model, title instructions, response streaming
+  turn/paragraph select), Updates (provider version checks,
+  continue after restarts), Background activity (keep awake).
+  Archived threads: Thread.archived flag (persisted via the
+  existing spread), sidebar lists filter archived out, archiving
+  from the details card re-selects the first active thread (and
+  load-time selection skips archived), Archived settings page
+  groups archived threads by project with Unarchive and two-step
+  Delete (inline Confirm delete) actions. New keys ~46 (en+zh).
+  Deviations: Workspace (local/worktree) row omitted (NSH threads
+  have no env modes); Snooze presets section omitted (no snooze
+  surface); Diagnostics/App/Legal sections of the original panel
+  stay with their own NSH placeholder pages; usage-limit,
+  auto-settle, updates, background, title-instruction, streaming-
+  mode, fallback-model and new-projects settings are stored but
+  not enforced (no server-side counterparts; NSH titles are
+  derived locally, threads carry no activity timestamps or PR
+  state); archive entry point is the details card button (no
+  sidebar row menu in NSH); archived list is unvirtualized
+  (original chunks rows for thousands of threads). Verified:
+  nsh check green; headless parse test (contracts defaults/
+  clamping) + UI test (archive from details card -> Archived
+  page -> unarchive -> storage assertions, Threads toggle
+  persisted).
+- Follow-up (sidebar operations): thread rows gain always-visible
+  inline operations (original SidebarThreadRow hover actions +
+  context menu, NSH-adapted): pin/unpin (star; pinned threads sort
+  first and carry a star marker), inline rename (draft input with
+  confirm/cancel, persisted), archive, and two-step permanent
+  delete (armed trash icon, same pattern as the Archived page).
+  The Settled shelf is now a working toggle: expanding it moves
+  idle unpinned threads out of the main list into the shelf
+  section (closed by default keeps the full list; deviation: NSH
+  idle status stands in for the original settled state). Header
+  wiring completed: panel-left toggles the sidebar (mirrored by a
+  new panel-left button in the ThreadView header), Add project
+  opens Settings at the Projects page (SettingsView now takes an
+  initialSection; the gear resets it to Appearance), footer Bots
+  opens the Bots settings page, and the global New thread button
+  now creates threads in the selected thread's project instead of
+  a hardcoded one (so project default model/permissions apply).
+  Deviations: row operations live in the right-click context menu
+  (onContextMenu + Menu.popup; corrected after a docs check of
+  .nsh/types — an earlier always-visible icon-button iteration was
+  removed at user request, keeping rows clean like the original);
+  pin uses a star icon
+  (no lucide pin path in the local icon set); no snooze/draft/
+  wake row actions, no drag reorder, no folder headers or Bots /
+  Pull requests / Issues sidebar sections (Usage footer button
+  still unwired — no Usage settings page exists yet). Verified:
+  nsh check green; UI test pin->unpin, inline rename, row archive
+  and Add-project navigation all persist as expected; full
+  headless suite green (existing title-press selection flows
+  unaffected by the Button->View row restructure).
+- Follow-up (sidebar re-audit, source -> NSH docs -> code): the
+  sidebar was re-audited in the mandated order after the context-
+  menu miss. Original sources: SidebarThreadRow.tsx (2499 lines:
+  pin marker/unpin-on-hover, settle/unsettle, snooze menu, inline
+  rename, draft indicator, branch/subagent/provider markers,
+  jump hints, drag sort), threadActionMenu.logic.ts (the full
+  thread menu item set), SidebarThreadGroup.tsx (logical group
+  headers + group menu), SidebarChrome.tsx (header/footer).
+  NSH docs consulted (official .md pages, not generated types):
+  elements/menu.md (ContextMenu/MenuItem/Submenu are the
+  documented app-styled menus; cascades must use Submenu) and
+  modules/nsh.md Clipboard section. Decision: row menus moved
+  from the native Menu.popup to the drawn ContextMenu component
+  (app-styled like the original; testable via rightClick + press).
+  Implemented on top of the previous pass: full thread menu
+  (Pin/Unpin, Settle/Un-settle, Rename, Regenerate title via
+  local derivation, Mark unread/read gated like the original
+  hasCompletedRun && !isRunning, New thread on {branch}, Move to
+  project submenu (disabled while running), Copy submenu
+  (Path/Branch/Thread/Thread ID via Clipboard.writeText), Discard
+  draft when a draft exists, Project settings, Archive thread,
+  two-step Delete), a real settled flag (settled threads leave
+  the main list for the Settled shelf; pinning clears settled,
+  mirroring the original promotion rule), unread semantics
+  (Done status only when unread, cleared on select), unsent-
+  draft indicator with tooltip, search now matches message text,
+  and the dead Usage footer button removed. Deviations:
+  logical groups, snooze/wake, pop-out, share-guest,
+  continue-elsewhere, turn-into-project, find-in-thread,
+  auto-settle submenu, bulk selection actions, drag reorder,
+  jump hints + keyboard jump, Electron back/forward, Bots
+  section, PR/Issues footer entries and hover-only row actions
+  are not ported (server/multi-window concepts or superseded by
+  the user-directed menu-only rows); clipboard contents cannot
+  be asserted in the headless harness (fake clipboard records
+  nothing — same limitation as the message Copy test, so the
+  Copy submenu test asserts selection/menu-close instead);
+  mark-read item is an NSH addition (original only marks unread).
+  Verified: nsh check green; menu tests drive the drawn
+  ContextMenu end-to-end (pin/unpin, draft discard, mark
+  unread + clear-on-select, settle/unsettle via shelf, copy
+  submenu selection, move-to-project submenu, archive) plus
+  rename/regenerate/delete flow.
+- Follow-up (Git actions surface): the stored Source control /
+  Projects settings gain their execution surface, ported from
+  GitActionsControl.logic (resolveQuickAction status machine and
+  Commit/Push/Create PR menu gating), GitActionsControl.tsx
+  commit dialog (file checklist, blank message auto-generates),
+  serverRuntimeStartup.autoPullProjects semantics, and
+  TextGenerationPresets instruction strings (verbatim). NSH
+  surface: DetailsCard gains a Git section (primary quick-action
+  button mirroring the original state machine, ellipsis Menu with
+  Commit/Push/Create PR, disabled hints rendered inline);
+  Commit dialog (per-file include toggles with numstat counts,
+  blank message generates via the writer model selection —
+  falling back to the thread/project/global model — through a
+  one-shot temp-key prompt on the existing transports, disposed
+  after); PR dialog (push if needed, generated title/body with
+  optional repo PR template when followChangeRequestTemplates is
+  on, gh pr create with body file, URL surfaced in agentNote);
+  auto-pull at startup for opted-in projects using the original
+  skip conditions (default branch + upstream + not ahead + behind
+  + clean tree -> pull --ff-only; NSH runs it once at startup
+  instead of startup + fetch interval). Docs consulted: NSH
+  elements/menu.md + modules/nsh.md (Clipboard) in the previous
+  pass, elements/dialog.md here (Dialog exists; new dialogs keep
+  the app's established custom-overlay pattern for consistency);
+  git/gh execute via run() (git grant) and the login shell (gh).
+  Deviations: no Publish-repository wizard (no-remote case shows
+  a disabled hint), no open-PR awareness (Push & create PR on a
+  branch with an existing PR fails at gh with its error shown),
+  no per-host drivers (gh only), PR body/model inputs single-line
+  (no NSH multiline Input in use), push has no confirm dialog,
+  generation runs on the chat provider instead of a dedicated
+  text-generation driver, merge-method/credits settings remain
+  stored-only (no merge surface). Verified: nsh check green;
+  pure tests for the quick-action matrix, menu gating,
+  porcelain/numstat parsers and prompt builders; headless UI
+  test for the disabled-hint state and options menu; git command
+  output shapes sanity-checked against this repo. Live
+  push/commit/PR round-trips need a real remote + `nsh run`
+  (test host cannot spawn processes). One bundler gotcha found:
+  two conditional JSX blocks on the same line are misread as a
+  text node ("text in <View>") — keep conditionals line-separated.

@@ -1,4 +1,5 @@
 import { homedir } from "os";
+import { readFile, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
 import { t, type TranslationKey } from "./i18n";
@@ -2704,6 +2705,501 @@ function stopClaudeSession(threadKey: string): boolean {
   return true;
 }
 
+// --- Git actions -------------------------------------------------------------
+// Ports: GitActionsControl.logic resolveQuickAction/getMenuActionDisabledReason
+// (subset), serverRuntimeStartup.autoPullProjects semantics, and
+// TextGenerationPresets instruction strings (verbatim). PR creation goes
+// through the gh CLI (original uses per-host server drivers; deviation
+// recorded in docs/PLAN.md).
+
+export type GitActionId =
+  | "commit"
+  | "commit_push"
+  | "commit_push_pr"
+  | "push"
+  | "pull"
+  | "create_pr";
+
+export interface GitFileChange {
+  path: string;
+  staged: boolean;
+  untracked: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface GitStatusSummary {
+  branch: string | null;
+  hasUpstream: boolean;
+  upstreamBranch: string | null;
+  ahead: number;
+  behind: number;
+  isDefaultBranch: boolean;
+  hasRemote: boolean;
+  hasChanges: boolean;
+  files: GitFileChange[];
+}
+
+export interface GitQuickAction {
+  label: TranslationKey;
+  hint?: TranslationKey;
+  disabled: boolean;
+  action?: GitActionId;
+}
+
+/** Parse `git status --porcelain` lines (XY codes + path). */
+export function parseGitPorcelain(
+  text: string,
+): { path: string; staged: boolean; untracked: boolean }[] {
+  const out: { path: string; staged: boolean; untracked: boolean }[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const x = line[0] ?? " ";
+    const y = line[1] ?? " ";
+    let path = line.slice(3).trim();
+    // Renames print "old -> new"; the new path is the working-tree one.
+    const arrow = path.indexOf(" -> ");
+    if (arrow >= 0) path = path.slice(arrow + 4);
+    if (path.startsWith('"') && path.endsWith('"')) {
+      try {
+        path = JSON.parse(path) as string;
+      } catch {}
+    }
+    out.push({ path, staged: x !== " " && x !== "?", untracked: x === "?" && y === "?" });
+  }
+  return out;
+}
+
+/** Parse `git diff --numstat HEAD` output into per-path counts. */
+export function parseGitNumstat(
+  text: string,
+): Map<string, { additions: number; deletions: number }> {
+  const out = new Map<string, { additions: number; deletions: number }>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const [add, del, ...rest] = line.split("\t");
+    const path = rest.join("\t").trim();
+    if (!path) continue;
+    out.set(path, {
+      additions: /^\d+$/.test(add ?? "") ? Number(add) : 0,
+      deletions: /^\d+$/.test(del ?? "") ? Number(del) : 0,
+    });
+  }
+  return out;
+}
+
+/** Port of resolveQuickAction (GitActionsControl.logic.ts), NSH subset:
+ * no open-PR knowledge and no publish wizard. */
+export function resolveGitQuickAction(
+  status: GitStatusSummary | null,
+  busy: boolean,
+): GitQuickAction {
+  if (busy) {
+    return { label: "Commit", disabled: true, hint: "Git action in progress." };
+  }
+  if (!status) {
+    return { label: "Commit", disabled: true, hint: "Git status is unavailable." };
+  }
+  if (!status.branch) {
+    return {
+      label: "Commit",
+      disabled: true,
+      hint: "Detached HEAD: check out a branch before pushing or opening a pull request.",
+    };
+  }
+  const ahead = status.ahead > 0;
+  const behind = status.behind > 0;
+  if (status.hasChanges) {
+    if (behind || (!status.hasUpstream && !status.hasRemote)) {
+      return { label: "Commit", disabled: false, action: "commit" };
+    }
+    if (status.isDefaultBranch) {
+      return { label: "Commit & push", disabled: false, action: "commit_push" };
+    }
+    return { label: "Commit, push & PR", disabled: false, action: "commit_push_pr" };
+  }
+  if (!status.hasUpstream) {
+    if (!status.hasRemote) {
+      return {
+        label: "Publish repository",
+        disabled: true,
+        hint: "Add an \"origin\" remote before publishing.",
+      };
+    }
+    if (!ahead) {
+      return { label: "Push", disabled: true, hint: "No local commits to push." };
+    }
+    return status.isDefaultBranch
+      ? { label: "Push", disabled: false, action: "push" }
+      : { label: "Push & create PR", disabled: false, action: "create_pr" };
+  }
+  if (ahead && behind) {
+    return {
+      label: "Sync ref",
+      disabled: true,
+      hint: "Branch has diverged from upstream. Rebase/merge first.",
+    };
+  }
+  if (behind) {
+    return { label: "Pull", disabled: false, action: "pull" };
+  }
+  if (ahead) {
+    return status.isDefaultBranch
+      ? { label: "Push", disabled: false, action: "push" }
+      : { label: "Push & create PR", disabled: false, action: "create_pr" };
+  }
+  return {
+    label: "Commit",
+    disabled: true,
+    hint: "Branch is up to date. No action needed.",
+  };
+}
+
+/** Port of the GitActionsControl menu items (Commit/Push/Create PR). */
+export function gitMenuItems(
+  status: GitStatusSummary | null,
+  busy: boolean,
+): { id: GitActionId; label: TranslationKey; disabled: boolean }[] {
+  const canCommit = !busy && !!status?.branch && !!status?.hasChanges;
+  const commit = { id: "commit" as GitActionId, label: "Commit" as TranslationKey, disabled: !canCommit };
+  if (!status?.hasRemote) return [commit];
+  const canPush =
+    !busy && !!status?.branch && status.behind === 0 && status.ahead > 0;
+  const canCreatePr =
+    !busy && !!status?.branch && status.ahead > 0 && status.behind === 0;
+  return [
+    commit,
+    { id: "push" as GitActionId, label: "Push" as TranslationKey, disabled: !canPush },
+    {
+      id: "create_pr" as GitActionId,
+      label: "Create PR" as TranslationKey,
+      disabled: !canCreatePr,
+    },
+  ];
+}
+
+async function runGitText(args: string[], cwd: string, timeoutMs = 30000): Promise<string> {
+  const r = await run("git", args, { cwd, timeoutMs });
+  if (r.code != null && r.code !== 0) {
+    throw new Error(r.stderr.trim().slice(0, 300) || `git ${args[0]} exited ${r.code}`);
+  }
+  return r.stdout;
+}
+
+async function runGitQuiet(args: string[], cwd: string): Promise<string | null> {
+  try {
+    return await runGitText(args, cwd, 10000);
+  } catch {
+    return null;
+  }
+}
+
+export async function gitStatusSummary(cwdRaw: string): Promise<GitStatusSummary | null> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return null;
+  try {
+    const branchOut = (await runGitQuiet(["rev-parse", "--abbrev-ref", "HEAD"], cwd))?.trim();
+    const branch = branchOut && branchOut !== "HEAD" ? branchOut : null;
+    const remoteOut = await runGitQuiet(["remote"], cwd);
+    const hasRemote = !!remoteOut?.trim();
+    const upstreamOut = (await runGitQuiet(["rev-parse", "--abbrev-ref", "@{upstream}"], cwd))?.trim();
+    const hasUpstream = !!upstreamOut;
+    const upstreamBranch = hasUpstream && upstreamOut.includes("/")
+      ? upstreamOut.slice(upstreamOut.indexOf("/") + 1)
+      : hasUpstream
+        ? upstreamOut
+        : null;
+    let ahead = 0;
+    let behind = 0;
+    if (hasUpstream) {
+      const counts = await runGitQuiet(
+        ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"],
+        cwd,
+      );
+      const parts = (counts ?? "").trim().split(/\s+/).map(Number);
+      if (parts.length === 2 && parts.every((n) => Number.isFinite(n))) {
+        behind = parts[0];
+        ahead = parts[1];
+      }
+    }
+    const defaultOut = (
+      await runGitQuiet(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd)
+    )?.trim();
+    const defaultBranch = defaultOut?.startsWith("origin/")
+      ? defaultOut.slice("origin/".length)
+      : null;
+    const porcelain = (await runGitQuiet(["status", "--porcelain"], cwd)) ?? "";
+    const numstat = parseGitNumstat(
+      (await runGitQuiet(["diff", "--numstat", "HEAD"], cwd)) ?? "",
+    );
+    const files: GitFileChange[] = parseGitPorcelain(porcelain).map((f) => ({
+      ...f,
+      additions: numstat.get(f.path)?.additions ?? 0,
+      deletions: numstat.get(f.path)?.deletions ?? 0,
+    }));
+    return {
+      branch,
+      hasUpstream,
+      upstreamBranch,
+      ahead,
+      behind,
+      isDefaultBranch: !!branch && !!defaultBranch && branch === defaultBranch,
+      hasRemote,
+      hasChanges: files.length > 0,
+      files,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Startup auto-pull (serverRuntimeStartup.autoPullProjects semantics):
+ * pull only on the default branch, with upstream, nothing ahead, behind,
+ * and a clean tree. Returns the skip reason instead of throwing. */
+export async function autoPullProject(
+  cwdRaw: string,
+): Promise<{ pulled: boolean; reason: string }> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return { pulled: false, reason: "no-cwd" };
+  const status = await gitStatusSummary(cwd);
+  if (!status) return { pulled: false, reason: "not-a-repository" };
+  if (!status.isDefaultBranch) return { pulled: false, reason: "not-default-branch" };
+  if (!status.hasUpstream) return { pulled: false, reason: "no-upstream" };
+  if (status.ahead > 0) return { pulled: false, reason: "local-commits" };
+  if (status.behind <= 0) return { pulled: false, reason: "up-to-date" };
+  if (status.hasChanges) return { pulled: false, reason: "working-tree-changes" };
+  try {
+    await runGitText(["pull", "--ff-only"], cwd, 60000);
+    return { pulled: true, reason: "pulled" };
+  } catch (e) {
+    return { pulled: false, reason: errorText(e) };
+  }
+}
+
+export async function gitPull(cwdRaw: string): Promise<void> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) throw new Error("No project directory");
+  await runGitText(["pull"], cwd, 120000);
+}
+
+export async function gitPush(cwdRaw: string): Promise<void> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) throw new Error("No project directory");
+  const status = await gitStatusSummary(cwd);
+  if (!status?.branch) throw new Error("Detached HEAD: check out a branch before pushing.");
+  if (!status.hasUpstream) {
+    await runGitText(["push", "-u", "origin", status.branch], cwd, 120000);
+  } else {
+    await runGitText(["push"], cwd, 120000);
+  }
+}
+
+export async function gitCommitFiles(
+  cwdRaw: string,
+  paths: string[],
+  message: string,
+): Promise<void> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) throw new Error("No project directory");
+  if (!paths.length) throw new Error("No files selected");
+  await runGitText(["add", "--", ...paths], cwd);
+  await runGitText(["commit", "-m", message], cwd, 60000);
+}
+
+export async function gitDiffForPaths(cwdRaw: string, paths?: string[]): Promise<string> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return "";
+  try {
+    const out = await runGitText(
+      ["diff", "HEAD", ...(paths?.length ? ["--", ...paths] : [])],
+      cwd,
+      60000,
+    );
+    return out.slice(0, 12000);
+  } catch {
+    return "";
+  }
+}
+
+export async function gitRecentSubjects(cwdRaw: string): Promise<string[]> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return [];
+  const out = await runGitQuiet(["log", "--format=%s", "-8"], cwd);
+  return (out ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+export async function gitCommitsAhead(cwdRaw: string): Promise<string[]> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return [];
+  const ranged = await runGitQuiet(["log", "--format=%s", "@{upstream}..HEAD"], cwd);
+  const source =
+    ranged ??
+    (await runGitQuiet(["log", "--format=%s", "origin/main..HEAD"], cwd)) ??
+    (await runGitQuiet(["log", "--format=%s", "-20"], cwd));
+  return (source ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+/** Parse a PR URL out of gh output. */
+export function parsePrUrl(text: string): string | null {
+  const m = /https:\/\/github\.com\/\S+\/pull\/\d+/.exec(text);
+  return m ? m[0] : null;
+}
+
+export async function createGhPr(
+  cwdRaw: string,
+  title: string,
+  body: string,
+): Promise<string> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) throw new Error("No project directory");
+  const bodyPath = `${isolatedDataDir()}/pr-body.md`;
+  try {
+    await writeFile(bodyPath, body);
+  } catch (e) {
+    throw new Error(`Cannot write PR body file: ${errorText(e)}`);
+  }
+  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  const r = await run(
+    "/bin/zsh",
+    [
+      "-ilc",
+      `exec gh pr create --title ${q(title)} --body-file ${q(bodyPath)}`,
+    ],
+    { cwd, timeoutMs: 120000 },
+  );
+  if (r.code != null && r.code !== 0) {
+    throw new Error(r.stderr.trim().slice(0, 400) || `gh pr create exited ${r.code}`);
+  }
+  const url = parsePrUrl(r.stdout);
+  if (!url) throw new Error(r.stdout.trim().slice(0, 300) || "gh did not return a PR URL");
+  return url;
+}
+
+const PR_TEMPLATE_CANDIDATES = [
+  ".github/pull_request_template.md",
+  ".github/PULL_REQUEST_TEMPLATE.md",
+  "docs/pull_request_template.md",
+  "PULL_REQUEST_TEMPLATE.md",
+  "pull_request_template.md",
+];
+
+export async function readPrTemplate(cwdRaw: string): Promise<string | null> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) return null;
+  for (const rel of PR_TEMPLATE_CANDIDATES) {
+    try {
+      const text = await readFile(`${cwd}/${rel}`, "utf8");
+      if (text.trim()) return text.slice(0, 4000);
+    } catch {}
+  }
+  return null;
+}
+
+// TextGenerationPresets.ts instruction strings (verbatim).
+const CONVENTIONAL_COMMIT_INSTRUCTIONS =
+  "Use Conventional Commits when generating commit subjects. Prefer the narrowest accurate type and include a scope only when it is obvious from the diff. Start the description after the colon with a lowercase word, never a proper noun or acronym, because commitlint rejects a capitalized description.";
+const CONVENTIONAL_PR_INSTRUCTIONS =
+  "Keep the change request title concise. When the listed commits use Conventional Commits, write the title as a Conventional Commit subject too, for example 'feat(web): add a recorder', with the narrowest accurate type, a scope only when obvious, and a lowercase description. Otherwise do not force Conventional Commit syntax into the title.";
+const REPO_COMMIT_INSTRUCTIONS =
+  "Follow the repository's established commit message style when examples are available.";
+const REPO_PR_INSTRUCTIONS =
+  "Follow the repository's established change request title and body style when examples are available.";
+
+export function buildCommitPrompt(input: {
+  styleMode: "repo_conventions" | "conventional_commits" | "custom";
+  customInstructions: string;
+  diff: string;
+  recentSubjects: string[];
+}): string {
+  const instructions =
+    input.styleMode === "conventional_commits"
+      ? CONVENTIONAL_COMMIT_INSTRUCTIONS
+      : input.styleMode === "custom" && input.customInstructions.trim()
+        ? input.customInstructions.trim()
+        : REPO_COMMIT_INSTRUCTIONS;
+  const examples =
+    input.styleMode === "repo_conventions" && input.recentSubjects.length
+      ? `\nRecent commit subjects for style:\n${input.recentSubjects.map((s) => `- ${s}`).join("\n")}\n`
+      : "";
+  return `${instructions}${examples}\nWrite only the commit subject line (no quotes, no explanation) for the following diff:\n\n${input.diff.slice(0, 12000)}`;
+}
+
+export function buildPrPrompt(input: {
+  styleMode: "repo_conventions" | "conventional_commits" | "custom";
+  customInstructions: string;
+  commits: string[];
+  diffStat: string;
+  template: string | null;
+}): string {
+  const instructions =
+    input.styleMode === "conventional_commits"
+      ? CONVENTIONAL_PR_INSTRUCTIONS
+      : input.styleMode === "custom" && input.customInstructions.trim()
+        ? input.customInstructions.trim()
+        : REPO_PR_INSTRUCTIONS;
+  const templateBlock = input.template
+    ? `\nThe repository pull request template is:\n${input.template}\nFollow its structure.\n`
+    : "";
+  return `${instructions}${templateBlock}\nReply with the pull request title on the first line, a blank line, then the body in Markdown. Do not add commentary.\n\nCommits:\n${input.commits.map((s) => `- ${s}`).join("\n")}\n\nDiffstat:\n${input.diffStat.slice(0, 4000)}`;
+}
+
+/** Split a generated PR reply into title + body. */
+export function parseGeneratedPr(text: string): { title: string; body: string } {
+  const clean = text.trim().replace(/^"+|"+$/g, "");
+  const nl = clean.indexOf("\n");
+  if (nl < 0) return { title: clean, body: "" };
+  return { title: clean.slice(0, nl).trim(), body: clean.slice(nl + 1).trim() };
+}
+
+/** Kill any stdio transport child for a thread key (one-shot textgen). */
+export function disposeStdioThread(threadKey: string): void {
+  const kill = (child: { kill: () => void } | undefined) => {
+    try {
+      child?.kill();
+    } catch {}
+  };
+  kill(piSessions.get(threadKey)?.child);
+  piSessions.delete(threadKey);
+  kill(acpSessions.get(threadKey)?.child);
+  acpSessions.delete(threadKey);
+  kill(codexSessions.get(threadKey)?.child);
+  codexSessions.delete(threadKey);
+  kill(claudeSessions.get(threadKey)?.child);
+  claudeSessions.delete(threadKey);
+  claudeThreadSessions.delete(threadKey);
+}
+
+/** One-shot text generation through the selected provider transport. */
+export async function generateTextWithModel(input: {
+  model: ModelSelection | null;
+  workspace: string;
+  prompt: string;
+}): Promise<string> {
+  const key = `textgen-${Date.now()}`;
+  let out = "";
+  try {
+    out = await promptOpenCodeStreaming(
+      key,
+      "",
+      input.prompt,
+      {
+        onText: (full) => {
+          out = full;
+        },
+        onTool: () => {},
+      },
+      {
+        model: input.model,
+        permissionMode: "supervised",
+        workspace: input.workspace,
+        timeoutMs: 120000,
+      },
+    );
+    return out.trim();
+  } finally {
+    disposeStdioThread(key);
+  }
+}
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
   threadKey: string,

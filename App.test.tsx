@@ -16,6 +16,7 @@ import {
   PROJECT_SETTINGS_KEY,
   WORKTREE_SETTINGS_KEY,
   SOURCE_CONTROL_SETTINGS_KEY,
+  THREAD_DEFAULTS_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import {
@@ -1619,4 +1620,238 @@ test("settings projects/worktrees/source-control pages persist", async () => {
   await app.waitUntil(() =>
     (app.storage()[SOURCE_CONTROL_SETTINGS_KEY] ?? "").includes('"github":false'),
   );
+});
+
+test("thread defaults parse", async () => {
+  const { parseThreadDefaults, DEFAULT_THREAD_DEFAULTS } =
+    await import("./src/persistence");
+  expect(parseThreadDefaults(null)).toEqual(DEFAULT_THREAD_DEFAULTS);
+  expect(DEFAULT_THREAD_DEFAULTS.sidebarAutoSettleAfterDays).toBe(7);
+  expect(DEFAULT_THREAD_DEFAULTS.sidebarAutoSettleOnMerge).toBe(true);
+  expect(DEFAULT_THREAD_DEFAULTS.responseStreamingMode).toBe("paragraph");
+  const parsed = parseThreadDefaults(
+    JSON.stringify({
+      autoResumeLimitedThreads: true,
+      sidebarAutoSettleAfterDays: 3,
+      responseStreamingMode: "turn",
+      permissionMode: "full",
+      titleInstructions: "short titles",
+    }),
+  );
+  expect(parsed.autoResumeLimitedThreads).toBe(true);
+  expect(parsed.sidebarAutoSettleAfterDays).toBe(3);
+  expect(parsed.responseStreamingMode).toBe("turn");
+  expect(parsed.permissionMode).toBe("full");
+  expect(parsed.titleInstructions).toBe("short titles");
+  const off = parseThreadDefaults(
+    JSON.stringify({ sidebarAutoSettleAfterDays: null, responseStreamingMode: "nope" }),
+  );
+  expect(off.sidebarAutoSettleAfterDays).toBeNull();
+  expect(off.responseStreamingMode).toBe("paragraph");
+});
+
+test("archive thread from details, restore from Archived page", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle thread details");
+  // Sidebar row Archive buttons were removed; only the details card's remains.
+  await app.press("Archive");
+  await app.waitUntil(() =>
+    (app.storage()[STORAGE_KEY] ?? "").includes('"archived":true'),
+  );
+  await app.press("Settings");
+  await app.press("Archived threads");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Rewrite t1-code desktop in nsh")),
+  );
+  await app.press("Unarchive");
+  await app.waitUntil(() =>
+    !(app.storage()[STORAGE_KEY] ?? "").includes('"archived":true'),
+  );
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Usage limits")));
+  await app.press("Resume after usage limits");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes(
+      '"autoResumeLimitedThreads":true',
+    ),
+  );
+});
+
+test("sidebar row operations: rename, regenerate, delete via context menu", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+  });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((t: any) => t.id === id);
+  };
+  const openMenu = async (titleSel: string) => {
+    await app.rightClick(titleSel);
+    await app.waitUntil(() => app.texts().includes("Pin thread"));
+  };
+  await openMenu("Rewrite t1-code desktop in nsh >> nth=0");
+  await app.press("Rename thread");
+  await app.type("label:Thread title", "!");
+  await app.press("Rename");
+  await app.waitUntil(() =>
+    (app.storage()[STORAGE_KEY] ?? "").includes("Rewrite t1-code desktop in nsh!"),
+  );
+  // Regenerate restores the locally derived title from the first user message.
+  await openMenu("Rewrite t1-code desktop in nsh! >> nth=0");
+  await app.press("Regenerate title");
+  await app.waitUntil(() =>
+    storedThread("t-desktop-rewrite")?.title?.startsWith("Use nsh to rewrite t1-code"),
+  );
+  const regenerated: string = storedThread("t-desktop-rewrite").title;
+  expect(regenerated.endsWith("!")).toBe(false);
+  // Delete is two-step: first choice arms, "Confirm delete" removes.
+  await openMenu(regenerated + " >> nth=0");
+  await app.press("Delete");
+  await openMenu(regenerated + " >> nth=0");
+  await app.press("Confirm delete");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite") === undefined);
+  await app.press("Settled");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Settled")));
+  await app.press("Add project");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("New threads")));
+});
+
+test("sidebar row context menu: pin/unread/settle/copy/move/archive", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+  });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((t: any) => t.id === id);
+  };
+  const titleSel = "Rewrite t1-code desktop in nsh >> nth=0";
+  const openMenu = async () => {
+    await app.rightClick(titleSel);
+    await app.waitUntil(() =>
+      app.texts().includes("Pin thread") || app.texts().includes("Unpin thread"),
+    );
+  };
+  await openMenu();
+  await app.press("Pin thread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.pinned === true);
+  await openMenu();
+  await app.press("Unpin thread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.pinned !== true);
+  // Draft discard: type a draft, then discard it from the row menu.
+  await app.type("Ask anything. @ files, $ skills, / commands", "draft!");
+  await openMenu();
+  await app.waitUntil(() => app.texts().includes("Discard draft"));
+  await app.press("Discard draft");
+  await openMenu();
+  await app.waitUntil(() => app.texts().includes("Pin thread"));
+  expect(app.texts().includes("Discard draft")).toBe(false);
+  // Mark unread, then selecting the thread clears it.
+  await app.press("Mark unread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.unread === true);
+  await app.press(titleSel);
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.unread !== true);
+  // Settle collects the thread in the Settled shelf; un-settle returns it.
+  await openMenu();
+  await app.press("Settle thread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.settled === true);
+  await app.press("Settled");
+  await app.waitUntil(() => app.texts().includes("Un-settle thread") === false);
+  await openMenu();
+  await app.waitUntil(() => app.texts().includes("Un-settle thread"));
+  await app.press("Un-settle thread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.settled !== true);
+  // Copy submenu: choosing Branch fires the copy (the headless fake
+  // clipboard does not record writes, same limitation as the message
+  // Copy test — assert the menu closed on selection instead).
+  await openMenu();
+  await app.press("Copy");
+  await app.waitUntil(() => app.texts().includes("Thread ID"));
+  await app.press("Branch");
+  await app.waitUntil(() => !app.texts().includes("Thread ID"));
+  // Move to project via submenu.
+  await openMenu();
+  await app.press("Move to project…");
+  await app.waitUntil(() => app.texts().includes("t1-code"));
+  // nth=2: the two existing t1-code sidebar rows precede the submenu item.
+  await app.press("t1-code >> nth=2");
+  await app.waitUntil(
+    () => storedThread("t-desktop-rewrite")?.projectId === "p-t1code",
+  );
+  // Archive from the menu.
+  await openMenu();
+  await app.press("Archive thread");
+  await app.waitUntil(() => storedThread("t-desktop-rewrite")?.archived === true);
+});
+
+test("git quick action resolution and parsers", async () => {
+  const {
+    resolveGitQuickAction,
+    gitMenuItems,
+    parseGitPorcelain,
+    parseGitNumstat,
+    buildCommitPrompt,
+    parseGeneratedPr,
+    parsePrUrl,
+  } = await import("./src/agent");
+  const mk = (patch: any): any => ({
+    branch: "feat/x",
+    hasUpstream: true,
+    upstreamBranch: "feat/x",
+    ahead: 0,
+    behind: 0,
+    isDefaultBranch: false,
+    hasRemote: true,
+    hasChanges: false,
+    files: [],
+    ...patch,
+  });
+  expect(resolveGitQuickAction(null, false).hint).toBe("Git status is unavailable.");
+  expect(resolveGitQuickAction(mk({}), true).hint).toBe("Git action in progress.");
+  expect(resolveGitQuickAction(mk({ branch: null }), false).disabled).toBe(true);
+  expect(resolveGitQuickAction(mk({ hasChanges: true, behind: 2 }), false)).toMatchObject({
+    label: "Commit",
+    action: "commit",
+  });
+  expect(resolveGitQuickAction(mk({ hasChanges: true, isDefaultBranch: true }), false).action).toBe("commit_push");
+  expect(resolveGitQuickAction(mk({ hasChanges: true }), false).action).toBe("commit_push_pr");
+  expect(resolveGitQuickAction(mk({ hasUpstream: false, hasRemote: false, ahead: 1 }), false)).toMatchObject({
+    label: "Publish repository",
+    disabled: true,
+  });
+  expect(resolveGitQuickAction(mk({ hasUpstream: false, ahead: 0 }), false).hint).toBe("No local commits to push.");
+  expect(resolveGitQuickAction(mk({ hasUpstream: false, ahead: 2 }), false).action).toBe("create_pr");
+  expect(resolveGitQuickAction(mk({ ahead: 1, behind: 1 }), false).label).toBe("Sync ref");
+  expect(resolveGitQuickAction(mk({ behind: 1 }), false).action).toBe("pull");
+  expect(resolveGitQuickAction(mk({ ahead: 1, isDefaultBranch: true }), false).action).toBe("push");
+  expect(resolveGitQuickAction(mk({ ahead: 1 }), false).action).toBe("create_pr");
+  expect(resolveGitQuickAction(mk({}), false).hint).toBe("Branch is up to date. No action needed.");
+  const menu = gitMenuItems(mk({ hasChanges: true, ahead: 1 }), false);
+  expect(menu.map((m) => m.id)).toEqual(["commit", "push", "create_pr"]);
+  expect(menu.every((m) => !m.disabled)).toBe(true);
+  const noRemote = gitMenuItems(mk({ hasRemote: false, hasUpstream: false, hasChanges: true }), false);
+  expect(noRemote.map((m) => m.id)).toEqual(["commit"]);
+  expect(parseGitPorcelain(" M src/a.ts\n?? new.txt\nR  old.ts -> renamed.ts")).toEqual([
+    { path: "src/a.ts", staged: false, untracked: false },
+    { path: "new.txt", staged: false, untracked: true },
+    { path: "renamed.ts", staged: true, untracked: false },
+  ]);
+  expect(parseGitNumstat("3\t1\tsrc/a.ts\n-\t-\tbin.dat").get("src/a.ts")).toEqual({ additions: 3, deletions: 1 });
+  const conventional = buildCommitPrompt({ styleMode: "conventional_commits", customInstructions: "", diff: "diff body", recentSubjects: [] });
+  expect(conventional).toContain("Use Conventional Commits");
+  const repo = buildCommitPrompt({ styleMode: "repo_conventions", customInstructions: "", diff: "d", recentSubjects: ["fix: old style"] });
+  expect(repo).toContain("fix: old style");
+  expect(parseGeneratedPr("feat: add x\n\nbody line")).toEqual({ title: "feat: add x", body: "body line" });
+  expect(parsePrUrl("created https://github.com/o/r/pull/42 ok")).toBe("https://github.com/o/r/pull/42");
+});
+
+test("details git section shows disabled hint headless", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle thread details");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Git status is unavailable.") || x.includes("Detached HEAD")));
+  await app.press("Git action options");
+  await app.waitUntil(() => app.texts().includes("Commit"));
 });
