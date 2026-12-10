@@ -240,6 +240,8 @@ export function ThreadView(props: {
   onSend: (text: string, flip?: boolean) => void;
   onToggleDetails: () => void;
   onToggleSidebar?: () => void;
+  workspacePath?: string;
+  onEnvModeChange?: (mode: "local" | "worktree") => void;
   onToggleRightPanel: () => void;
   onOpenDiff: () => void;
   chatMaxWidth?: number;
@@ -679,6 +681,35 @@ export function ThreadView(props: {
         </View>
         <Text class="text-sm text-muted-foreground">{props.project.name}</Text>
         <Text class="text-sm text-muted-foreground">/</Text>
+        {props.thread.messages.length === 0 && props.onEnvModeChange ? (
+          <View class="flex-row items-center rounded-full border border-border p-0.5 gap-0.5 shrink-0">
+            {(["local", "worktree"] as const).map((mode) => (
+              <Button
+                class={`h-6 px-2 items-center justify-center rounded-full ${
+                  (props.thread.envMode ?? "local") === mode
+                    ? "bg-accent"
+                    : ""
+                }`}
+                accessibilityLabel={mode === "local" ? t("Local") : t("Worktree")}
+                onPress={() => props.onEnvModeChange!(mode)}
+              >
+                <Text
+                  class={`text-xs ${
+                    (props.thread.envMode ?? "local") === mode
+                      ? "font-medium text-foreground"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {mode === "local" ? t("Local") : t("Worktree")}
+                </Text>
+              </Button>
+            ))}
+          </View>
+        ) : props.thread.envMode === "worktree" ? (
+          <View class="rounded-full border border-border px-2 py-0.5 shrink-0">
+            <Text class="text-xs text-muted-foreground">{t("Worktree")}</Text>
+          </View>
+        ) : null}
         <Text class="flex-1 text-sm font-medium text-foreground">
           {props.thread.title}
         </Text>
@@ -1446,7 +1477,7 @@ export function ThreadView(props: {
                   note="Shell in a PTY (python broker) — resize follows the pane"
                   fontFamily={props.terminalFontFamily}
                   fontSize={props.terminalFontSize}
-                  cwd={props.project.path}
+                  cwd={props.workspacePath ?? props.project.path}
                   toolbar={false}
                   active={id === paneStateOf(props.thread.id).active}
                 />

@@ -1855,3 +1855,45 @@ test("details git section shows disabled hint headless", async () => {
   await app.press("Git action options");
   await app.waitUntil(() => app.texts().includes("Commit"));
 });
+
+test("worktree naming and target path helpers", async () => {
+  const {
+    staticBranchName,
+    sanitizeGeneratedBranch,
+    worktreeTargetPath,
+    buildBranchNamePrompt,
+  } = await import("./src/agent");
+  expect(staticBranchName("Add search feature!", "t3")).toBe("t3/add-search-feature");
+  expect(staticBranchName("Add search feature!", "t3/")).toBe("t3/add-search-feature");
+  expect(staticBranchName("Fix login", "")).toBe("fix-login");
+  expect(staticBranchName("!!!", "t3")).toBe("t3/thread");
+  expect(sanitizeGeneratedBranch("feat/cool-thing", "fallback text", "t3")).toBe("feat/cool-thing");
+  expect(sanitizeGeneratedBranch("not a branch!", "fallback text", "t3")).toBe("t3/fallback-text");
+  expect(sanitizeGeneratedBranch("a..b", "fallback text", "t3")).toBe("t3/fallback-text");
+  expect(buildBranchNamePrompt({ mode: "static", instructions: "", userText: "x" })).toBeNull();
+  expect(buildBranchNamePrompt({ mode: "semantic", instructions: "", userText: "Add x" })).toContain("semantic prefix");
+  expect(buildBranchNamePrompt({ mode: "custom", instructions: "Use julius/ prefix", userText: "Add x" })).toContain("Use julius/ prefix");
+  expect(worktreeTargetPath("/home/u/proj", "feat/x", "")).toBe("/home/u/proj/.git/t1code-worktrees/feat-x");
+  expect(worktreeTargetPath("/home/u/proj", "feat/x", "/home/u/proj/wts")).toBe("/home/u/proj/wts/feat-x");
+  expect(() => worktreeTargetPath("/home/u/proj", "b", "/elsewhere")).toThrow();
+});
+
+test("new thread env chip switches to worktree and send degrades gracefully", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Worktree"));
+  await app.press("Worktree");
+  await app.waitUntil(() =>
+    (app.storage()[STORAGE_KEY] ?? "").includes('"envMode":"worktree"'),
+  );
+  await app.type("Ask anything. @ files, $ skills, / commands", "hello from worktree");
+  await app.press("Send message");
+  // Headless has no process spawn: worktree creation fails with a visible
+  // reason and the send still lands as the demo fallback reply.
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+});

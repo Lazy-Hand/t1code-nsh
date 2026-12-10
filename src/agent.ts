@@ -3200,6 +3200,156 @@ export async function generateTextWithModel(input: {
     disposeStdioThread(key);
   }
 }
+// --- Worktree creation -------------------------------------------------------
+// Ports: ThreadLaunchService base resolution (start-from-origin fetches the
+// default branch; fallback to local default branch, then HEAD) and
+// BranchNamingSettings modes. NSH capability roots force the checkout to
+// live inside the project: default path is <project>/.git/t1code-worktrees/
+// <slug> (invisible to the main checkout's git status, probe-verified);
+// a custom worktreesDirectory is honored only inside the project root.
+
+export function slugifyBranchPart(text: string): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return slug || "thread";
+}
+
+export function staticBranchName(text: string, prefix: string): string {
+  const slug = slugifyBranchPart(text);
+  const p = prefix.trim();
+  if (!p) return slug;
+  return p.endsWith("/") ? `${p}${slug}` : `${p}/${slug}`;
+}
+
+export function sanitizeGeneratedBranch(
+  text: string,
+  fallbackText: string,
+  prefix: string,
+): string {
+  const first = text
+    .trim()
+    .split("\n")[0]
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+  if (/^[A-Za-z0-9][A-Za-z0-9/_-]*$/.test(first) && !first.includes("..")) {
+    return first.slice(0, 80);
+  }
+  return staticBranchName(fallbackText, prefix);
+}
+
+export function buildBranchNamePrompt(input: {
+  mode: "static" | "semantic" | "custom";
+  instructions: string;
+  userText: string;
+}): string | null {
+  if (input.mode === "semantic") {
+    return `Choose a git branch name for this work. Use a semantic prefix such as feat/, fix/, or refactor/ followed by a short kebab-case description. Reply with only the branch name.\n\nRequest: ${input.userText}`;
+  }
+  if (input.mode === "custom") {
+    return `${input.instructions.trim()}\n\nReply with only the complete branch name; no prefix or suffix is added.\n\nRequest: ${input.userText}`;
+  }
+  return null;
+}
+
+export function worktreeTargetPath(
+  cwdAbs: string,
+  branch: string,
+  worktreesDirectory: string,
+): string {
+  const slug = branch.replace(/\//g, "-");
+  const custom = expandWorkspaceCwd(worktreesDirectory);
+  if (custom) {
+    if (custom !== cwdAbs && !custom.startsWith(cwdAbs + "/")) {
+      throw new Error(
+        "Worktrees directory must be inside the project in NSH (capability roots).",
+      );
+    }
+    return `${custom}/${slug}`;
+  }
+  return `${cwdAbs}/.git/t1code-worktrees/${slug}`;
+}
+
+function toDisplayPath(abs: string): string {
+  const home = homedir();
+  if (home && abs === home) return "~";
+  if (home && abs.startsWith(home + "/")) return "~" + abs.slice(home.length);
+  return abs;
+}
+
+export async function createGitWorktree(
+  cwdRaw: string,
+  branch: string,
+  opts: {
+    worktreesDirectory: string;
+    startFromOrigin: boolean;
+    submodules: "recursive" | "top-level" | "none" | null;
+  },
+): Promise<{ path: string; branch: string }> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  if (!cwd) throw new Error("No project directory");
+  const target = worktreeTargetPath(cwd, branch, opts.worktreesDirectory);
+  if (opts.startFromOrigin) {
+    try {
+      await runGitText(["fetch", "origin"], cwd, 60000);
+    } catch {}
+  }
+  const exists = async (ref: string) =>
+    (await runGitQuiet(["rev-parse", "--verify", "--quiet", ref], cwd)) !== null;
+  const defOut = (
+    await runGitQuiet(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd)
+  )?.trim();
+  const def = defOut?.startsWith("origin/") ? defOut.slice("origin/".length) : null;
+  let base = "HEAD";
+  if (opts.startFromOrigin && def && (await exists(`origin/${def}`))) {
+    base = `origin/${def}`;
+  } else if (def && (await exists(def))) {
+    base = def;
+  } else if (await exists("main")) {
+    base = "main";
+  } else if (await exists("master")) {
+    base = "master";
+  }
+  if (await exists(`refs/heads/${branch}`)) {
+    await runGitText(["worktree", "add", target, branch], cwd, 120000);
+  } else {
+    await runGitText(["worktree", "add", target, "-b", branch, base], cwd, 120000);
+  }
+  if (opts.submodules === "recursive" || opts.submodules === "top-level") {
+    try {
+      await runGitText(
+        [
+          "submodule",
+          "update",
+          "--init",
+          ...(opts.submodules === "recursive" ? ["--recursive"] : []),
+        ],
+        target,
+        180000,
+      );
+    } catch {}
+  }
+  return { path: toDisplayPath(target), branch };
+}
+
+export async function removeGitWorktree(
+  cwdRaw: string,
+  wtRaw: string,
+): Promise<boolean> {
+  const cwd = expandWorkspaceCwd(cwdRaw);
+  const wt = expandWorkspaceCwd(wtRaw);
+  if (!cwd || !wt) return false;
+  try {
+    await runGitText(["worktree", "remove", wt], cwd, 60000);
+    return true;
+  } catch {
+    return false;
+  }
+}
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
   threadKey: string,

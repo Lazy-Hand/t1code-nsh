@@ -1712,3 +1712,30 @@ _version: 2
 "Generation returned an empty title.":
   en: "Generation returned an empty title."
   zh: "生成结果为空标题。"
+"Worktree kept (remove failed): %{path}":
+  en: "Worktree kept (remove failed): %{path}"
+  zh: "Worktree 已保留（删除失败）：%{path}"
+"Worktree creation failed: %{reason}":
+  en: "Worktree creation failed: %{reason}"
+  zh: "Worktree 创建失败：%{reason}"
+"Worktree created on %{branch}":
+  en: "Worktree created on %{branch}"
+  zh: "已在分支 %{branch} 创建 Worktree"
+"Workspace":
+  en: "Workspace"
+  zh: "工作区"
+"Where new threads start. Projects and their t3.json can override it.":
+  en: "Where new threads start. Projects and their t3.json can override it."
+  zh: "新线程的启动位置。项目及其 t3.json 可覆盖此设置。"
+"Where new threads in this project start.":
+  en: "Where new threads in this project start."
+  zh: "该项目新线程的启动位置。"
+"Local":
+  en: "Local"
+  zh: "本地"
+"Worktree":
+  en: "Worktree"
+  zh: "Worktree"
+"Default workspace":
+  en: "Default workspace"
+  zh: "默认工作区"

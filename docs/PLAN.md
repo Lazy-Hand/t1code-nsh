@@ -994,3 +994,41 @@ streaming verified by the user via nsh run.
   (test host cannot spawn processes). One bundler gotcha found:
   two conditional JSX blocks on the same line are misread as a
   text node ("text in <View>") — keep conditionals line-separated.
+- Follow-up (worktree creation flow): stored worktree settings gain
+  execution. Sources first (ThreadLaunchService base resolution +
+  branch-conflict rules, BranchNamingSettings modes, contracts
+  defaultThreadEnvMode null -> t3.json -> local), then NSH docs
+  (sandbox-and-capabilities: fs roots gate every path, picker
+  grants no fs access; process cwd must sit in an fs.write root).
+  Design: threads carry envMode (resolved at creation from
+  per-project override > global ThreadDefaults, both new
+  Workspace settings rows; default local) and workspacePath.
+  Worktree threads create their checkout lazily on first send
+  (closer to the original first-message naming): branch name from
+  the first user message (static prefix slug; semantic/custom via
+  a one-shot text generation with sanitized fallback to static),
+  base ref via startFromOrigin fetch of the remote default branch
+  with local-default/HEAD fallbacks, submodules per setting
+  (--init / --init --recursive / skip, best-effort). Default
+  location <project>/.git/t1code-worktrees/<slug> — inside the
+  capability root and invisible to the main checkout's git
+  status (probe-verified in a scratch repo); a custom
+  worktreesDirectory is honored only inside the project root and
+  rejected otherwise with a visible reason. ThreadView header
+  shows a Local/Worktree segmented chip for unstarted threads
+  (switching is creation-time only; started worktree threads show
+  a static Worktree chip); loaders, diff, terminal and agent
+  spawns all resolve through workspacePath. Permanent thread
+  deletion removes the worktree when cleanup.onDelete is on
+  (git worktree remove, no --force; failure is noted, never
+  silent). Deviations: no per-project worktree layout commands,
+  no fast checkout cache, no glovebox/scratch strategies or
+  multi-repository projects, auto-settle/cleanup sweeps remain
+  stored-only (only the on-delete removal is wired), semantic/
+  custom naming falls back to static on generation failure,
+  worktree creation failure degrades to the local checkout with
+  the reason in agentNote. Verified: nsh check green; pure tests
+  (branch naming, sanitization, target-path rules) and a UI test
+  (env chip -> worktree mode persisted -> send degrades
+  gracefully headless); full suite green. Live worktree creation
+  needs `nsh run` (test host cannot spawn git).

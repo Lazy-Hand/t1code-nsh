@@ -30,7 +30,12 @@ import {
   type SlashCommand,
   type PermissionRequest,
   autoPullProject,
+  buildBranchNamePrompt,
   buildCommitPrompt,
+  createGitWorktree,
+  removeGitWorktree,
+  sanitizeGeneratedBranch,
+  staticBranchName,
   buildPrPrompt,
   createGhPr,
   generateTextWithModel,
@@ -268,6 +273,21 @@ function App() {
     );
   };
   const deleteThread = (threadId: string) => {
+    const doomed = threads().find((t) => t.id === threadId);
+    if (doomed?.workspacePath && worktreeSettings().cleanup.onDelete) {
+      const proj = projects.find((p) => p.id === doomed.projectId);
+      if (proj) {
+        void removeGitWorktree(proj.path, doomed.workspacePath).then((ok) => {
+          if (!ok) {
+            agentNote.set(
+              t("Worktree kept (remove failed): %{path}", {
+                path: doomed.workspacePath as string,
+              }),
+            );
+          }
+        });
+      }
+    }
     const next = threads().filter((t) => t.id !== threadId);
     threads.set(next);
     if (selectedId() === threadId) {
@@ -533,6 +553,45 @@ function App() {
       gitBusy.set(false);
       void refreshGit();
     }
+  };  const ensureThreadWorktree = async (threadId: string, firstText: string) => {
+    const thread = threads().find((x) => x.id === threadId);
+    if (!thread || thread.workspacePath || thread.envMode !== "worktree") return;
+    const proj = projects.find((p) => p.id === thread.projectId);
+    if (!proj) return;
+    const wt = worktreeSettings();
+    let branch = staticBranchName(firstText, wt.branchNamePrefix);
+    if (wt.branchNamingMode !== "static") {
+      try {
+        const prompt = buildBranchNamePrompt({
+          mode: wt.branchNamingMode,
+          instructions: wt.branchNameInstructions,
+          userText: firstText,
+        });
+        if (prompt) {
+          const generated = await generateTextWithModel({
+            model: generationModelFor(),
+            workspace: proj.path,
+            prompt,
+          });
+          branch = sanitizeGeneratedBranch(generated, firstText, wt.branchNamePrefix);
+        }
+      } catch {
+        // fall through with the static name
+      }
+    }
+    const created = await createGitWorktree(proj.path, branch, {
+      worktreesDirectory: wt.worktreesDirectory,
+      startFromOrigin: wt.startFromOrigin,
+      submodules: wt.submodules,
+    });
+    threads.set(
+      threads().map((x) =>
+        x.id === threadId
+          ? { ...x, workspacePath: created.path, branch: created.branch }
+          : x,
+      ),
+    );
+    agentNote.set(t("Worktree created on %{branch}", { branch: created.branch }));
   };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
@@ -754,7 +813,7 @@ function App() {
         // keep ~: loads below fall back to demo data with the reason
       }
     }
-    const rootDir = project.path.replace(/^~/, home);
+    const rootDir = (thread.workspacePath ?? project.path).replace(/^~/, home);
     lastRootDir = rootDir;
     void (async () => {
       try {
@@ -1092,6 +1151,13 @@ function App() {
     };
     void (async () => {
       try {
+      try {
+        await ensureThreadWorktree(threadId, text);
+      } catch (e) {
+        agentNote.set(
+          t("Worktree creation failed: %{reason}", { reason: errorText(e) }),
+        );
+      }
       const replaySel = modelPrefs().models[threadId];
       const isReplay = replaySel?.providerID === "replay";
       const isPi = replaySel?.providerID === "pi";
@@ -1221,7 +1287,11 @@ function App() {
             threadDefaults().permissionMode ??
             "supervised",
           workspace:
-            projects.find((p) => p.id === selected().projectId)?.path ?? "",
+            threads().find((t) => t.id === threadId)?.workspacePath ??
+            projects.find(
+              (p) => p.id === threads().find((t) => t.id === threadId)?.projectId,
+            )?.path ??
+            "",
           attachments: sendAttachments,
           piExecutable:
             providerInstances().find((i) => i.driver === "pi" && i.enabled)
@@ -1418,12 +1488,16 @@ function App() {
 
   const newThread = () => {
     const id = `t-new-${Date.now()}`;
+    const pid =
+      threads().find((t) => t.id === selectedId())?.projectId ?? projects[1].id;
+    const envMode =
+      projectSettings()[pid]?.envMode ?? threadDefaults().envMode;
     threads.set([
       ...threads(),
       {
         id,
-        projectId:
-          threads().find((t) => t.id === selectedId())?.projectId ?? projects[1].id,
+        projectId: pid,
+        envMode,
         title: "Untitled thread",
         status: "idle",
         updatedAt: "now",
@@ -1483,6 +1557,14 @@ function App() {
                 onSend={send}
                 onToggleDetails={() => detailsOpen.set(!detailsOpen())}
                 onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
+                workspacePath={selected().workspacePath}
+                onEnvModeChange={(mode) => {
+                  threads.set(
+                    threads().map((t) =>
+                      t.id === selected().id ? { ...t, envMode: mode } : t,
+                    ),
+                  );
+                }}
                 onToggleRightPanel={() => columnOpen.set(!columnOpen())}
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
@@ -1661,7 +1743,7 @@ function App() {
               diffLayout={general().diffLayout === "split" ? "split" : "unified"}
               diffIgnoreWhitespace={general().diffIgnoreWhitespace}
               diffExpandAll={!general().diffFilesCollapsed}
-              cwd={selected().projectId ? (projects.find((p) => p.id === selected().projectId)?.path ?? "") : ""}
+              cwd={selected().workspacePath ?? (selected().projectId ? (projects.find((p) => p.id === selected().projectId)?.path ?? "") : "")}
               onClose={() => columnOpen.set(false)}
             />
           </ResizablePanel>

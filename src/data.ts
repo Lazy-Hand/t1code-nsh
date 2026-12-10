@@ -60,6 +60,10 @@ export interface Thread {
   settled?: boolean;
   /** Unread completion marker: cleared when the thread is selected. */
   unread?: boolean;
+  /** Thread environment (original ThreadEnvMode): local checkout or a linked worktree. */
+  envMode?: "local" | "worktree";
+  /** Linked worktree path for worktree threads (display style, ~/...), set once created. */
+  workspacePath?: string;
   updatedAt: string;
   branch: string;
   model: string;

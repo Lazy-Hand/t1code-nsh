@@ -1230,6 +1230,22 @@ const renderThreads = () => {
               }
             />
           </SettingRow>
+          <SettingRow
+            label={t("Workspace")}
+            description={t(
+              "Where new threads start. Projects and their t3.json can override it.",
+            )}
+          >
+            <MiniSelect
+              value={td().envMode}
+              options={[
+                { value: "local", label: t("Local") },
+                { value: "worktree", label: t("Worktree") },
+              ]}
+              accessibilityLabel={t("Default workspace")}
+              onChange={(v) => setTd({ envMode: v === "worktree" ? "worktree" : "local" })}
+            />
+          </SettingRow>
         </View>
       </View>
       <View class="gap-3">
@@ -1993,6 +2009,25 @@ const renderProjects = () => {
               accessibilityLabel={t("Default permissions")}
               onChange={(v) =>
                 setPd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Workspace")}
+            description={t("Where new threads in this project start.")}
+          >
+            <MiniSelect
+              value={pd().envMode ?? "__inherit"}
+              options={[
+                { value: "__inherit", label: t("Inherit") },
+                { value: "local", label: t("Local") },
+                { value: "worktree", label: t("Worktree") },
+              ]}
+              accessibilityLabel={t("Default workspace")}
+              onChange={(v) =>
+                setPd({
+                  envMode: v === "worktree" || v === "local" ? v : null,
+                })
               }
             />
           </SettingRow>

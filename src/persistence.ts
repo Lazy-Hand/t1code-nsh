@@ -329,6 +329,7 @@ export interface ProjectAction {
 export interface ProjectDefaults {
   model: ModelSelection | null;
   permissionMode: PermissionMode | null;
+  envMode: "local" | "worktree" | null;
   autoPull: boolean;
   removeAgentCredits: boolean;
   prMergeMethod: "merge" | "squash" | "rebase" | null;
@@ -342,6 +343,7 @@ export function defaultProjectDefaults(): ProjectDefaults {
   return {
     model: null,
     permissionMode: null,
+    envMode: null,
     autoPull: false,
     removeAgentCredits: false,
     prMergeMethod: null,
@@ -449,6 +451,7 @@ function parseProjectDefaults(v: unknown): ProjectDefaults {
       r.permissionMode === "full"
         ? r.permissionMode
         : null,
+    envMode: r.envMode === "worktree" || r.envMode === "local" ? r.envMode : null,
     autoPull: r.autoPull === true,
     removeAgentCredits: r.removeAgentCredits === true,
     prMergeMethod:
@@ -581,6 +584,7 @@ export interface ThreadDefaults {
   model: ModelSelection | null;
   fallbackModel: ModelSelection | null;
   permissionMode: PermissionMode | null;
+  envMode: "local" | "worktree";
   addProjectBaseDirectory: string;
   ghqCloneLayout: boolean;
   autoResumeLimitedThreads: boolean;
@@ -600,6 +604,7 @@ export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
   model: null,
   fallbackModel: null,
   permissionMode: null,
+  envMode: "local",
   addProjectBaseDirectory: "",
   ghqCloneLayout: false,
   autoResumeLimitedThreads: false,
@@ -632,6 +637,7 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
         r.permissionMode === "full"
           ? r.permissionMode
           : null,
+      envMode: r.envMode === "worktree" ? "worktree" : "local",
       addProjectBaseDirectory:
         typeof r.addProjectBaseDirectory === "string" ? r.addProjectBaseDirectory : "",
       ghqCloneLayout: r.ghqCloneLayout === true,
