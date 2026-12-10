@@ -445,3 +445,16 @@ streaming verified by the user via nsh run.
   steer the first queued message now) not wired — in
   mod-enter modes that keystroke flips instead, as the
   original's modifier resolution also reassigns it.
+  Follow-up (settings Keybindings, read-only subset):
+  page lists only shortcuts actually wired in NSH —
+  Send message and Composer: Opposite Queue or Steer
+  Action (original label) — with keystroke chips from
+  keymap.label() following the Chat send-shortcut mode
+  (mod-enter-multiline shows both contexts), plus the
+  original's search box ("Search keybindings", "No
+  matching actions."). Deviation: original is a full
+  remapping editor over ~80 default commands persisted
+  server-side (KeybindingsSettings.tsx); NSH has no
+  such store and most of those commands don't exist
+  here, so the page is a truthful read-only list of the
+  two wired bindings with a fixed-shortcuts note.

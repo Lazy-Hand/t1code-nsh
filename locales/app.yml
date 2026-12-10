@@ -806,3 +806,15 @@ _version: 2
 "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message.":
   en: "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message."
   zh: "追问消息排队等待当前运行结束，或转向当前运行。单行提示按 %{modifier} + Enter、多行提示按 %{modifier} + Shift + Enter 可对单条消息做相反操作。"
+"Composer: Opposite Queue or Steer Action":
+  en: "Composer: Opposite Queue or Steer Action"
+  zh: "输入框：使用相反的排队或引导操作"
+"No matching actions.":
+  en: "No matching actions."
+  zh: "没有匹配的操作。"
+"Search keybindings":
+  en: "Search keybindings"
+  zh: "搜索快捷键"
+"Shortcuts are fixed in this app — remapping is not available yet.":
+  en: "Shortcuts are fixed in this app — remapping is not available yet."
+  zh: "本应用的快捷键是固定的，暂不支持改键。"

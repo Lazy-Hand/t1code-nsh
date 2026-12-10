@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View, type JSX } from "nsh";
+import { effect, keymap, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { Icon } from "./Icon";
@@ -303,6 +303,40 @@ function SettingsContent(props: SettingsContentProps) {
             "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message.",
             { modifier: "⌘" },
           );
+  const kbQuery = signal("");
+  // Read-only subset: only shortcuts actually wired in NSH (ThreadView
+  // keymap bindings). Keystroke labels follow the Chat send-shortcut
+  // mode, mirroring the original's resolveShortcutForComposerModifier.
+  const kbRows = () => {
+    const q = kbQuery().trim().toLowerCase();
+    const mode = props.general.sendShortcut;
+    const rows = [
+      {
+        label: t("Send message"),
+        keys:
+          mode === "mod-enter"
+            ? keymap.label("mod+enter")
+            : mode === "mod-enter-multiline"
+              ? `${keymap.label("enter")} / ${keymap.label("mod+enter")}`
+              : keymap.label("enter"),
+      },
+      {
+        label: t("Composer: Opposite Queue or Steer Action"),
+        keys:
+          mode === "mod-enter"
+            ? keymap.label("mod+shift+enter")
+            : mode === "mod-enter-multiline"
+              ? `${keymap.label("mod+enter")} / ${keymap.label("mod+shift+enter")}`
+              : keymap.label("mod+enter"),
+      },
+    ];
+    return rows.filter(
+      (r) =>
+        !q ||
+        r.label.toLowerCase().includes(q) ||
+        r.keys.toLowerCase().includes(q),
+    );
+  };
   const providersCat = signal<ModelCatalog | null>(null);
   effect(() => {
     if (section() === "providers" && !providersCat()) {
@@ -822,6 +856,47 @@ function SettingsContent(props: SettingsContentProps) {
                   )}
                 </Text>
               ) : null}
+            </View>
+          ) : section() === "keybindings" ? (
+            <View class="gap-3">
+              <View class="flex-row items-center gap-2 border border-border rounded-md bg-background px-2">
+                <Icon name="search" size={14} />
+                <Input
+                  value={kbQuery()}
+                  onChange={(e) => kbQuery.set(e.value)}
+                  placeholder={t("Search keybindings")}
+                  accessibilityLabel={t("Search keybindings")}
+                  class="flex-1 text-sm py-1.5"
+                />
+              </View>
+              <Text class="text-base font-semibold text-foreground">
+                {t("Composer")}
+              </Text>
+              {kbRows().length ? (
+                <View class="border border-border rounded-xl px-4">
+                  {kbRows().map((r, i) => (
+                    <View
+                      class={`flex-row items-center gap-2 py-3 ${i > 0 ? "border-t border-border/60" : ""}`}
+                    >
+                      <Text class="flex-1 text-sm text-foreground">
+                        {r.label}
+                      </Text>
+                      <View class="rounded-md border border-border bg-muted px-2 py-1">
+                        <Text class="text-xs text-foreground">{r.keys}</Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <Text class="text-sm text-muted-foreground">
+                  {t("No matching actions.")}
+                </Text>
+              )}
+              <Text class="text-xs text-muted-foreground">
+                {t(
+                  "Shortcuts are fixed in this app — remapping is not available yet.",
+                )}
+              </Text>
             </View>
           ) : section() === "appearance" ? (
             <View class="gap-8">

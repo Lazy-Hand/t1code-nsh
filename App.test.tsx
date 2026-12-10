@@ -1081,3 +1081,16 @@ test("mod+shift+enter flips while running in mod-enter mode", async () => {
   await app.press("Approve");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
 });
+
+test("keybindings page lists wired shortcuts and filters", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Keybindings");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Opposite Queue or Steer")),
+  );
+  await app.type("label:Search keybindings", "zzz-no-match");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("No matching actions.")),
+  );
+});
