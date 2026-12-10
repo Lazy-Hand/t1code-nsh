@@ -67,7 +67,7 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   await app.waitFor("label:Terminal");
   await app.press("Toggle terminal drawer");
   await app.press("Toggle thread details");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in editor")), {
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
     timeout: 15000,
   });
   await app.press("Changes");
@@ -127,11 +127,11 @@ test("loads persisted threads from storage", async () => {
 test("appearance settings: open, switch scheme/accent/width, close", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Colors & themes")), {
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Color scheme")), {
     timeout: 15000,
   });
   await app.press("Dark");
-  await app.press("Teal accent");
+  await app.press("Grove");
   await app.press("Blue-orange");
   await app.press("Wide >> nth=0");
   await app.press("Bars");
@@ -538,6 +538,10 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     timestampFormat: "locale",
     confirmThreadDelete: true,
     confirmThreadArchive: false,
+    confirmThreadUnpin: false,
+    sidebarWorkingShelfEnabled: true,
+    sidebarProjectSortOrder: "updated_at",
+    navigationEntries: { pullRequests: true, issues: true, usage: true },
     notificationMode: "off",
     inAppNotificationsEnabled: false,
     sidebarProjectGroupingMode: "repository",
@@ -562,6 +566,10 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     timestampFormat: "locale",
     confirmThreadDelete: true,
     confirmThreadArchive: false,
+    confirmThreadUnpin: false,
+    sidebarWorkingShelfEnabled: true,
+    sidebarProjectSortOrder: "updated_at",
+    navigationEntries: { pullRequests: true, issues: true, usage: true },
     notificationMode: "sound",
     inAppNotificationsEnabled: true,
     sidebarProjectGroupingMode: "separate",
@@ -1627,7 +1635,7 @@ test("settings projects/worktrees/source-control pages persist", async () => {
   await app.waitUntil(() =>
     (app.storage()[WORKTREE_SETTINGS_KEY] ?? "").includes('"branchNamePrefix":"t3zz"'),
   );
-  await app.press("Source control");
+  await app.press("Source control & issues");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Version Control")));
   await app.press("GitHub >> nth=0");
   await app.waitUntil(() =>
@@ -1664,15 +1672,17 @@ test("thread defaults parse", async () => {
 });
 
 test("archive thread from details, restore from Archived page", async () => {
-  const app = await open("./App.tsx", { width: 1600, height: 900 });
-  await app.press("Toggle thread details");
-  // Sidebar row Archive buttons were removed; only the details card's remains.
-  await app.press("Archive");
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  // Archive lives in the thread context menu (the details popover has no
+  // Archive row in the original either).
+  await app.rightClick("Rewrite t1-code desktop in nsh >> nth=0");
+  await app.waitUntil(() => app.texts().includes("Archive thread"));
+  await app.press("Archive thread");
   await app.waitUntil(() =>
     (app.storage()[STORAGE_KEY] ?? "").includes('"archived":true'),
   );
   await app.press("Settings");
-  await app.press("Archived threads");
+  await app.press("Archive");
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Rewrite t1-code desktop in nsh")),
   );
@@ -2216,7 +2226,7 @@ test("settings sweep pages persist", async () => {
   await app.waitUntil(() =>
     (app.storage()[LABS_SETTINGS_KEY] ?? "").includes('"threadGroupsEnabled":false'),
   );
-  await app.press("Snap-shot");
+  await app.press("SnapShots");
   await app.waitUntil(() => app.texts().includes("Enable snapshots"));
   await app.press("Enable snapshots");
   await app.waitUntil(() =>
@@ -2585,12 +2595,12 @@ test("devices page adds ssh host + local simulators section", async () => {
 test("connections and access pages render local state", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
-  await app.press("Connections");
+  await app.press("Environments");
   await app.waitUntil(() => app.texts().includes("This machine"));
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("127.0.0.1:14096") || x.includes("Not installed") || x.includes("Checking")),
   );
-  await app.press("Access");
+  await app.press("Sharing & access");
   await app.waitUntil(() => app.texts().includes("No pairing links or client sessions."));
   await app.waitUntil(() => app.texts().includes("No device has connected through T3 Connect yet."));
 });
@@ -2624,7 +2634,7 @@ test("gap sweep pure helpers: timestamp, usage, preview", async () => {
 test("files tab preview opens on file click", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle thread details");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in editor")));
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")));
   await app.press("Changes");
   await app.waitUntil(() =>
     app.texts().some((t) => t.includes("git diff HEAD") || t.includes("Demo patch")),

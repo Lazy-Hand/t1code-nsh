@@ -182,10 +182,22 @@ export type VoiceShortcutMode = "auto" | "hold" | "toggle";
 
 export type TimestampFormat = "locale" | "12-hour" | "24-hour";
 
+export type SidebarProjectSortOrder = "updated_at" | "created_at" | "manual";
+
+export interface NavigationEntries {
+  pullRequests: boolean;
+  issues: boolean;
+  usage: boolean;
+}
+
 export interface GeneralSettings {
   timestampFormat: TimestampFormat;
   confirmThreadDelete: boolean;
   confirmThreadArchive: boolean;
+  confirmThreadUnpin: boolean;
+  sidebarWorkingShelfEnabled: boolean;
+  sidebarProjectSortOrder: SidebarProjectSortOrder;
+  navigationEntries: NavigationEntries;
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
@@ -203,6 +215,10 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   timestampFormat: "locale",
   confirmThreadDelete: true,
   confirmThreadArchive: false,
+  confirmThreadUnpin: false,
+  sidebarWorkingShelfEnabled: true,
+  sidebarProjectSortOrder: "updated_at",
+  navigationEntries: { pullRequests: true, issues: true, usage: true },
   notificationMode: "off",
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
@@ -230,6 +246,22 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
           : "locale",
       confirmThreadDelete: data?.confirmThreadDelete !== false,
       confirmThreadArchive: data?.confirmThreadArchive === true,
+      confirmThreadUnpin: data?.confirmThreadUnpin === true,
+      sidebarWorkingShelfEnabled: data?.sidebarWorkingShelfEnabled !== false,
+      sidebarProjectSortOrder:
+        data?.sidebarProjectSortOrder === "created_at" || data?.sidebarProjectSortOrder === "manual"
+          ? data.sidebarProjectSortOrder
+          : "updated_at",
+      navigationEntries: (() => {
+        const ne = (typeof data?.navigationEntries === "object" && data?.navigationEntries !== null
+          ? data.navigationEntries
+          : {}) as Record<string, unknown>;
+        return {
+          pullRequests: ne.pullRequests !== false,
+          issues: ne.issues !== false,
+          usage: ne.usage !== false,
+        };
+      })(),
       notificationMode:
         mode === "notifications" ||
         mode === "sound" ||

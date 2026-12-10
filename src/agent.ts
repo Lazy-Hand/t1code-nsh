@@ -4456,6 +4456,18 @@ export function setKeepAwake(want: boolean): void {
 
 let sayChild: { kill: () => void } | null = null;
 
+/** Open a path in a macOS app via `open -a` through the login shell (already granted). */
+export async function openInEditor(app: string, path: string): Promise<boolean> {
+  if (!path) return false;
+  try {
+    const quoted = (v: string) => '"' + v.replaceAll('"', '\"') + '"';
+    const r = await run("/bin/zsh", ["-lc", "open -a " + quoted(app) + " " + quoted(path)], { timeoutMs: 8000 });
+    return r.code === 0;
+  } catch {
+    return false;
+  }
+}
+
 export function stopSpeaking(): void {
   try {
     sayChild?.kill();

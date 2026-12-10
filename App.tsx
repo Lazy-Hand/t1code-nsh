@@ -59,6 +59,7 @@ import {
   orderThreadsForJump,
   probeLocalSimulators,
   setKeepAwake,
+  openInEditor,
   speakText,
   stopSpeaking,
   probeSshDeviceHost,
@@ -315,6 +316,14 @@ function App() {
       return;
     }
     threadConfirmTarget.set({ kind: "delete", id: threadId });
+  };
+  const requestTogglePinThread = (threadId: string) => {
+    const thread = threads().find((x) => x.id === threadId);
+    if (thread?.pinned && general().confirmThreadUnpin) {
+      threadConfirmTarget.set({ kind: "unpin", id: threadId });
+      return;
+    }
+    togglePinThread(threadId);
   };
   const requestArchiveThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
@@ -1199,7 +1208,7 @@ function App() {
   const filePickerOpen = signal(false);
   const paletteOpen = signal(false);
   const botDeleteTarget = signal<string | null>(null);
-  const threadConfirmTarget = signal<{ kind: "delete" | "archive"; id: string } | null>(null);
+  const threadConfirmTarget = signal<{ kind: "delete" | "archive" | "unpin"; id: string } | null>(null);
   const botDeleteFiles = signal(false);
   const paletteQuery = signal("");
   const paletteSel = signal(0);
@@ -2426,7 +2435,7 @@ function App() {
               onNewThread={newThread}
               onOpenSettings={() => openSettingsAt("appearance")}
               onArchiveThread={requestArchiveThread}
-              onTogglePinThread={togglePinThread}
+              onTogglePinThread={requestTogglePinThread}
               onDeleteThread={requestDeleteThread}
               onRenameThread={renameThread}
               onSettleThread={setThreadSettled}
@@ -2484,6 +2493,14 @@ function App() {
               envIsDev={appInfo().development}
               envVersion={appInfo().version ?? undefined}
               groupingMode={general().sidebarProjectGroupingMode}
+              workingShelfEnabled={general().sidebarWorkingShelfEnabled}
+              navigationEntries={general().navigationEntries}
+              onOpenPullRequests={() => {
+                surfaceTab.set("diff");
+                columnOpen.set(true);
+              }}
+              onOpenIssues={() => openSettingsAt("source-control")}
+              onOpenUsage={() => openSettingsAt("providers")}
             />
           </ResizablePanel>
           <ResizablePanel minSize={320}>
@@ -2652,7 +2669,24 @@ function App() {
                     prs={selected().prs ?? []}
                     diffText={diffText()}
                     onOpenDiff={openDiff}
-                    onArchive={() => archiveThread(selected().id)}
+                    machineName={homedir().split("/").filter(Boolean).pop() ?? "This machine"}
+                    editorPath={
+                      selected().workspacePath ??
+                      allProjects().find((p) => p.id === selected().projectId)?.path ??
+                      ""
+                    }
+                    onOpenEditor={(app) => {
+                      void openInEditor(
+                        app,
+                        selected().workspacePath ??
+                          allProjects().find((p) => p.id === selected().projectId)?.path ??
+                          "",
+                      );
+                    }}
+                    onOpenFiles={() => {
+                      surfaceTab.set("files");
+                      columnOpen.set(true);
+                    }}
                     gitQuickAction={resolveGitQuickAction(gitStatus(), gitBusy())}
                     gitMenuItems={gitMenuItems(gitStatus(), gitBusy())}
                     onGitAction={handleGitAction}
@@ -3078,9 +3112,13 @@ function App() {
                   ? t(`Delete thread "%{title}"?`, {
                       title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
                     })
-                  : t(`Archive thread "%{title}"?`, {
-                      title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
-                    })}
+                  : threadConfirmTarget()!.kind === "unpin"
+                    ? t(`Unpin thread "%{title}"?`, {
+                        title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
+                      })
+                    : t(`Archive thread "%{title}"?`, {
+                        title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
+                      })}
               </Text>
               {threadConfirmTarget()!.kind === "delete" ? (
                 <Text class="text-xs text-muted-foreground">
@@ -3107,6 +3145,18 @@ function App() {
                   }}
                 >
                   <Text class="text-sm font-medium text-white">{t("Delete")}</Text>
+                </Button>
+              ) : threadConfirmTarget()!.kind === "unpin" ? (
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                  accessibilityLabel={t("Unpin thread")}
+                  onPress={() => {
+                    const target = threadConfirmTarget();
+                    threadConfirmTarget.set(null);
+                    if (target) togglePinThread(target.id);
+                  }}
+                >
+                  <Text class="text-sm text-primary-foreground">{t("Unpin thread")}</Text>
                 </Button>
               ) : (
                 <Button
@@ -3282,7 +3332,8 @@ function App() {
 <SettingsView
                     settings={appearance()}
                     onChange={(patch) => appearance.set({ ...appearance(), ...patch })}
-                    onRestoreDefaults={() => appearance.set(DEFAULT_APPEARANCE)}
+                    onRestoreDefaults={() => updateGeneral({ ...DEFAULT_GENERAL_SETTINGS, navigationEntries: { ...DEFAULT_GENERAL_SETTINGS.navigationEntries } })}
+                    onRestoreAppearanceDefaults={() => appearance.set(DEFAULT_APPEARANCE)}
                     onClose={() => settingsOpen.set(false)}
                     language={languageSetting()}
                     onLanguageChange={setLanguageSetting}

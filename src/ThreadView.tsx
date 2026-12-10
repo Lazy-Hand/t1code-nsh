@@ -27,6 +27,7 @@ import {
   type PermissionMode,
 } from "./agent";
 import { speakText, stopSpeaking } from "./agent";
+import { PERMISSION_MODE_LABELS } from "./agent";
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
@@ -685,6 +686,391 @@ export function ThreadView(props: {
   );
   // NOTE: no consts derived from props here. NSH components run once;
   // read props.* directly at each JSX use site so updates follow along.
+  const composerBlock = (
+      <View class="px-6 pb-5 pt-2">
+        <View
+          class="w-full self-center gap-2"
+          style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
+        >
+          {slashOf() !== null &&
+          (slashMatches().length || slashSkillMatches().length) ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {slashMatches().map((c) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"/" + c.name}
+                    onPress={() => props.onDraftChange("/" + c.name + " ")}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"/" + c.name}
+                    </Text>
+                    {c.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {c.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+                {slashSkillMatches().map((s) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"$" + s.id}
+                    onPress={() => insertSkill(s.id)}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"$" + s.id}
+                    </Text>
+                    {s.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {s.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {skillOf() !== null && skillMatches().length ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {skillMatches().map((s) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"$" + s.id}
+                    onPress={() => insertSkill(s.id)}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"$" + s.id}
+                    </Text>
+                    {s.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {s.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {mentionOf() && mentionFiles().length ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {mentionFiles().map((path) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={path}
+                    onPress={() => insertMention(path)}
+                  >
+                    <Icon name="file-diff" size={13} />
+                    <Text class="flex-1 text-sm text-foreground">{path}</Text>
+                  </Button>
+                ))}
+              </View>
+            </View>
+          ) : null}
+          {pickerOpen() ? (
+            <View
+              style={{
+                position: "absolute",
+                right: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 30,
+              }}
+            >
+              <ModelPicker
+                selected={props.modelSelection}
+                scheme={props.scheme}
+                favorites={props.favorites}
+                permissionMode={props.permissionMode}
+                onSelect={(sel) => props.onSelectModel(sel)}
+                onToggleFavorite={(key) => props.onToggleFavorite(key)}
+                onPermissionMode={(mode) => props.onPermissionMode(mode)}
+                onClose={() => pickerOpen.set(false)}
+              />
+            </View>
+          ) : null}
+          <View class="border border-border bg-card rounded-[24px] shadow-sm px-2 pb-2 gap-1" style={{ minHeight: 92 }}>
+            <View class="px-2 pt-3.5 gap-1">
+            {props.queued.length ? (
+              <View class="flex-row flex-wrap gap-1.5 pb-1">
+                {props.queued.map((q) => (
+                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
+                    <Icon name="history" size={12} />
+                    <Button
+                      class="rounded hover:bg-accent px-1"
+                      accessibilityLabel={t("Edit queued message")}
+                      onPress={() => props.onEditQueued(q)}
+                    >
+                      <Text class="text-xs text-foreground">{q.text}</Text>
+                    </Button>
+                    <Button
+                      class="size-5 items-center justify-center rounded hover:bg-accent"
+                      accessibilityLabel={t("Remove queued message")}
+                      onPress={() => props.onDequeue(q.id)}
+                    >
+                      <Icon name="x" size={11} />
+                    </Button>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {props.attachments.length ? (
+              <View class="flex-row flex-wrap gap-1.5 pb-1">
+                {props.attachments.map((a) => (
+                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
+                    <Icon name="paperclip" size={12} />
+                    <Text class="text-xs text-foreground">{a.name}</Text>
+                    <Text class="text-[11px] text-muted-foreground">
+                      {formatBytes(a.size)}
+                    </Text>
+                    <Button
+                      class="size-5 items-center justify-center rounded hover:bg-accent"
+                      accessibilityLabel={t("Remove attachment")}
+                      onPress={() =>
+                        props.onAttachmentsChange(
+                          props.attachments.filter((x) => x !== a),
+                        )
+                      }
+                    >
+                      <Icon name="x" size={11} />
+                    </Button>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+            {dictError() ? (
+              <Text class="text-xs text-warning-foreground px-1">
+                {dictError()}
+              </Text>
+            ) : null}
+            <Input
+              testID="composer-input"
+              value={props.draft}
+              onChange={(e) => props.onDraftChange(e.value)}
+              onSubmit={() => send()}
+              onFocus={() => composerFocused.set(true)}
+              onBlur={() => composerFocused.set(false)}
+              submitBehavior={
+                props.sendShortcut === "mod-enter" ||
+                (props.sendShortcut === "mod-enter-multiline" &&
+                  /[\r\n]/.test(props.draft))
+                  ? "newline"
+                  : "submit"
+              }
+              multiline
+              placeholder={t("Ask anything. @ files, $ skills, / commands")}
+              class="text-[15px] min-h-7"
+              style={{
+                fontFamily: props.promptFontFamily,
+                fontSize: props.promptFontSize,
+              }}
+            />
+            </View>
+            <View class="flex-row items-center h-8">
+              <IconButton
+                icon="paperclip"
+                label={t("Attach file")}
+                onPress={() => {
+                  void (async () => {
+                    try {
+                      const picked = await Picker.pickFiles({
+                        multiple: true,
+                        maxSize: 20 * 1024 * 1024,
+                      });
+                      const items: AttachmentInput[] = [];
+                      for (const f of picked) {
+                        let dataUrl: string | undefined;
+                        let textContent: string | undefined;
+                        if (f.file) {
+                          const bytes = new Uint8Array(
+                            await f.file.arrayBuffer(),
+                          );
+                          if (isTextAttachment(f.type, f.name)) {
+                            try {
+                              textContent = new TextDecoder().decode(bytes);
+                            } catch {}
+                          }
+                          dataUrl =
+                            "data:" + f.type + ";base64," + bytesToBase64(bytes);
+                        }
+                        items.push({
+                          name: f.name,
+                          mime: f.type,
+                          size: f.size,
+                          dataUrl,
+                          textContent,
+                        });
+                      }
+                      if (items.length) {
+                        props.onAttachmentsChange([
+                          ...props.attachments,
+                          ...items,
+                        ]);
+                      }
+                    } catch {
+                      // picker unavailable/cancelled: no-op
+                    }
+                  })();
+                }}
+              />
+              <View class="flex-1" />
+              <View class="flex-row items-center gap-1 px-1">
+                {props.lastUsage ? (
+                  <Text
+                    class="text-xs tabular-nums text-muted-foreground px-1"
+                    accessibilityLabel={t("Context usage")}
+                  >
+                    {formatTokenCount(props.lastUsage.input + props.lastUsage.cacheRead) + " in · " + formatTokenCount(props.lastUsage.output) + " out"}
+                  </Text>
+                ) : null}
+                <Button
+                  class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
+                  accessibilityLabel={t("Model picker")}
+                  onPress={() => pickerOpen.set(!pickerOpen())}
+                >
+                  {brandIconName(props.modelSelection?.providerID ?? "") ? (
+                    <Icon
+                      name={brandIconName(props.modelSelection?.providerID ?? "")!}
+                      size={16}
+                      scheme={props.scheme ?? colorScheme()}
+                    />
+                  ) : (
+                    <Icon name="asterisk" size={16} color="#c2410c" />
+                  )}
+                  <Text class="text-sm text-foreground">{props.modelLabel}</Text>
+                  {props.effortLabel && props.effortDisplay !== "bars" ? (
+                    <Text class="text-sm text-muted-foreground">{props.effortLabel}</Text>
+                  ) : null}
+                </Button>
+                {props.effortDisplay !== "label" && props.effortBars ? (
+                  <View class="flex-row items-end gap-[3px] px-1">
+                    {Array.from({ length: props.effortBars.count }, (_, i) => {
+                      const bars = props.effortBars!;
+                      const maxBar = 12;
+                      const step = Math.max(1, Math.round(maxBar / 2 / Math.max(bars.count - 1, 1)));
+                      const h = Math.max(2, maxBar - (bars.count - 1 - i) * step);
+                      return (
+                        <View
+                          class={`w-[3px] rounded-full ${i < bars.filled ? "bg-foreground/70" : "bg-foreground/25"}`}
+                          style={{ height: h }}
+                        />
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+              <IconButton
+                icon="mic"
+                label={dictating() ? t("Stop dictation") : t("Dictate")}
+                color={dictating() ? "#dc2626" : undefined}
+                onPress={micPress}
+                onPressDown={micPressDown}
+                onPressUp={micPressUp}
+              />
+              <View class="flex-row items-center gap-1.5">
+                <Button
+                  class={`size-8 items-center justify-center rounded-full ${
+                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "" : "bg-foreground/12"
+                  }`}
+                  style={
+                    props.draft.trim().length > 0 || props.attachments.length > 0
+                      ? { backgroundImage: "linear-gradient(180deg, #38bdf8 0%, #2563eb 100%)" }
+                      : undefined
+                  }
+                  accessibilityLabel={t("Send message")}
+                  onPress={() => send()}
+                >
+                  <Icon
+                    name="arrow-up"
+                    size={14}
+                    color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
+                  />
+                </Button>
+                {props.thread.status === "running" ? (
+                  <Button
+                  class="size-8 items-center justify-center rounded-full"
+                  style={{ backgroundColor: "#ef4444" }}
+                  accessibilityLabel={stopping() ? t("Stopping") : t("Stop generation")}
+                  onPress={() => {
+                    stopping.set(true);
+                    props.onStop();
+                  }}
+                >
+                  <Icon name="stop-square" size={12} />
+                </Button>
+                ) : null}
+              </View>
+            </View>
+          </View>
+          <View class="flex-row items-center gap-4 px-1 pt-1">
+            <View class="flex-row items-center gap-1.5">
+              <Icon name="folder" size={12} />
+              <Text class="text-xs text-muted-foreground">
+                {(props.workspacePath ?? "").split("/").filter(Boolean).pop() || t("Current checkout")}
+              </Text>
+            </View>
+            {props.thread.branch ? (
+              <View class="flex-row items-center gap-1.5">
+                <Icon name="git-branch" size={12} />
+                <Text class="text-xs text-muted-foreground">{props.thread.branch}</Text>
+              </View>
+            ) : null}
+            <View class="flex-1" />
+            {props.composerContext ? (
+              <View class="flex-row items-center gap-1.5">
+                <Icon name="file-diff" size={12} />
+                <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
+                  +{diffStats(props.diffText).additions}
+                </Text>
+                <Text class="text-xs font-medium" style={{ color: "#dc2626" }}>
+                  -{diffStats(props.diffText).deletions}
+                </Text>
+              </View>
+            ) : null}
+            <Button
+              class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+              accessibilityLabel={t(PERMISSION_MODE_LABELS[props.permissionMode])}
+              onPress={() => {
+                const modes = ["supervised", "auto-edits", "full"] as const;
+                const idx = modes.indexOf(props.permissionMode);
+                props.onPermissionMode(modes[(idx + 1) % modes.length]);
+              }}
+            >
+              <Icon name="shield" size={12} />
+              <Text class="text-xs text-muted-foreground">
+                {t(PERMISSION_MODE_LABELS[props.permissionMode])}
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </View>
+  );
   return (
     <View class="flex-1 bg-background">
       <View class="h-[52px] flex-row items-center gap-2 px-3">
@@ -754,6 +1140,23 @@ export function ThreadView(props: {
           onPress={props.onToggleRightPanel}
         />
       </View>
+      {props.thread.messages.length === 0 ? (
+        <View class="flex-1 items-center justify-center px-6">
+          <View class="w-full gap-5" style={{ maxWidth: props.chatMaxWidth }}>
+            <View class="items-center gap-2">
+              <Text class="text-[28px] font-medium text-foreground">
+                {t("What should we build?")}
+              </Text>
+              <Text class="text-base text-foreground">{props.project.name}</Text>
+              <Text class="text-sm text-muted-foreground">
+                {t("or start without a project")}
+              </Text>
+            </View>
+{composerBlock}
+          </View>
+        </View>
+      ) : (
+        <>
       <View selectable class="flex-1">
       <List
         class="flex-1 w-full"
@@ -1093,365 +1496,9 @@ export function ThreadView(props: {
         )}
       </List>
       </View>
-      <View class="px-6 pb-5 pt-2">
-        <View
-          class="w-full self-center gap-2"
-          style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
-        >
-          {slashOf() !== null &&
-          (slashMatches().length || slashSkillMatches().length) ? (
-            <View
-              style={{
-                position: "absolute",
-                left: 0,
-                bottom: "100%",
-                marginBottom: 8,
-                zIndex: 31,
-              }}
-            >
-              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {slashMatches().map((c) => (
-                  <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
-                    accessibilityLabel={"/" + c.name}
-                    onPress={() => props.onDraftChange("/" + c.name + " ")}
-                  >
-                    <Text class="text-sm font-medium text-foreground">
-                      {"/" + c.name}
-                    </Text>
-                    {c.description ? (
-                      <Text class="flex-1 text-xs text-muted-foreground">
-                        {c.description}
-                      </Text>
-                    ) : null}
-                  </Button>
-                ))}
-                {slashSkillMatches().map((s) => (
-                  <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
-                    accessibilityLabel={"$" + s.id}
-                    onPress={() => insertSkill(s.id)}
-                  >
-                    <Text class="text-sm font-medium text-foreground">
-                      {"$" + s.id}
-                    </Text>
-                    {s.description ? (
-                      <Text class="flex-1 text-xs text-muted-foreground">
-                        {s.description}
-                      </Text>
-                    ) : null}
-                  </Button>
-                ))}
-              </View>
-            </View>
-          ) : null}
-          {skillOf() !== null && skillMatches().length ? (
-            <View
-              style={{
-                position: "absolute",
-                left: 0,
-                bottom: "100%",
-                marginBottom: 8,
-                zIndex: 31,
-              }}
-            >
-              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {skillMatches().map((s) => (
-                  <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
-                    accessibilityLabel={"$" + s.id}
-                    onPress={() => insertSkill(s.id)}
-                  >
-                    <Text class="text-sm font-medium text-foreground">
-                      {"$" + s.id}
-                    </Text>
-                    {s.description ? (
-                      <Text class="flex-1 text-xs text-muted-foreground">
-                        {s.description}
-                      </Text>
-                    ) : null}
-                  </Button>
-                ))}
-              </View>
-            </View>
-          ) : null}
-          {mentionOf() && mentionFiles().length ? (
-            <View
-              style={{
-                position: "absolute",
-                left: 0,
-                bottom: "100%",
-                marginBottom: 8,
-                zIndex: 31,
-              }}
-            >
-              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {mentionFiles().map((path) => (
-                  <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
-                    accessibilityLabel={path}
-                    onPress={() => insertMention(path)}
-                  >
-                    <Icon name="file-diff" size={13} />
-                    <Text class="flex-1 text-sm text-foreground">{path}</Text>
-                  </Button>
-                ))}
-              </View>
-            </View>
-          ) : null}
-          {pickerOpen() ? (
-            <View
-              style={{
-                position: "absolute",
-                right: 0,
-                bottom: "100%",
-                marginBottom: 8,
-                zIndex: 30,
-              }}
-            >
-              <ModelPicker
-                selected={props.modelSelection}
-                scheme={props.scheme}
-                favorites={props.favorites}
-                permissionMode={props.permissionMode}
-                onSelect={(sel) => props.onSelectModel(sel)}
-                onToggleFavorite={(key) => props.onToggleFavorite(key)}
-                onPermissionMode={(mode) => props.onPermissionMode(mode)}
-                onClose={() => pickerOpen.set(false)}
-              />
-            </View>
-          ) : null}
-          <View class="border border-border bg-card rounded-2xl shadow-sm px-2 pb-2 gap-1">
-            <View class="px-2 pt-3.5 gap-1">
-            {props.queued.length ? (
-              <View class="flex-row flex-wrap gap-1.5 pb-1">
-                {props.queued.map((q) => (
-                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
-                    <Icon name="history" size={12} />
-                    <Button
-                      class="rounded hover:bg-accent px-1"
-                      accessibilityLabel={t("Edit queued message")}
-                      onPress={() => props.onEditQueued(q)}
-                    >
-                      <Text class="text-xs text-foreground">{q.text}</Text>
-                    </Button>
-                    <Button
-                      class="size-5 items-center justify-center rounded hover:bg-accent"
-                      accessibilityLabel={t("Remove queued message")}
-                      onPress={() => props.onDequeue(q.id)}
-                    >
-                      <Icon name="x" size={11} />
-                    </Button>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            {props.attachments.length ? (
-              <View class="flex-row flex-wrap gap-1.5 pb-1">
-                {props.attachments.map((a) => (
-                  <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
-                    <Icon name="paperclip" size={12} />
-                    <Text class="text-xs text-foreground">{a.name}</Text>
-                    <Text class="text-[11px] text-muted-foreground">
-                      {formatBytes(a.size)}
-                    </Text>
-                    <Button
-                      class="size-5 items-center justify-center rounded hover:bg-accent"
-                      accessibilityLabel={t("Remove attachment")}
-                      onPress={() =>
-                        props.onAttachmentsChange(
-                          props.attachments.filter((x) => x !== a),
-                        )
-                      }
-                    >
-                      <Icon name="x" size={11} />
-                    </Button>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            {dictError() ? (
-              <Text class="text-xs text-warning-foreground px-1">
-                {dictError()}
-              </Text>
-            ) : null}
-            <Input
-              testID="composer-input"
-              value={props.draft}
-              onChange={(e) => props.onDraftChange(e.value)}
-              onSubmit={() => send()}
-              onFocus={() => composerFocused.set(true)}
-              onBlur={() => composerFocused.set(false)}
-              submitBehavior={
-                props.sendShortcut === "mod-enter" ||
-                (props.sendShortcut === "mod-enter-multiline" &&
-                  /[\r\n]/.test(props.draft))
-                  ? "newline"
-                  : "submit"
-              }
-              multiline
-              placeholder={t("Ask anything. @ files, $ skills, / commands")}
-              class="text-[15px] min-h-7"
-              style={{
-                fontFamily: props.promptFontFamily,
-                fontSize: props.promptFontSize,
-              }}
-            />
-            </View>
-            <View class="flex-row items-center h-8">
-              <IconButton
-                icon="paperclip"
-                label={t("Attach file")}
-                onPress={() => {
-                  void (async () => {
-                    try {
-                      const picked = await Picker.pickFiles({
-                        multiple: true,
-                        maxSize: 20 * 1024 * 1024,
-                      });
-                      const items: AttachmentInput[] = [];
-                      for (const f of picked) {
-                        let dataUrl: string | undefined;
-                        let textContent: string | undefined;
-                        if (f.file) {
-                          const bytes = new Uint8Array(
-                            await f.file.arrayBuffer(),
-                          );
-                          if (isTextAttachment(f.type, f.name)) {
-                            try {
-                              textContent = new TextDecoder().decode(bytes);
-                            } catch {}
-                          }
-                          dataUrl =
-                            "data:" + f.type + ";base64," + bytesToBase64(bytes);
-                        }
-                        items.push({
-                          name: f.name,
-                          mime: f.type,
-                          size: f.size,
-                          dataUrl,
-                          textContent,
-                        });
-                      }
-                      if (items.length) {
-                        props.onAttachmentsChange([
-                          ...props.attachments,
-                          ...items,
-                        ]);
-                      }
-                    } catch {
-                      // picker unavailable/cancelled: no-op
-                    }
-                  })();
-                }}
-              />
-              <View class="flex-1" />
-              <View class="flex-row items-center gap-1 px-1">
-                {props.lastUsage ? (
-                  <Text
-                    class="text-xs tabular-nums text-muted-foreground px-1"
-                    accessibilityLabel={t("Context usage")}
-                  >
-                    {formatTokenCount(props.lastUsage.input + props.lastUsage.cacheRead) + " in · " + formatTokenCount(props.lastUsage.output) + " out"}
-                  </Text>
-                ) : null}
-                <Button
-                  class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
-                  accessibilityLabel={t("Model picker")}
-                  onPress={() => pickerOpen.set(!pickerOpen())}
-                >
-                  {brandIconName(props.modelSelection?.providerID ?? "") ? (
-                    <Icon
-                      name={brandIconName(props.modelSelection?.providerID ?? "")!}
-                      size={16}
-                      scheme={props.scheme ?? colorScheme()}
-                    />
-                  ) : (
-                    <Icon name="asterisk" size={16} color="#c2410c" />
-                  )}
-                  <Text class="text-sm text-foreground">{props.modelLabel}</Text>
-                </Button>
-                {props.thread.status === "running" &&
-                props.effortLabel ? (
-                  <Text class="text-sm text-muted-foreground">{props.effortLabel}</Text>
-                ) : props.effortDisplay !== "label" && props.effortBars ? (
-                  <View class="flex-row items-end gap-[3px] px-1">
-                    {Array.from({ length: props.effortBars.count }, (_, i) => {
-                      const bars = props.effortBars!;
-                      const maxBar = 12;
-                      const step = Math.max(1, Math.round(maxBar / 2 / Math.max(bars.count - 1, 1)));
-                      const h = Math.max(2, maxBar - (bars.count - 1 - i) * step);
-                      return (
-                        <View
-                          class={`w-[3px] rounded-full ${i < bars.filled ? "bg-foreground/70" : "bg-foreground/25"}`}
-                          style={{ height: h }}
-                        />
-                      );
-                    })}
-                  </View>
-                ) : null}
-              </View>
-              <IconButton
-                icon="mic"
-                label={dictating() ? t("Stop dictation") : t("Dictate")}
-                color={dictating() ? "#dc2626" : undefined}
-                onPress={micPress}
-                onPressDown={micPressDown}
-                onPressUp={micPressUp}
-              />
-              <View class="flex-row items-center gap-1.5">
-                <Button
-                  class={`size-8 items-center justify-center rounded-full ${
-                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-foreground/12"
-                  }`}
-                  accessibilityLabel={t("Send message")}
-                  onPress={() => send()}
-                >
-                  <Icon
-                    name="arrow-up"
-                    size={14}
-                    color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
-                  />
-                </Button>
-                {props.thread.status === "running" ? (
-                  <Button
-                  class="size-8 items-center justify-center rounded-full"
-                  style={{ backgroundColor: "#ef4444" }}
-                  accessibilityLabel={stopping() ? t("Stopping") : t("Stop generation")}
-                  onPress={() => {
-                    stopping.set(true);
-                    props.onStop();
-                  }}
-                >
-                  <Icon name="stop-square" size={12} />
-                </Button>
-                ) : null}
-              </View>
-            </View>
-          </View>
-          {props.composerContext ? (
-            <View class="flex-row items-center gap-4 px-1 pt-1">
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="git-branch" size={12} />
-                <Text class="text-xs text-muted-foreground">{props.thread.branch}</Text>
-              </View>
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="folder" size={12} />
-                <Text class="text-xs text-muted-foreground">{props.project.path}</Text>
-              </View>
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="file-diff" size={12} />
-                <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
-                  +{diffStats(props.diffText).additions}
-                </Text>
-                <Text class="text-xs font-medium" style={{ color: "#dc2626" }}>
-                  -{diffStats(props.diffText).deletions}
-                </Text>
-              </View>
-            </View>
-          ) : null}
-        </View>
-      </View>
+          {composerBlock}
+        </>
+      )}
       {terminalOpen() ? (
         // Bottom drawer under the composer, full pane width
         // (original ThreadTerminalDrawer: default height 280,

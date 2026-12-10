@@ -35,23 +35,74 @@ function DetailRow(props: {
 }
 
 /** The thread-details popover: a floating card over the chat, top-right. */
+const EDITOR_APPS = [
+  { name: "Zed", app: "Zed" },
+  { name: "VS Code", app: "Visual Studio Code" },
+  { name: "Sublime Text", app: "Sublime Text" },
+  { name: "Terminal", app: "Terminal" },
+] as const;
+
 export function DetailsCard(props: {
   project: Project;
+  machineName: string;
+  editorPath: string;
+  onOpenEditor: (app: string) => void;
+  onOpenFiles: () => void;
   branch: string;
   prs: string[];
   diffText: string;
   onOpenDiff: () => void;
-  onArchive?: () => void;
   gitQuickAction: GitQuickAction;
   gitMenuItems: { id: GitActionId; label: GitQuickAction["label"]; disabled: boolean }[];
   onGitAction: (id: GitActionId) => void;
   onGitQuickPress: () => void;
 }) {
   const prsExpanded = signal(true);
+  const machineExpanded = signal(false);
   return (
     <View class="border border-border bg-card rounded-2xl shadow-md px-1.5 py-1.5 gap-0.5">
-      <DetailRow icon="monitor-dot" label={props.project.name} />
-      <DetailRow icon="square-arrow-out-up-right" label={t("Open in editor")} chevron />
+      <View class="flex-row items-center gap-2.5 rounded-md px-2 h-8">
+        <Icon name="monitor" size={15} />
+        <Text class="flex-1 text-sm text-foreground">{props.machineName}</Text>
+        <Button
+          class="size-7 items-center justify-center rounded-md hover:bg-accent"
+          accessibilityLabel={t("Open files")}
+          onPress={props.onOpenFiles}
+        >
+          <Icon name="folder" size={14} />
+        </Button>
+        <Button
+          class="size-7 items-center justify-center rounded-md hover:bg-accent"
+          accessibilityLabel={machineExpanded() ? t("Collapse") : t("Expand")}
+          onPress={() => machineExpanded.set(!machineExpanded())}
+        >
+          <Icon name={machineExpanded() ? "chevron-up" : "chevron-down"} size={14} />
+        </Button>
+      </View>
+      {machineExpanded() ? (
+        <Text class="px-2 pb-1 text-xs text-muted-foreground">{props.editorPath || props.project.path}</Text>
+      ) : null}
+      <Menu
+        trigger={
+          <View class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent">
+            <Icon name="square-arrow-out-up-right" size={15} />
+            <Text class="flex-1 text-sm text-foreground">
+              {t("Open in %{editor}", { editor: "Zed" })}
+            </Text>
+            <Icon name="chevron-down" size={14} />
+          </View>
+        }
+        popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
+      >
+        {EDITOR_APPS.map((editor) => (
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => props.onOpenEditor(editor.app)}
+          >
+            <Text>{t(editor.name)}</Text>
+          </MenuItem>
+        ))}
+      </Menu>
       <DetailRow icon="plus" label={t("Add project script")} />
       <View class="border-t border-border/60 my-1.5" />
       <DetailRow icon="git-branch" label={props.branch} chevron />
@@ -88,7 +139,7 @@ export function DetailsCard(props: {
               class="size-8 items-center justify-center rounded-md hover:bg-accent"
               accessibilityLabel={t("Git action options")}
             >
-              <Icon name="ellipsis" size={15} />
+              <Icon name="chevron-down" size={15} />
             </View>
           }
           popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-lg"
@@ -125,16 +176,6 @@ export function DetailsCard(props: {
           -{diffStats(props.diffText).deletions}
         </Text>
       </Button>
-      {props.onArchive ? (
-        <Button
-          class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
-          accessibilityLabel={t("Archive")}
-          onPress={props.onArchive}
-        >
-          <Icon name="archive" size={15} />
-          <Text class="text-sm text-foreground">{t("Archive")}</Text>
-        </Button>
-      ) : null}
     </View>
   );
 }

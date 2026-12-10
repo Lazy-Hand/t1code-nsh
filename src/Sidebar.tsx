@@ -1,6 +1,6 @@
 import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View } from "nsh";
 import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
-import type { BotRecord, SnoozePresetSetting } from "./persistence";
+import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import type { Project, Thread } from "./data";
@@ -152,6 +152,11 @@ export function Sidebar(props: {
   onPinGroup: (id: string, pinned: boolean) => void;
   onSettleGroup: (id: string, settled: boolean) => void;
   onNewThreadInGroup: (group: { id: string; name: string }, projectId: string) => void;
+  workingShelfEnabled: boolean;
+  navigationEntries: NavigationEntries;
+  onOpenPullRequests: () => void;
+  onOpenIssues: () => void;
+  onOpenUsage: () => void;
   bots: BotRecord[];
   onOpenBotHomeChat: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
@@ -176,6 +181,7 @@ export function Sidebar(props: {
   const renameDraft = signal("");
   const settledOpen = signal(false);
   const snoozedOpen = signal(false);
+  const workingOpen = signal(true);
   const botsOpen = signal(true);
   const collapsedBotSlugs = signal<string[]>([]);
   const filteredThreads = (): Thread[] => {
@@ -195,8 +201,15 @@ export function Sidebar(props: {
   const visibleThreads = (): Thread[] =>
     byPinned(
       filteredThreads().filter(
-        (t) => !t.settled && !isThreadSnoozed(t, Date.now()),
+        (t) =>
+          !t.settled &&
+          !isThreadSnoozed(t, Date.now()) &&
+          !(props.workingShelfEnabled && (t.status === "running" || t.status === "waiting")),
       ),
+    );
+  const workingThreads = (): Thread[] =>
+    byPinned(
+      filteredThreads().filter((t) => t.status === "running" || t.status === "waiting"),
     );
   const snoozedThreads = (): Thread[] =>
     byPinned(filteredThreads().filter((t) => isThreadSnoozed(t, Date.now())));
@@ -790,6 +803,11 @@ export function Sidebar(props: {
                   )
               : []}
           </View>
+          {props.workingShelfEnabled && workingOpen()
+            ? buildSidebarBlocks(workingThreads()).map((b) =>
+                b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+              )
+            : []}
           {snoozedOpen()
             ? buildSidebarBlocks(snoozedThreads()).map((b) =>
                 b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
@@ -808,6 +826,20 @@ export function Sidebar(props: {
             {props.agentNote}
           </Text>
         </View>
+      ) : null}
+      {props.workingShelfEnabled ? (
+        <Button
+          class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
+          accessibilityLabel={t("Working")}
+          onPress={() => workingOpen.set(!workingOpen())}
+        >
+          <Text class="text-xs font-medium text-muted-foreground">{t("Working")}</Text>
+          <View class="flex-1" />
+          <Text class="text-xs tabular-nums text-muted-foreground">
+            {props.threads.filter((t) => t.status === "running" || t.status === "waiting").length}
+          </Text>
+          <Icon name={workingOpen() ? "chevron-down" : "chevron-right"} size={12} />
+        </Button>
       ) : null}
       <Button
         class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
@@ -836,6 +868,15 @@ export function Sidebar(props: {
       <View class="flex-row items-center gap-1 px-2 pt-1 pb-2">
         <IconButton icon="settings" label={t("Settings")} onPress={props.onOpenSettings} />
         <IconButton icon="bot" label={t("Bots")} onPress={props.onOpenBots} />
+        {props.navigationEntries.pullRequests ? (
+          <IconButton icon="git-pull-request" label={t("Pull requests")} onPress={props.onOpenPullRequests} />
+        ) : null}
+        {props.navigationEntries.issues ? (
+          <IconButton icon="info" label={t("Issues")} onPress={props.onOpenIssues} />
+        ) : null}
+        {props.navigationEntries.usage ? (
+          <IconButton icon="chart-column" label={t("Usage")} onPress={props.onOpenUsage} />
+        ) : null}
       </View>
     </View>
   );

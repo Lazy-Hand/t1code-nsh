@@ -58,6 +58,7 @@ import type {
   SnapShotSettings,
   WorktreeCleanupRules,
   WorktreeSettings,
+  NavigationEntries,
 } from "./persistence";
 import type { Thread } from "./data";
 import {
@@ -142,10 +143,10 @@ const SECTIONS: NavEntry[] = [
   { id: "general", label: "General", icon: "settings-2" },
   { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "chat", label: "Chat", icon: "message-square-text" },
-  { id: "diffs", label: "Diffs", icon: "file-diff" },
+  { id: "diffs", label: "Diffs & pull requests", icon: "file-diff" },
   { id: "keybindings", label: "Keybindings", icon: "keyboard" },
   { id: "voice", label: "Voice", icon: "mic" },
-  { id: "snap-shot", label: "Snap-shot", icon: "camera" },
+  { id: "snap-shot", label: "SnapShots", icon: "camera" },
   { id: "providers", label: "Providers", icon: "bot", group: "Agents" },
   { id: "bots", label: "Bots", icon: "bot" },
   { id: "tools", label: "Tools", icon: "plug" },
@@ -154,16 +155,15 @@ const SECTIONS: NavEntry[] = [
   { id: "devices", label: "Devices", icon: "smartphone" },
   { id: "scheduled-tasks", label: "Scheduled tasks", icon: "calendar-clock" },
   { id: "projects", label: "Projects", icon: "panels-top-left", group: "Code" },
-  { id: "source-control", label: "Source control", icon: "git-branch" },
+  { id: "source-control", label: "Source control & issues", icon: "git-branch" },
   { id: "worktrees", label: "Worktrees", icon: "folder-tree" },
-  { id: "connections", label: "Connections", icon: "server", group: "Connection" },
-  { id: "access", label: "Access", icon: "shield-check" },
+  { id: "connections", label: "Environments", icon: "server", group: "Connections" },
+  { id: "access", label: "Sharing & access", icon: "shield-check" },
   { id: "secrets", label: "Secrets", icon: "key-round" },
-  { id: "diagnostics", label: "Diagnostics", icon: "wrench" },
   { id: "maintenance", label: "Maintenance", icon: "wrench" },
   { id: "labs", label: "Labs", icon: "flask-conical" },
-  { id: "archived", label: "Archived threads", icon: "archive" },
   { id: "about", label: "About", icon: "info" },
+  { id: "archived", label: "Archive", icon: "archive" },
 ];
 
 function SegmentedOption(props: {
@@ -512,6 +512,7 @@ export function SettingsView(props: {
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
+  onRestoreAppearanceDefaults: () => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
   onDeleteSecretProvider: (id: string) => void;
@@ -752,6 +753,7 @@ export function SettingsView(props: {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -815,6 +817,7 @@ export function SettingsView(props: {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -908,6 +911,7 @@ type SettingsContentProps = {
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
+  onRestoreAppearanceDefaults: () => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
   onDeleteSecretProvider: (id: string) => void;
@@ -3190,6 +3194,57 @@ const renderTools = () => {
   );
 };
 const deleteArmedId = signal<string | null>(null);
+const schemeSketch = (kind: "system" | "light" | "dark") => {
+  const bar = (dark: boolean, w: number) => (
+    <View
+      class="rounded-full"
+      style={{ height: 6, width: w, backgroundColor: dark ? "#3f3f46" : "#e4e4e7" }}
+    />
+  );
+  const pane = (dark: boolean) => (
+    <View
+      class="flex-1 flex-row"
+      style={{ backgroundColor: dark ? "#09090b" : "#ffffff" }}
+    >
+      <View
+        class="gap-1.5 p-2"
+        style={{ width: "32%", backgroundColor: dark ? "#27272a" : "#fafafa" }}
+      >
+        {bar(dark, 26)}
+        {bar(dark, 32)}
+        {bar(dark, 22)}
+      </View>
+      <View class="flex-1 gap-1.5 p-2">
+        {bar(dark, 18)}
+        {bar(dark, 34)}
+        {bar(dark, 28)}
+        <View class="flex-1" />
+        <View
+          class="flex-row items-center justify-end rounded-full border px-1.5 py-1"
+          style={{ borderColor: dark ? "#3f3f46" : "#e4e4e7" }}
+        >
+          <View class="rounded-full" style={{ width: 10, height: 10, backgroundColor: "#2563eb" }} />
+        </View>
+      </View>
+    </View>
+  );
+  return kind === "system" ? (
+    <View class="flex-row" style={{ height: 92 }}>
+      {pane(false)}
+      {pane(true)}
+    </View>
+  ) : (
+    <View style={{ height: 92 }}>{pane(kind === "dark")}</View>
+  );
+};
+const APPEARANCE_THEMES = [
+  { name: "T3 Code", accent: "indigo" },
+  { name: "T3 Chat", accent: "pink" },
+  { name: "Grove", accent: "green" },
+  { name: "Ocean", accent: "blue" },
+  { name: "Ember", accent: "orange" },
+  { name: "Iris", accent: "violet" },
+] as const;
 const secretProviderUsesFor = (entry: SecretProviderEntry): string[] => {
   const classified = classifySecretProvider(entry);
   if (classified.kind !== "one_password") return [];
@@ -5351,14 +5406,16 @@ const renderProjects = () => {
             <Text class="flex-1 text-sm font-medium text-foreground">
               {activeLabel()}
             </Text>
-            <Button
-              class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
-              accessibilityLabel={props.language ? t("Restore defaults") : t("Restore defaults")}
-              onPress={props.onRestoreDefaults}
-            >
-              <Icon name="rotate-ccw" size={13} />
-              <Text class="text-xs text-foreground">{props.language ? t("Restore defaults") : t("Restore defaults")}</Text>
-            </Button>
+            {section() === "general" ? (
+              <Button
+                class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
+                accessibilityLabel={t("Restore device defaults")}
+                onPress={props.onRestoreDefaults}
+              >
+                <Icon name="rotate-ccw" size={13} />
+                <Text class="text-xs text-foreground">{t("Restore device defaults")}</Text>
+              </Button>
+            ) : null}
             <Button
               class="size-8 items-center justify-center rounded-md hover:bg-accent"
               accessibilityLabel={t("Close settings")}
@@ -5454,34 +5511,6 @@ const renderProjects = () => {
                       />
                     </View>
                   </SettingRow>
-                  <SettingRow
-                    label={t("Confirm thread deletion")}
-                    description={t("Ask before deleting a thread and its chat history.")}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.general.confirmThreadDelete}
-                        accessibilityLabel={t("Confirm thread deletion")}
-                        onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
-                      />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Confirm thread archiving")}
-                    description={t("Ask before archiving a thread.")}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.general.confirmThreadArchive}
-                        accessibilityLabel={t("Confirm thread archiving")}
-                        onChange={(e) => props.onGeneralChange({ confirmThreadArchive: e.checked })}
-                      />
-                    </View>
-                  </SettingRow>
                 </View>
               </View>
               <View class="gap-3">
@@ -5509,6 +5538,127 @@ const renderProjects = () => {
                               : "separate",
                           })
                         }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Navigation entries")}
+                    description={t(
+                      "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
+                    )}
+                  >
+                    <View class="flex-row items-center gap-1.5">
+                      {(
+                        [
+                          ["pullRequests", t("Pull requests")],
+                          ["issues", t("Issues")],
+                          ["usage", t("Usage")],
+                        ] as [keyof NavigationEntries, string][]
+                      ).map(([key, label]) => (
+                        <Button
+                          class={`h-7 px-2 items-center justify-center rounded-full ${props.general.navigationEntries[key] ? "bg-primary" : "border border-border"}`}
+                          accessibilityLabel={label}
+                          onPress={() =>
+                            props.onGeneralChange({
+                              navigationEntries: {
+                                ...props.general.navigationEntries,
+                                [key]: !props.general.navigationEntries[key],
+                              },
+                            })
+                          }
+                        >
+                          <Text class={`text-xs ${props.general.navigationEntries[key] ? "text-primary-foreground" : "text-foreground"}`}>
+                            {label}
+                          </Text>
+                        </Button>
+                      ))}
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Project order")}
+                    description={t(
+                      "Order of projects in the sidebar project picker and command palette.",
+                    )}
+                  >
+                    <MiniSelect
+                      value={props.general.sidebarProjectSortOrder}
+                      options={[
+                        { value: "updated_at", label: t("Last user message") },
+                        { value: "created_at", label: t("Created") },
+                        { value: "manual", label: t("Manual") },
+                      ]}
+                      accessibilityLabel={t("Project order")}
+                      onChange={(v) =>
+                        props.onGeneralChange({
+                          sidebarProjectSortOrder:
+                            v === "created_at" || v === "manual" ? v : "updated_at",
+                        })
+                      }
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Working section")}
+                    description={t(
+                      "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you.",
+                    )}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.sidebarWorkingShelfEnabled}
+                        accessibilityLabel={t("Working section")}
+                        onChange={(e) => props.onGeneralChange({ sidebarWorkingShelfEnabled: e.checked })}
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
+                  {t("Confirmations")}
+                </Text>
+                <View class="border border-border rounded-lg px-4">
+                  <SettingRow
+                    first
+                    label={t("Delete confirmation")}
+                    description={t("Ask before deleting a thread and its chat history.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmThreadDelete}
+                        accessibilityLabel={t("Delete confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Archive confirmation")}
+                    description={t("Ask before archiving a thread.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmThreadArchive}
+                        accessibilityLabel={t("Archive confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadArchive: e.checked })}
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Unpin confirmation")}
+                    description={t("Ask before unpinning a thread from the pinned section.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmThreadUnpin}
+                        accessibilityLabel={t("Unpin confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadUnpin: e.checked })}
                       />
                     </View>
                   </SettingRow>
@@ -6224,52 +6374,60 @@ const renderProjects = () => {
           ) : section() === "appearance" ? (
             <View class="gap-8">
               <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">{props.language ? t("Colors & themes") : t("Colors & themes")}</Text>
-                <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                  <SegmentedOption
-                    label={props.language ? t("System") : t("System")}
-                    selected={props.settings.mode === "system"}
-                    onPress={() => set({ mode: "system" })}
-                  />
-                  <SegmentedOption
-                    label={props.language ? t("Light") : t("Light")}
-                    selected={props.settings.mode === "light"}
-                    onPress={() => set({ mode: "light" })}
-                  />
-                  <SegmentedOption
-                    label={props.language ? t("Dark") : t("Dark")}
-                    selected={props.settings.mode === "dark"}
-                    onPress={() => set({ mode: "dark" })}
-                  />
+                <Text class="text-base font-semibold text-foreground">{t("Color scheme")}</Text>
+                <View class="flex-row gap-3">
+                  {(["system", "light", "dark"] as const).map((mode) => (
+                    <Button
+                      class={`flex-1 rounded-xl border-2 p-1.5 gap-1.5 ${props.settings.mode === mode ? "border-primary" : "border-border"}`}
+                      accessibilityLabel={t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
+                      onPress={() => set({ mode })}
+                    >
+                      <View class="rounded-lg overflow-hidden border border-border">{schemeSketch(mode)}</View>
+                      <Text class="text-sm text-foreground text-center">
+                        {t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
+                      </Text>
+                    </Button>
+                  ))}
                 </View>
-                <View class="flex-row items-center gap-3 pt-1">
-                  {ACCENTS.map((accent) => {
-                    const selected = props.settings.accent === accent.id;
-                    return (
-                      <Button
-                        class="rounded-full"
-                        accessibilityLabel={`${accent.label} accent`}
-                        onPress={() => set({ accent: accent.id })}
-                      >
-                        <View
-                          class={`rounded-full p-0.5 border-2 ${
-                            selected ? "border-foreground" : "border-transparent"
-                          }`}
-                        >
-                          <View
-                            class="size-7 rounded-full"
-                            style={{ backgroundColor: accent.light }}
-                          />
-                        </View>
-                      </Button>
-                    );
-                  })}
-                  <Text class="text-sm text-muted-foreground">
-                    {
-                      ACCENTS.find((a) => a.id === props.settings.accent)
-                        ?.label
-                    }
-                  </Text>
+                <View class="flex-row items-center gap-2 pt-1">
+                  <Text class="flex-1 text-base font-semibold text-foreground">{t("Themes")}</Text>
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Restore defaults")}
+                    onPress={props.onRestoreAppearanceDefaults}
+                  >
+                    <Icon name="rotate-ccw" size={13} />
+                    <Text class="text-sm text-foreground">{t("Restore defaults")}</Text>
+                  </Button>
+                </View>
+                <View class="gap-3">
+                  {[0, 2, 4].map((rowStart) => (
+                    <View class="flex-row gap-3">
+                      {APPEARANCE_THEMES.slice(rowStart, rowStart + 2).map((theme) => {
+                        const accent = ACCENTS.find((a) => a.id === theme.accent) ?? ACCENTS[0];
+                        const selected = props.settings.accent === theme.accent;
+                        return (
+                          <Button
+                            class={`flex-1 rounded-xl border-2 px-3 py-3 gap-2 ${selected ? "border-primary" : "border-border"}`}
+                            accessibilityLabel={t(theme.name)}
+                            onPress={() => set({ accent: theme.accent })}
+                          >
+                            <View class="flex-row items-center justify-center gap-2 py-1">
+                              <View
+                                class="size-11 rounded-full"
+                                style={{ backgroundImage: "radial-gradient(circle at 35% 35%, " + accent.light + " 0%, " + accent.light + " 55%, transparent 100%)" }}
+                              />
+                              <View
+                                class="size-11 rounded-full"
+                                style={{ backgroundImage: "radial-gradient(circle at 35% 35%, " + accent.dark + " 0%, " + accent.dark + " 55%, transparent 100%)" }}
+                              />
+                            </View>
+                            <Text class="text-sm text-foreground">{t(theme.name)}</Text>
+                          </Button>
+                        );
+                      })}
+                    </View>
+                  ))}
                 </View>
                 <View class="flex-row items-center gap-3 pt-1">
                   <Text class="text-sm text-foreground w-[110px]">{t("Diff colors")}</Text>
@@ -6302,6 +6460,7 @@ const renderProjects = () => {
                       value={props.settings.contrast}
                       min={50}
                       max={200}
+                      format={(v) => `${v}%`}
                       onChange={(v) => set({ contrast: v })}
                     />
                   </SettingRow>
@@ -6640,6 +6799,7 @@ function SettingsContentZh(props: SettingsContentProps) {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -6707,6 +6867,7 @@ function SettingsContentEn(props: SettingsContentProps) {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}

@@ -2765,3 +2765,132 @@ _version: 2
 "Remove provider":
   en: "Remove provider"
   zh: "移除提供方"
+"Diffs & pull requests":
+  en: "Diffs & pull requests"
+  zh: "Diff 与拉取请求"
+"Source control & issues":
+  en: "Source control & issues"
+  zh: "源代码控制与议题"
+"Environments":
+  en: "Environments"
+  zh: "环境"
+"Sharing & access":
+  en: "Sharing & access"
+  zh: "共享与访问"
+"Restore device defaults":
+  en: "Restore device defaults"
+  zh: "恢复设备默认设置"
+"Navigation entries":
+  en: "Navigation entries"
+  zh: "导航条目"
+"Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.":
+  en: "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device."
+  zh: "选择侧边栏中显示的链接。设置始终可见。保存在本设备。"
+"Project order":
+  en: "Project order"
+  zh: "项目顺序"
+"Order of projects in the sidebar project picker and command palette.":
+  en: "Order of projects in the sidebar project picker and command palette."
+  zh: "侧边栏项目选择器与命令面板中的项目顺序。"
+"Last user message":
+  en: "Last user message"
+  zh: "最近用户消息"
+"Created":
+  en: "Created"
+  zh: "创建时间"
+"Manual":
+  en: "Manual"
+  zh: "手动"
+"Working section":
+  en: "Working section"
+  zh: "工作区分组"
+"Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you.":
+  en: "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you."
+  zh: "将正在工作和被监视的线程折叠到「工作」分组。它们需要你时会回到收件箱顶部。"
+"Working":
+  en: "Working"
+  zh: "工作中"
+"Confirmations":
+  en: "Confirmations"
+  zh: "确认"
+"Delete confirmation":
+  en: "Delete confirmation"
+  zh: "删除确认"
+"Archive confirmation":
+  en: "Archive confirmation"
+  zh: "归档确认"
+"Unpin confirmation":
+  en: "Unpin confirmation"
+  zh: "取消置顶确认"
+"Ask before unpinning a thread from the pinned section.":
+  en: "Ask before unpinning a thread from the pinned section."
+  zh: "从置顶区取消置顶线程前先询问。"
+"Pull requests":
+  en: "Pull requests"
+  zh: "拉取请求"
+"Issues":
+  en: "Issues"
+  zh: "议题"
+"Unpin thread \"%{title}\"?":
+  en: "Unpin thread \"%{title}\"?"
+  zh: "取消置顶线程 \"%{title}\"？"
+"What should we build?":
+  en: "What should we build?"
+  zh: "想构建什么？"
+"or start without a project":
+  en: "or start without a project"
+  zh: "或不关联项目直接开始"
+"Current checkout":
+  en: "Current checkout"
+  zh: "当前检出"
+"Color scheme":
+  en: "Color scheme"
+  zh: "配色方案"
+"Themes":
+  en: "Themes"
+  zh: "主题"
+"Pink":
+  en: "Pink"
+  zh: "粉色"
+"Green":
+  en: "Green"
+  zh: "绿色"
+"Blue":
+  en: "Blue"
+  zh: "蓝色"
+"Violet":
+  en: "Violet"
+  zh: "紫罗兰"
+"T3 Code":
+  en: "T3 Code"
+  zh: "T3 Code"
+"T3 Chat":
+  en: "T3 Chat"
+  zh: "T3 Chat"
+"Grove":
+  en: "Grove"
+  zh: "Grove"
+"Ocean":
+  en: "Ocean"
+  zh: "Ocean"
+"Ember":
+  en: "Ember"
+  zh: "Ember"
+"Iris":
+  en: "Iris"
+  zh: "Iris"
+"Open in %{editor}":
+  en: "Open in %{editor}"
+  zh: "在 %{editor} 中打开"
+"Zed":
+  en: "Zed"
+  zh: "Zed"
+"VS Code":
+  en: "VS Code"
+  zh: "VS Code"
+"Sublime Text":
+  en: "Sublime Text"
+  zh: "Sublime Text"
+"Open files":
+  en: "Open files"
+  zh: "打开文件"

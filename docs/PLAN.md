@@ -1495,3 +1495,43 @@ streaming verified by the user via nsh run.
   Verified by macOS-host drag screenshot: selection spans
   user bubble, tool rows, and assistant paragraph in one
   drag; probe files removed.
+- Follow-up (UI alignment sweep from screenshot comparison):
+  implemented in recommended order, verified with macOS-host
+  screenshots against the original running on an isolated
+  dev instance (fresh home, empty state): (a) settings nav
+  labels/order match the original (Diffs & pull requests,
+  SnapShots, Source control & issues, Environments /
+  Sharing & access under Connections, Archive; Diagnostics
+  leaves the nav, still reachable from Maintenance);
+  header Restore button now only on General as "Restore
+  device defaults" (resets the general slice), Appearance
+  has its own in-page Restore defaults; (b) General page:
+  Sidebar section gains Navigation entries chips (stored +
+  sidebar footer PR/Issues/Usage icons wired to diff/source-
+  control/providers surfaces), Project order select
+  (sidebarProjectSortOrder, stored; thread order unchanged),
+  Working section switch (sidebarWorkingShelfEnabled,
+  default on: running/waiting threads fold into a Working
+  shelf above Snoozed); confirmations moved into their own
+  Confirmations section (Delete/Archive/Unpin, original
+  titles/descriptions) with the unpin gate wired through the
+  thread confirm dialog; (c) Composer: box radius 24px +
+  min-height, gradient send button (sky->blue, original
+  precedent), effort word always in the model button,
+  meta row under the composer (Current checkout/basename,
+  branch, permission-mode cycle chip; diff stats kept only
+  when composerContext is on), and a centered hero empty
+  state (What should we build? + project + composer) when
+  the thread has no messages; (d) Appearance: scheme
+  preview cards (System/Light/Dark sketches), Themes grid
+  (T3 Code/T3 Chat/Grove/Ocean/Ember/Iris preset accents -
+  pink/green/blue/violet added to ACCENTS; custom theme
+  creation still not ported), Contrast % slider format;
+  (e) details popover: machine row (hostname from homedir +
+  folder button opening Files + expandable path),
+  Open in <editor> submenu (Zed/VS Code/Sublime/Terminal via
+  `open -a`), git quick row chevron menu instead of
+  ellipsis, Archive row removed (archive lives in the thread
+  menu). Known remaining: sidebar icon-rail collapse mode,
+  original active-thread chat screenshots were empty-state
+  only (fresh instance), custom theme editor.

@@ -6,7 +6,7 @@ import { colorScheme, setTheme, Storage } from "nsh";
 // LIGHT_VARS / DARK_VARS mirror the theme in nsh.json; keep them in sync.
 
 export type AppearanceMode = "system" | "light" | "dark";
-export type AccentId = "indigo" | "teal" | "orange" | "rose";
+export type AccentId = "indigo" | "teal" | "orange" | "rose" | "pink" | "green" | "blue" | "violet";
 export type ChatWidth = "comfortable" | "wide" | "full";
 export type HtmlPreviewWidth = "chat" | "wide" | "full";
 export type EffortDisplay = "label" | "bars";
@@ -176,6 +176,10 @@ export const ACCENTS: {
   { id: "teal", label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
   { id: "orange", label: "Orange", light: "#c2410c", dark: "#fb923c" },
   { id: "rose", label: "Rose", light: "#be123c", dark: "#fb7185" },
+  { id: "pink", label: "Pink", light: "#db2777", dark: "#f472b6" },
+  { id: "green", label: "Green", light: "#16a34a", dark: "#4ade80" },
+  { id: "blue", label: "Blue", light: "#2563eb", dark: "#60a5fa" },
+  { id: "violet", label: "Violet", light: "#7c3aed", dark: "#a78bfa" },
 ];
 
 function parseHex(color: string): [number, number, number] | null {
