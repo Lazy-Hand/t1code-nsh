@@ -1895,3 +1895,129 @@ _version: 2
 "Threads stay in their current lists.":
   en: "Threads stay in their current lists."
   zh: "线程将保留在当前列表中。"
+"Prompt":
+  en: "Prompt"
+  zh: "提示词"
+"Schedule type":
+  en: "Schedule type"
+  zh: "计划类型"
+"Interval":
+  en: "Interval"
+  zh: "间隔"
+"Fixed time":
+  en: "Fixed time"
+  zh: "固定时间"
+"Once":
+  en: "Once"
+  zh: "一次"
+"Interval (minutes)":
+  en: "Interval (minutes)"
+  zh: "间隔（分钟）"
+"Time":
+  en: "Time"
+  zh: "时间"
+"Days to run":
+  en: "Days to run"
+  zh: "运行日期"
+"Run at":
+  en: "Run at"
+  zh: "运行时间"
+"Project":
+  en: "Project"
+  zh: "项目"
+"Destination thread":
+  en: "Destination thread"
+  zh: "目标线程"
+"New thread each run":
+  en: "New thread each run"
+  zh: "每次运行新建线程"
+"One thread, continuing the conversation":
+  en: "One thread, continuing the conversation"
+  zh: "同一线程，继续对话"
+"One thread, fresh session each run":
+  en: "One thread, fresh session each run"
+  zh: "同一线程，每次运行新会话"
+"None (start a new thread)":
+  en: "None (start a new thread)"
+  zh: "无（新建线程）"
+"New task":
+  en: "New task"
+  zh: "新建任务"
+"Save task":
+  en: "Save task"
+  zh: "保存任务"
+"Create task":
+  en: "Create task"
+  zh: "创建任务"
+"No scheduled tasks":
+  en: "No scheduled tasks"
+  zh: "暂无定时任务"
+"Schedule a prompt to run on its own — for example a nightly check.":
+  en: "Schedule a prompt to run on its own — for example a nightly check."
+  zh: "让提示词按计划自行运行——例如夜间检查。"
+"Next run":
+  en: "Next run"
+  zh: "下次运行"
+"No next run":
+  en: "No next run"
+  zh: "无下次运行"
+"Open thread":
+  en: "Open thread"
+  zh: "打开线程"
+"Run now":
+  en: "Run now"
+  zh: "立即运行"
+"Never run":
+  en: "Never run"
+  zh: "从未运行"
+"Running":
+  en: "Running"
+  zh: "运行中"
+"Succeeded":
+  en: "Succeeded"
+  zh: "已成功"
+"Title is required.":
+  en: "Title is required."
+  zh: "标题不能为空。"
+"Prompt is required.":
+  en: "Prompt is required."
+  zh: "提示词不能为空。"
+"Interval must be at least 1 minute.":
+  en: "Interval must be at least 1 minute."
+  zh: "间隔至少为 1 分钟。"
+"Enter a time as HH:MM.":
+  en: "Enter a time as HH:MM."
+  zh: "请输入 HH:MM 格式的时间。"
+"Enter a date and time.":
+  en: "Enter a date and time."
+  zh: "请输入日期和时间。"
+"The run time has passed. Pick a time in the future.":
+  en: "The run time has passed. Pick a time in the future."
+  zh: "运行时间已过。请选择未来时间。"
+"Schedule task is already running.":
+  en: "Schedule task is already running."
+  zh: "该定时任务正在运行。"
+"The run was stopped.":
+  en: "The run was stopped."
+  zh: "运行已停止。"
+"Every %{n} hours":
+  en: "Every %{n} hours"
+  zh: "每 %{n} 小时"
+"Every %{n} minutes":
+  en: "Every %{n} minutes"
+  zh: "每 %{n} 分钟"
+"Once · %{when}":
+  en: "Once · %{when}"
+  zh: "一次 · %{when}"
+"Every day":
+  en: "Every day"
+  zh: "每天"
+"%{days} at %{time}":
+  en: "%{days} at %{time}"
+  zh: "%{days} %{time}"
+"Tasks run while the app is open. Webhook triggers are not supported in NSH.":
+  en: "Tasks run while the app is open. Webhook triggers are not supported in NSH."
+  zh: "任务只在应用打开时运行。NSH 不支持 Webhook 触发。"
+"Title":
+  en: "Title"
+  zh: "标题"

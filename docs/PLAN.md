@@ -1138,3 +1138,39 @@ streaming verified by the user via nsh run.
   simplified. Verified: nsh check green; pure blocks test +
   UI flow test (add via dialog, collapse/expand from header,
   pin group, dissolve) green; full suite green.
+- Follow-up (Scheduled tasks): the Scheduled tasks settings page
+  and an in-app scheduler, ported from contracts
+  scheduledTask.ts (interval >=60s, fixed_time HH:MM + weekdays,
+  once ISO, webhook excluded), server Schedule.ts semantics
+  (next-run computation, 10-minute fixed-time grace, missed
+  slots skipped rather than caught up, already-running
+  occurrences held/rescheduled, once tasks count from run start
+  so manual early runs do not consume them), and
+  ScheduledTasksSettings panel fields. NSH model in
+  persistence.ts (t1code-nsh.scheduled-tasks.v1: tasks + capped
+  run history; runs left "running" by a dead session are failed
+  on load). Scheduler ticks every 20s while the app is open:
+  due tasks launch runs through the normal startTurn path
+  (new thread per run, bound thread continue, or fresh_session
+  via provider-session reset), with per-task model/permission/
+  env-mode applied; completion is recorded from startTurn's
+  outcome (including the demo-fallback "failed" landing), and
+  other-thread finishes reuse the existing toast path. Settings
+  UI: task rows (schedule summary, next run, last-run status +
+  error, enabled switch, Run now, edit, two-step delete) and an
+  add/edit form (title/prompt, schedule kind with interval
+  minutes / time + weekday chips / once datetime, project,
+  destination thread mode + thread picker, workspace, model,
+  permissions). Runs stamp their thread with scheduledTaskId
+  (sidebar clock presence via the thread itself; no extra
+  marker UI). Deviations: tasks fire only while the app is open
+  (no server scheduler; missed slots follow the original
+  skip-not-catch-up rule on next launch), no webhook triggers,
+  no Snooze integration, prompt is a single-line Input (no NSH
+  multiline in use), once-time input is a text field parsed as
+  local time, manual early runs of interval/fixed tasks still
+  reschedule from the run start. Verified: nsh check green;
+  pure tests for next-run math (interval clamp, fixed-time
+  weekday search, once, grace window, after-run rules) and
+  parse/clamp behavior; UI test creates a task, runs it now,
+  and asserts the failed demo-fallback run record persists.

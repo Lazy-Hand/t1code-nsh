@@ -676,6 +676,181 @@ export async function saveThreadDefaults(s: ThreadDefaults): Promise<void> {
     await Storage.setItem(THREAD_DEFAULTS_KEY, JSON.stringify(s));
   } catch {}
 }
+// Scheduled tasks (original contracts scheduledTask.ts + server
+// ScheduledTaskService/Schedule.ts semantics). NSH is single-device:
+// tasks fire only while the app is open (no server scheduler, no
+// webhooks); missed slots are skipped like the original.
+
+export type ScheduledTaskSchedule =
+  | { type: "interval"; everyMs: number }
+  | { type: "fixed_time"; timeOfDay: string; weekdays?: number[] }
+  | { type: "once"; runAt: string };
+
+export type ScheduledTaskThreadMode = "new_thread" | "continue" | "fresh_session";
+
+export interface ScheduledTask {
+  id: string;
+  title: string;
+  prompt: string;
+  enabled: boolean;
+  schedule: ScheduledTaskSchedule;
+  projectId: string;
+  threadId: string | null;
+  threadMode: ScheduledTaskThreadMode;
+  envMode: "local" | "worktree";
+  model: ModelSelection | null;
+  permissionMode: PermissionMode | null;
+  createdAt: number;
+  updatedAt: number;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastRunStatus: "never" | "running" | "succeeded" | "failed";
+  lastRunError: string | null;
+  runCount: number;
+}
+
+export interface ScheduledTaskRun {
+  id: string;
+  taskId: string;
+  threadId: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  status: "running" | "succeeded" | "failed";
+  error?: string;
+}
+
+export interface ScheduledTasksState {
+  tasks: ScheduledTask[];
+  runs: ScheduledTaskRun[];
+}
+
+export const SCHEDULED_TASKS_KEY = "t1code-nsh.scheduled-tasks.v1";
+
+function parseSchedule(v: unknown): ScheduledTaskSchedule | null {
+  const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  if (r.type === "interval") {
+    const everyMs = typeof r.everyMs === "number" && r.everyMs > 0 ? Math.floor(r.everyMs) : NaN;
+    return Number.isFinite(everyMs) ? { type: "interval", everyMs } : null;
+  }
+  if (r.type === "fixed_time") {
+    if (typeof r.timeOfDay !== "string" || !/^([01]?\d|2[0-3]):([0-5]\d)$/.test(r.timeOfDay)) {
+      return null;
+    }
+    const weekdays = Array.isArray(r.weekdays)
+      ? r.weekdays.filter(
+          (d): d is number => typeof d === "number" && d >= 0 && d <= 6,
+        )
+      : undefined;
+    return {
+      type: "fixed_time",
+      timeOfDay: r.timeOfDay,
+      ...(weekdays?.length ? { weekdays } : {}),
+    };
+  }
+  if (r.type === "once" && typeof r.runAt === "string" && !Number.isNaN(Date.parse(r.runAt))) {
+    return { type: "once", runAt: r.runAt };
+  }
+  return null;
+}
+
+export function parseScheduledTasks(raw: string | null): ScheduledTasksState {
+  const empty: ScheduledTasksState = { tasks: [], runs: [] };
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!data) return empty;
+    const tasks: ScheduledTask[] = [];
+    for (const rawTask of Array.isArray(data.tasks) ? data.tasks : []) {
+      const r = (typeof rawTask === "object" && rawTask !== null ? rawTask : {}) as Record<
+        string,
+        unknown
+      >;
+      const schedule = parseSchedule(r.schedule);
+      if (!schedule || typeof r.id !== "string" || !r.id) continue;
+      if (typeof r.title !== "string" || !r.title.trim()) continue;
+      if (typeof r.prompt !== "string" || !r.prompt.trim()) continue;
+      if (typeof r.projectId !== "string" || !r.projectId) continue;
+      tasks.push({
+        id: r.id,
+        title: r.title,
+        prompt: r.prompt,
+        enabled: r.enabled !== false,
+        schedule,
+        projectId: r.projectId,
+        threadId: typeof r.threadId === "string" ? r.threadId : null,
+        threadMode:
+          r.threadMode === "continue" || r.threadMode === "fresh_session"
+            ? r.threadMode
+            : "new_thread",
+        envMode: r.envMode === "worktree" ? "worktree" : "local",
+        model: isModelSelection(r.model) ? r.model : null,
+        permissionMode:
+          r.permissionMode === "supervised" ||
+          r.permissionMode === "auto-edits" ||
+          r.permissionMode === "full"
+            ? r.permissionMode
+            : null,
+        createdAt: typeof r.createdAt === "number" ? r.createdAt : Date.now(),
+        updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
+        nextRunAt: typeof r.nextRunAt === "number" ? r.nextRunAt : null,
+        lastRunAt: typeof r.lastRunAt === "number" ? r.lastRunAt : null,
+        lastRunStatus:
+          r.lastRunStatus === "running" ||
+          r.lastRunStatus === "succeeded" ||
+          r.lastRunStatus === "failed"
+            ? r.lastRunStatus
+            : "never",
+        lastRunError: typeof r.lastRunError === "string" ? r.lastRunError : null,
+        runCount: typeof r.runCount === "number" && r.runCount >= 0 ? Math.floor(r.runCount) : 0,
+      });
+    }
+    const runs: ScheduledTaskRun[] = [];
+    for (const rawRun of Array.isArray(data.runs) ? data.runs : []) {
+      const r = (typeof rawRun === "object" && rawRun !== null ? rawRun : {}) as Record<
+        string,
+        unknown
+      >;
+      if (typeof r.id !== "string" || typeof r.taskId !== "string") continue;
+      runs.push({
+        id: r.id,
+        taskId: r.taskId,
+        threadId: typeof r.threadId === "string" ? r.threadId : null,
+        startedAt: typeof r.startedAt === "number" ? r.startedAt : 0,
+        finishedAt: typeof r.finishedAt === "number" ? r.finishedAt : null,
+        status:
+          r.status === "succeeded" || r.status === "failed" ? r.status : "running",
+        ...(typeof r.error === "string" ? { error: r.error } : {}),
+      });
+    }
+    // Runs left "running" by a previous app session are dead: fail them.
+    for (const run of runs) {
+      if (run.status === "running") {
+        run.status = "failed";
+        run.finishedAt = run.startedAt;
+        run.error = "App closed while the run was in progress.";
+      }
+    }
+    for (const task of tasks) {
+      if (task.lastRunStatus === "running") task.lastRunStatus = "failed";
+    }
+    return { tasks, runs: runs.slice(-200) };
+  } catch {
+    return empty;
+  }
+}
+
+export async function loadScheduledTasks(): Promise<ScheduledTasksState> {
+  try {
+    return parseScheduledTasks(await Storage.getItem(SCHEDULED_TASKS_KEY));
+  } catch {
+    return { tasks: [], runs: [] };
+  }
+}
+
+export async function saveScheduledTasks(s: ScheduledTasksState): Promise<void> {
+  try {
+    await Storage.setItem(SCHEDULED_TASKS_KEY, JSON.stringify(s));
+  } catch {}
+}
 // Provider instances (Settings > Providers). The original stores a
 // per-driver instance map server-side (contracts providerInstance.ts:
 // driver, displayName, environment, enabled, usageAccess); NSH keeps the

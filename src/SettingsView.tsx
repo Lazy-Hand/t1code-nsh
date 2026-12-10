@@ -5,6 +5,7 @@ import { brandIconName, Icon } from "./Icon";
 import {
   PERMISSION_MODE_LABELS,
   deleteMcpServer,
+  describeSchedule,
   discoverMcpServers,
   errorText,
   listMcpSources,
@@ -40,6 +41,8 @@ import type {
   ProviderInstance,
   SourceControlSettings,
   ThreadDefaults,
+  ScheduledTask,
+  ScheduledTaskRun,
   WorktreeCleanupRules,
   WorktreeSettings,
 } from "./persistence";
@@ -456,6 +459,13 @@ export function SettingsView(props: {
   threads: Thread[];
   onUnarchiveThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
+  scheduledTasks: ScheduledTask[];
+  scheduledRuns: ScheduledTaskRun[];
+  onUpsertTask: (task: ScheduledTask) => void;
+  onSetTaskEnabled: (id: string, enabled: boolean) => void;
+  onDeleteScheduledTask: (id: string) => void;
+  onRunTaskNow: (id: string) => void;
+  onOpenThread: (id: string) => void;
   initialSection?: string;
 }) {
   const section = signal(props.initialSection ?? "appearance");
@@ -546,6 +556,13 @@ export function SettingsView(props: {
           threads={props.threads}
           onUnarchiveThread={props.onUnarchiveThread}
           onDeleteThread={props.onDeleteThread}
+          scheduledTasks={props.scheduledTasks}
+          scheduledRuns={props.scheduledRuns}
+          onUpsertTask={props.onUpsertTask}
+          onSetTaskEnabled={props.onSetTaskEnabled}
+          onDeleteScheduledTask={props.onDeleteScheduledTask}
+          onRunTaskNow={props.onRunTaskNow}
+          onOpenThread={props.onOpenThread}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -575,6 +592,13 @@ export function SettingsView(props: {
           threads={props.threads}
           onUnarchiveThread={props.onUnarchiveThread}
           onDeleteThread={props.onDeleteThread}
+          scheduledTasks={props.scheduledTasks}
+          scheduledRuns={props.scheduledRuns}
+          onUpsertTask={props.onUpsertTask}
+          onSetTaskEnabled={props.onSetTaskEnabled}
+          onDeleteScheduledTask={props.onDeleteScheduledTask}
+          onRunTaskNow={props.onRunTaskNow}
+          onOpenThread={props.onOpenThread}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -634,6 +658,13 @@ type SettingsContentProps = {
   threads: Thread[];
   onUnarchiveThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
+  scheduledTasks: ScheduledTask[];
+  scheduledRuns: ScheduledTaskRun[];
+  onUpsertTask: (task: ScheduledTask) => void;
+  onSetTaskEnabled: (id: string, enabled: boolean) => void;
+  onDeleteScheduledTask: (id: string) => void;
+  onRunTaskNow: (id: string) => void;
+  onOpenThread: (id: string) => void;
   onLoginRequest: (inst: ProviderInstance) => void;
   section: () => string;
 };
@@ -1156,6 +1187,490 @@ function SettingsContent(props: SettingsContentProps) {
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
+const taskFormOpen = signal(false);
+const editingTaskId = signal<string | null>(null);
+const fTitle = signal("");
+const fPrompt = signal("");
+const fKind = signal<"interval" | "fixed_time" | "once">("interval");
+const fIntervalMin = signal("60");
+const fTime = signal("09:00");
+const fWeekdays = signal<number[]>([]);
+const fOnce = signal("");
+const fProject = signal("");
+const fThreadMode = signal<"new_thread" | "continue" | "fresh_session">("new_thread");
+const fThreadId = signal("");
+const fEnvMode = signal<"local" | "worktree">("local");
+const fModel = signal<ModelSelection | null>(null);
+const fPermission = signal<string>("__none");
+const fEnabled = signal(true);
+const fError = signal("");
+const armedDeleteTask = signal<string | null>(null);
+const localInputValue = (d: Date) => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const openNewTask = () => {
+  editingTaskId.set(null);
+  fTitle.set("");
+  fPrompt.set("");
+  fKind.set("interval");
+  fIntervalMin.set("60");
+  fTime.set("09:00");
+  fWeekdays.set([]);
+  const tomorrow = new Date(Date.now() + 86400000);
+  tomorrow.setHours(9, 0, 0, 0);
+  fOnce.set(localInputValue(tomorrow));
+  fProject.set(props.projects[0]?.id ?? "");
+  fThreadMode.set("new_thread");
+  fThreadId.set("");
+  fEnvMode.set("local");
+  fModel.set(null);
+  fPermission.set("__none");
+  fEnabled.set(true);
+  fError.set("");
+  taskFormOpen.set(true);
+};
+const openEditTask = (task: ScheduledTask) => {
+  editingTaskId.set(task.id);
+  fTitle.set(task.title);
+  fPrompt.set(task.prompt);
+  fKind.set(task.schedule.type);
+  if (task.schedule.type === "interval") {
+    fIntervalMin.set(String(Math.round(task.schedule.everyMs / 60000)));
+  } else if (task.schedule.type === "fixed_time") {
+    fTime.set(task.schedule.timeOfDay);
+    fWeekdays.set([...(task.schedule.weekdays ?? [])]);
+  } else {
+    fOnce.set(localInputValue(new Date(task.schedule.runAt)));
+  }
+  fProject.set(task.projectId);
+  fThreadMode.set(task.threadMode);
+  fThreadId.set(task.threadId ?? "");
+  fEnvMode.set(task.envMode);
+  fModel.set(task.model);
+  fPermission.set(task.permissionMode ?? "__none");
+  fEnabled.set(task.enabled);
+  fError.set("");
+  taskFormOpen.set(true);
+};
+const saveTaskForm = () => {
+  const title = fTitle().trim();
+  const prompt = fPrompt().trim();
+  if (!title) {
+    fError.set(t("Title is required."));
+    return;
+  }
+  if (!prompt) {
+    fError.set(t("Prompt is required."));
+    return;
+  }
+  let schedule: ScheduledTask["schedule"];
+  if (fKind() === "interval") {
+    const minutes = Number(fIntervalMin());
+    if (!Number.isFinite(minutes) || minutes < 1) {
+      fError.set(t("Interval must be at least 1 minute."));
+      return;
+    }
+    schedule = { type: "interval", everyMs: Math.round(minutes) * 60000 };
+  } else if (fKind() === "fixed_time") {
+    if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(fTime().trim())) {
+      fError.set(t("Enter a time as HH:MM."));
+      return;
+    }
+    schedule = {
+      type: "fixed_time",
+      timeOfDay: fTime().trim(),
+      ...(fWeekdays().length ? { weekdays: [...fWeekdays()].sort((a, b) => a - b) } : {}),
+    };
+  } else {
+    const when = new Date(fOnce().trim());
+    if (Number.isNaN(when.getTime())) {
+      fError.set(t("Enter a date and time."));
+      return;
+    }
+    schedule = { type: "once", runAt: when.toISOString() };
+    if (fEnabled() && when.getTime() <= Date.now()) {
+      fError.set(t("The run time has passed. Pick a time in the future."));
+      return;
+    }
+  }
+  const now = Date.now();
+  props.onUpsertTask({
+    id: editingTaskId() ?? `task-${now}`,
+    title,
+    prompt,
+    enabled: fEnabled(),
+    schedule,
+    projectId: fProject(),
+    threadId: fThreadMode() === "new_thread" ? null : fThreadId() || null,
+    threadMode: fThreadMode(),
+    envMode: fEnvMode(),
+    model: fModel(),
+    permissionMode:
+      fPermission() === "supervised" ||
+      fPermission() === "auto-edits" ||
+      fPermission() === "full"
+        ? (fPermission() as PermissionMode)
+        : null,
+    createdAt: now,
+    updatedAt: now,
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+  });
+  taskFormOpen.set(false);
+  editingTaskId.set(null);
+};
+const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], TranslationKey> = {
+  never: "Never run",
+  running: "Running",
+  succeeded: "Succeeded",
+  failed: "Failed",
+};
+const renderScheduled = () => {
+  const tasks = props.scheduledTasks;
+  const weekdayLabel = (d: number) =>
+    new Date(2024, 0, 7 + d).toLocaleDateString(
+      props.language === "zh" ? "zh-CN" : undefined,
+      { weekday: "short" },
+    );
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">
+            {t("Scheduled tasks")}
+          </Text>
+          <Button
+            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("New task")}
+            onPress={openNewTask}
+          >
+            <Icon name="plus" size={13} />
+            <Text class="text-sm text-foreground">{t("New task")}</Text>
+          </Button>
+        </View>
+        <Text class="text-xs text-muted-foreground">
+          {t("Tasks run while the app is open. Webhook triggers are not supported in NSH.")}
+        </Text>
+        {taskFormOpen() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Title")}</Text>
+              <Input
+                value={fTitle()}
+                onChange={(e) => fTitle.set(e.value)}
+                accessibilityLabel={t("Title")}
+                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Prompt")}</Text>
+              <Input
+                value={fPrompt()}
+                onChange={(e) => fPrompt.set(e.value)}
+                accessibilityLabel={t("Prompt")}
+                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Schedule type")}</Text>
+              <MiniSelect
+                value={fKind()}
+                options={[
+                  { value: "interval", label: t("Interval") },
+                  { value: "fixed_time", label: t("Fixed time") },
+                  { value: "once", label: t("Once") },
+                ]}
+                accessibilityLabel={t("Schedule type")}
+                onChange={(v) =>
+                  fKind.set(v === "fixed_time" || v === "once" ? v : "interval")
+                }
+              />
+            </View>
+            {fKind() === "interval" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-36 shrink-0 text-sm text-foreground">
+                  {t("Interval (minutes)")}
+                </Text>
+                <Input
+                  value={fIntervalMin()}
+                  onChange={(e) => fIntervalMin.set(e.value)}
+                  accessibilityLabel={t("Interval (minutes)")}
+                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                />
+              </View>
+            ) : null}
+            {fKind() === "fixed_time" ? (
+              <View class="gap-2">
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-36 shrink-0 text-sm text-foreground">{t("Time")}</Text>
+                  <Input
+                    value={fTime()}
+                    onChange={(e) => fTime.set(e.value)}
+                    placeholder="09:00"
+                    accessibilityLabel={t("Time")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-36 shrink-0 text-sm text-foreground">
+                    {t("Days to run")}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+                      <Button
+                        class={`h-7 px-2.5 items-center rounded-full border ${
+                          fWeekdays().includes(d)
+                            ? "border-primary bg-primary/10"
+                            : "border-border hover:bg-accent"
+                        }`}
+                        accessibilityLabel={weekdayLabel(d)}
+                        onPress={() =>
+                          fWeekdays.set(
+                            fWeekdays().includes(d)
+                              ? fWeekdays().filter((x) => x !== d)
+                              : [...fWeekdays(), d],
+                          )
+                        }
+                      >
+                        <Text class="text-xs text-foreground">{weekdayLabel(d)}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                </View>
+              </View>
+            ) : null}
+            {fKind() === "once" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-36 shrink-0 text-sm text-foreground">{t("Run at")}</Text>
+                <Input
+                  value={fOnce()}
+                  onChange={(e) => fOnce.set(e.value)}
+                  placeholder="2026-12-11T09:00"
+                  accessibilityLabel={t("Run at")}
+                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                />
+              </View>
+            ) : null}
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Project")}</Text>
+              <MiniSelect
+                value={fProject()}
+                options={props.projects.map((p) => ({ value: p.id, label: p.name }))}
+                accessibilityLabel={t("Project")}
+                onChange={(v) => fProject.set(v)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">
+                {t("Destination thread")}
+              </Text>
+              <MiniSelect
+                value={fThreadMode()}
+                options={[
+                  { value: "new_thread", label: t("New thread each run") },
+                  {
+                    value: "continue",
+                    label: t("One thread, continuing the conversation"),
+                  },
+                  {
+                    value: "fresh_session",
+                    label: t("One thread, fresh session each run"),
+                  },
+                ]}
+                accessibilityLabel={t("Destination thread")}
+                onChange={(v) =>
+                  fThreadMode.set(
+                    v === "continue" || v === "fresh_session" ? v : "new_thread",
+                  )
+                }
+              />
+            </View>
+            {fThreadMode() !== "new_thread" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-36 shrink-0 text-sm text-foreground">{t("Thread")}</Text>
+                <MiniSelect
+                  value={fThreadId()}
+                  options={[
+                    { value: "", label: t("None (start a new thread)") },
+                    ...props.threads.map((x) => ({
+                      value: x.id,
+                      label: `${x.title} · ${props.projects.find((p) => p.id === x.projectId)?.name ?? ""}`,
+                    })),
+                  ]}
+                  accessibilityLabel={t("Thread")}
+                  onChange={(v) => fThreadId.set(v)}
+                />
+              </View>
+            ) : null}
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Workspace")}</Text>
+              <MiniSelect
+                value={fEnvMode()}
+                options={[
+                  { value: "local", label: t("Local") },
+                  { value: "worktree", label: t("Worktree") },
+                ]}
+                accessibilityLabel={t("Workspace")}
+                onChange={(v) => fEnvMode.set(v === "worktree" ? "worktree" : "local")}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Model")}</Text>
+              <ModelSelect
+                catalog={props.catalog}
+                value={fModel()}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Model")}
+                onChange={(sel) => fModel.set(sel)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-36 shrink-0 text-sm text-foreground">
+                {t("Default permissions")}
+              </Text>
+              <MiniSelect
+                value={fPermission()}
+                options={[
+                  { value: "__none", label: t("App default") },
+                  ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                    value: m,
+                    label: t(PERMISSION_MODE_LABELS[m]),
+                  })),
+                ]}
+                accessibilityLabel={t("Default permissions")}
+                onChange={(v) => fPermission.set(v)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
+              <SettingsSwitch
+                checked={fEnabled()}
+                label={t("Enabled")}
+                onChange={(v) => fEnabled.set(v)}
+              />
+            </View>
+            {fError() ? (
+              <Text class="text-xs" style={{ color: "#dc2626" }}>
+                {fError()}
+              </Text>
+            ) : null}
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button
+                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => {
+                  taskFormOpen.set(false);
+                  editingTaskId.set(null);
+                }}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center rounded-md bg-primary"
+                accessibilityLabel={editingTaskId() ? t("Save task") : t("Create task")}
+                onPress={() => saveTaskForm()}
+              >
+                <Text class="text-sm text-primary-foreground">
+                  {editingTaskId() ? t("Save task") : t("Create task")}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        {tasks.length === 0 && !taskFormOpen() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-1">
+            <Text class="text-sm font-medium text-foreground">
+              {t("No scheduled tasks")}
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("Schedule a prompt to run on its own — for example a nightly check.")}
+            </Text>
+          </View>
+        ) : null}
+        {tasks.length ? (
+          <View class="border border-border rounded-xl px-4">
+            {tasks.map((task, idx) => {
+              const projName =
+                props.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
+              const lastRun = [...props.scheduledRuns]
+                .reverse()
+                .find((r) => r.taskId === task.id);
+              return (
+                <View
+                  class={`flex-row items-start gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
+                >
+                  <View class="flex-1 gap-0.5 min-w-0">
+                    <Text class="text-sm font-medium text-foreground">{task.title}</Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {describeSchedule(task.schedule)} · {projName}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground" >
+                      {task.nextRunAt
+                        ? `${t("Next run")} ${new Date(task.nextRunAt).toLocaleString()}`
+                        : t("No next run")}
+                      {` · ${t(RUN_STATUS_LABELS[task.lastRunStatus])}`}
+                      {task.lastRunError ? ` · ${task.lastRunError}` : ""}
+                    </Text>
+                    {lastRun?.threadId ? (
+                      <Button
+                        class="self-start rounded px-1 py-0.5 hover:bg-accent"
+                        accessibilityLabel={t("Open thread")}
+                        onPress={() => props.onOpenThread(lastRun.threadId!)}
+                      >
+                        <Text class="text-xs text-primary">{t("Open thread")}</Text>
+                      </Button>
+                    ) : null}
+                  </View>
+                  <Button
+                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Run now")}
+                    onPress={() => props.onRunTaskNow(task.id)}
+                  >
+                    <Icon name="play" size={14} />
+                  </Button>
+                  <Button
+                    class="h-8 px-2.5 shrink-0 items-center rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Edit")}
+                    onPress={() => openEditTask(task)}
+                  >
+                    <Text class="text-sm text-foreground">{t("Edit")}</Text>
+                  </Button>
+                  <SettingsSwitch
+                    checked={task.enabled}
+                    label={task.title}
+                    onChange={(v) => props.onSetTaskEnabled(task.id, v)}
+                  />
+                  <Button
+                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Delete")}
+                    onPress={() => {
+                      if (armedDeleteTask() === task.id) {
+                        armedDeleteTask.set(null);
+                        props.onDeleteScheduledTask(task.id);
+                      } else {
+                        armedDeleteTask.set(task.id);
+                      }
+                    }}
+                  >
+                    <Icon
+                      name="trash-2"
+                      size={14}
+                      color={armedDeleteTask() === task.id ? "#dc2626" : undefined}
+                    />
+                  </Button>
+                </View>
+              );
+            })}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+};
 const mcpEntries = signal<McpServerEntry[]>([]);
 const mcpLoaded = signal(false);
 const mcpErrors = signal<string[]>([]);
@@ -3869,6 +4384,8 @@ const renderProjects = () => {
             renderArchived()
           ) : section() === "tools" ? (
             renderTools()
+          ) : section() === "scheduled-tasks" ? (
+            renderScheduled()
           ) : (
             <View class="gap-2 py-4">
               <Text class="text-base font-semibold text-foreground">
@@ -3911,6 +4428,13 @@ function SettingsContentZh(props: SettingsContentProps) {
       threads={props.threads}
       onUnarchiveThread={props.onUnarchiveThread}
       onDeleteThread={props.onDeleteThread}
+          scheduledTasks={props.scheduledTasks}
+          scheduledRuns={props.scheduledRuns}
+          onUpsertTask={props.onUpsertTask}
+          onSetTaskEnabled={props.onSetTaskEnabled}
+          onDeleteScheduledTask={props.onDeleteScheduledTask}
+          onRunTaskNow={props.onRunTaskNow}
+          onOpenThread={props.onOpenThread}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
@@ -3944,6 +4468,13 @@ function SettingsContentEn(props: SettingsContentProps) {
       threads={props.threads}
       onUnarchiveThread={props.onUnarchiveThread}
       onDeleteThread={props.onDeleteThread}
+          scheduledTasks={props.scheduledTasks}
+          scheduledRuns={props.scheduledRuns}
+          onUpsertTask={props.onUpsertTask}
+          onSetTaskEnabled={props.onSetTaskEnabled}
+          onDeleteScheduledTask={props.onDeleteScheduledTask}
+          onRunTaskNow={props.onRunTaskNow}
+          onOpenThread={props.onOpenThread}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />

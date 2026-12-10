@@ -66,6 +66,8 @@ export interface Thread {
   workspacePath?: string;
   /** Logical thread group (original ThreadGroup: embedded id+name snapshot). */
   group?: { id: string; name: string };
+  /** Owning scheduled task when this thread was created/bound by a scheduled run. */
+  scheduledTaskId?: string;
   updatedAt: string;
   branch: string;
   model: string;

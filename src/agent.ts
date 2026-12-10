@@ -3,6 +3,7 @@ import { readFile, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
 import { t, type TranslationKey } from "./i18n";
+import type { ScheduledTaskSchedule } from "./persistence";
 import {
   cancelReplayTurn,
   clearReplayCancel,
@@ -4165,6 +4166,100 @@ async function probeMcpHttp(
   return names.length
     ? { ok: true, detail: `${names.length} tools: ${names.slice(0, 12).join(", ")}` }
     : { ok: true, detail: "Connected (no tools listed)" };
+}
+// --- Scheduled task scheduling (pure) ---------------------------------------
+// Port of nextScheduledRunAt / grace handling from
+// apps/server/src/scheduledTasks/Schedule.ts.
+
+export const MIN_SCHEDULED_TASK_INTERVAL_MS = 60_000;
+
+export function parseTimeOfDay(
+  value: string,
+): { hour: number; minute: number } | null {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  return m ? { hour: Number(m[1]), minute: Number(m[2]) } : null;
+}
+
+export function nextScheduledRunAt(
+  schedule: ScheduledTaskSchedule,
+  fromMs: number,
+): number | null {
+  if (schedule.type === "interval") {
+    return fromMs + Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
+  }
+  if (schedule.type === "once") {
+    const t = Date.parse(schedule.runAt);
+    return Number.isFinite(t) && t > fromMs ? t : null;
+  }
+  const time = parseTimeOfDay(schedule.timeOfDay);
+  if (!time) return null;
+  const weekdays =
+    schedule.weekdays && schedule.weekdays.length > 0
+      ? new Set(schedule.weekdays)
+      : null;
+  for (let offset = 0; offset <= 7; offset++) {
+    const candidate = new Date(fromMs);
+    candidate.setDate(candidate.getDate() + offset);
+    candidate.setHours(time.hour, time.minute, 0, 0);
+    if (candidate.getTime() <= fromMs) continue;
+    if (weekdays && !weekdays.has(candidate.getDay())) continue;
+    return candidate.getTime();
+  }
+  return null;
+}
+
+/** Next run after a run that started at `startedAtMs` (Schedule.ts rule). */
+export function nextRunAfterRun(
+  schedule: ScheduledTaskSchedule,
+  startedAtMs: number,
+  nowMs: number,
+): number | null {
+  if (schedule.type === "once") {
+    return nextScheduledRunAt(schedule, startedAtMs);
+  }
+  return nextScheduledRunAt(schedule, Math.max(startedAtMs, nowMs));
+}
+
+export const MISSED_FIXED_TIME_GRACE_MS = 10 * 60_000;
+
+export function isMissedFixedTimeRun(
+  schedule: ScheduledTaskSchedule,
+  dueAtMs: number,
+  nowMs: number,
+): boolean {
+  return (
+    schedule.type === "fixed_time" && nowMs - dueAtMs > MISSED_FIXED_TIME_GRACE_MS
+  );
+}
+
+export function describeSchedule(schedule: ScheduledTaskSchedule): string {
+  if (schedule.type === "interval") {
+    const minutes = Math.round(
+      Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS) / 60000,
+    );
+    return minutes >= 120 && minutes % 60 === 0
+      ? t("Every %{n} hours", { n: String(minutes / 60) })
+      : t("Every %{n} minutes", { n: String(minutes) });
+  }
+  if (schedule.type === "once") {
+    return t("Once · %{when}", {
+      when: new Date(schedule.runAt).toLocaleString(),
+    });
+  }
+  const days = schedule.weekdays?.length
+    ? schedule.weekdays
+        .map((d: number) =>
+          new Date(2024, 0, d).toLocaleDateString(undefined, { weekday: "short" }),
+        )
+        .join(", ")
+    : t("Every day");
+  return t("%{days} at %{time}", { days, time: schedule.timeOfDay });
+}
+
+/** Drop any provider session binding for a thread (fresh_session runs). */
+export function resetProviderSession(threadId: string): void {
+  sessionByThread.delete(threadId);
+  disposeStdioThread(threadId);
 }
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(

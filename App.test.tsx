@@ -17,6 +17,7 @@ import {
   WORKTREE_SETTINGS_KEY,
   SOURCE_CONTROL_SETTINGS_KEY,
   THREAD_DEFAULTS_KEY,
+  SCHEDULED_TASKS_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import {
@@ -2106,4 +2107,66 @@ test("thread groups: add, collapse, pin group, dissolve", async () => {
   await app.waitUntil(() => app.texts().includes("Threads stay in their current lists."));
   await app.press("Ungroup threads");
   await app.waitUntil(() => storedThread(groupedId)?.group === undefined);
+});
+
+test("scheduled task scheduling math", async () => {
+  const {
+    nextScheduledRunAt,
+    nextRunAfterRun,
+    isMissedFixedTimeRun,
+    describeSchedule,
+  } = await import("./src/agent");
+  const { parseScheduledTasks } = await import("./src/persistence");
+  const t0 = new Date(2026, 11, 10, 8, 0, 0).getTime(); // Thu 08:00 local
+  expect(nextScheduledRunAt({ type: "interval", everyMs: 1000 }, t0)).toBe(t0 + 60000);
+  expect(nextScheduledRunAt({ type: "interval", everyMs: 3600000 }, t0)).toBe(t0 + 3600000);
+  expect(nextScheduledRunAt({ type: "fixed_time", timeOfDay: "09:30" }, t0)).toBe(new Date(2026, 11, 10, 9, 30).getTime());
+  expect(nextScheduledRunAt({ type: "fixed_time", timeOfDay: "07:00" }, t0)).toBe(new Date(2026, 11, 11, 7, 0).getTime());
+  // Weekdays: 0=Sunday; from Thu, next Monday 09:00 when only Mondays (1) allowed.
+  expect(nextScheduledRunAt({ type: "fixed_time", timeOfDay: "09:00", weekdays: [1] }, t0)).toBe(new Date(2026, 11, 14, 9, 0).getTime());
+  const future = new Date(t0 + 3600000).toISOString();
+  expect(nextScheduledRunAt({ type: "once", runAt: future }, t0)).toBe(Date.parse(future));
+  expect(nextScheduledRunAt({ type: "once", runAt: new Date(t0 - 1000).toISOString() }, t0)).toBeNull();
+  // Manual early run of a once task does not consume it.
+  expect(nextRunAfterRun({ type: "once", runAt: future }, t0, t0 + 1000)).toBe(Date.parse(future));
+  expect(isMissedFixedTimeRun({ type: "fixed_time", timeOfDay: "09:00" }, t0, t0 + 11 * 60000)).toBe(true);
+  expect(isMissedFixedTimeRun({ type: "fixed_time", timeOfDay: "09:00" }, t0, t0 + 5 * 60000)).toBe(false);
+  expect(describeSchedule({ type: "interval", everyMs: 1800000 })).toContain("30");
+  const parsed = parseScheduledTasks(JSON.stringify({
+    tasks: [{
+      id: "task-1", title: "Night", prompt: "check", enabled: true,
+      schedule: { type: "interval", everyMs: 1000 }, projectId: "p-nsh",
+      threadId: null, threadMode: "new_thread", envMode: "local",
+      model: null, permissionMode: null, createdAt: 1, updatedAt: 1,
+      nextRunAt: 999, lastRunAt: 5, lastRunStatus: "running", lastRunError: null, runCount: 2,
+    }],
+    runs: [{ id: "r1", taskId: "task-1", threadId: "t1", startedAt: 5, finishedAt: null, status: "running" }],
+  }));
+  expect(parsed.tasks.length).toBe(1);
+  expect(parsed.tasks[0].lastRunStatus).toBe("failed");
+  expect(parsed.runs[0].status).toBe("failed");
+  expect(parseScheduledTasks("junk")).toEqual({ tasks: [], runs: [] });
+});
+
+test("scheduled tasks page creates and runs a task", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Scheduled tasks");
+  await app.waitUntil(() => app.texts().includes("No scheduled tasks"));
+  await app.press("New task");
+  await app.waitUntil(() => app.texts().includes("Schedule type"));
+  await app.type("label:Title", "Nightly check");
+  await app.type("label:Prompt", "summarize changes");
+  await app.press("Create task");
+  await app.waitUntil(() =>
+    (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes("Nightly check"),
+  );
+  await app.press("Run now");
+  await app.waitUntil(() =>
+    (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"runCount":1'),
+  );
+  await app.waitUntil(
+    () => (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"status":"failed"'),
+    { timeout: 30000 },
+  );
 });

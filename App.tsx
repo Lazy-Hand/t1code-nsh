@@ -53,6 +53,10 @@ import {
   type GitActionId,
   type GitStatusSummary,
   type ModelSelection,
+  isMissedFixedTimeRun,
+  nextRunAfterRun,
+  nextScheduledRunAt,
+  resetProviderSession,
 } from "./src/agent";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
@@ -80,11 +84,13 @@ import {
   defaultProjectDefaults,
   DEFAULT_THREAD_DEFAULTS,
   loadProjectSettings,
+  loadScheduledTasks,
   loadSourceControlSettings,
   loadThreadDefaults,
   loadWorktreeSettings,
   saveThreadDefaults,
   saveProjectSettings,
+  saveScheduledTasks,
   saveSourceControlSettings,
   saveWorktreeSettings,
   type ProjectAction,
@@ -92,6 +98,8 @@ import {
   type ProjectSettingsMap,
   type SourceControlSettings,
   type ThreadDefaults,
+  type ScheduledTask,
+  type ScheduledTasksState,
   type WorktreeSettings,
 } from "./src/persistence";
 import { TerminalPane } from "./src/TerminalPane";
@@ -688,7 +696,197 @@ function App() {
       setThreadGroup(dlg.threadId, group);
     }
     groupDialog.set(null);
-  };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  };  const scheduledState = signal<ScheduledTasksState>({ tasks: [], runs: [] });
+  const scheduledLoaded = signal(false);
+  const scheduledRunByThread = new Map<string, string>();
+  const persistScheduled = (next: ScheduledTasksState) => {
+    scheduledState.set(next);
+    void saveScheduledTasks(next);
+  };
+  const upsertScheduledTask = (task: ScheduledTask) => {
+    const state = scheduledState();
+    const prev = state.tasks.find((x) => x.id === task.id);
+    const scheduleChanged =
+      !prev ||
+      JSON.stringify(prev.schedule) !== JSON.stringify(task.schedule) ||
+      prev.enabled !== task.enabled;
+    const nextRunAt = !task.enabled
+      ? null
+      : scheduleChanged
+        ? nextScheduledRunAt(task.schedule, Date.now())
+        : prev.nextRunAt;
+    const updated: ScheduledTask = {
+      ...task,
+      nextRunAt,
+      updatedAt: Date.now(),
+      createdAt: prev?.createdAt ?? task.createdAt,
+      lastRunAt: prev?.lastRunAt ?? null,
+      lastRunStatus: prev?.lastRunStatus ?? "never",
+      lastRunError: prev?.lastRunError ?? null,
+      runCount: prev?.runCount ?? 0,
+    };
+    persistScheduled({
+      ...state,
+      tasks: prev
+        ? state.tasks.map((x) => (x.id === task.id ? updated : x))
+        : [...state.tasks, updated],
+    });
+  };
+  const setTaskEnabled = (id: string, enabled: boolean) => {
+    const state = scheduledState();
+    persistScheduled({
+      ...state,
+      tasks: state.tasks.map((x) =>
+        x.id === id
+          ? {
+              ...x,
+              enabled,
+              nextRunAt: enabled ? nextScheduledRunAt(x.schedule, Date.now()) : null,
+              updatedAt: Date.now(),
+            }
+          : x,
+      ),
+    });
+  };
+  const deleteScheduledTask = (id: string) => {
+    const state = scheduledState();
+    persistScheduled({
+      tasks: state.tasks.filter((x) => x.id !== id),
+      runs: state.runs.filter((r) => r.taskId !== id),
+    });
+  };
+  const finishScheduledRun = (runId: string, failed: boolean, error: string | null) => {
+    const state = scheduledState();
+    const run = state.runs.find((r) => r.id === runId);
+    if (!run) return;
+    persistScheduled({
+      runs: state.runs.map((r) =>
+        r.id === runId
+          ? {
+              ...r,
+              finishedAt: Date.now(),
+              status: failed ? ("failed" as const) : ("succeeded" as const),
+              ...(failed && error ? { error } : {}),
+            }
+          : r,
+      ),
+      tasks: state.tasks.map((x) =>
+        x.id === run.taskId
+          ? {
+              ...x,
+              lastRunStatus: failed ? ("failed" as const) : ("succeeded" as const),
+              lastRunError: failed ? error : null,
+            }
+          : x,
+      ),
+    });
+  };
+  const runScheduledTask = (taskId: string, manual: boolean) => {
+    const state = scheduledState();
+    const task = state.tasks.find((x) => x.id === taskId);
+    if (!task) return;
+    if (state.runs.some((r) => r.taskId === taskId && r.status === "running")) {
+      if (manual) agentNote.set(t("Schedule task is already running."));
+      return;
+    }
+    const now = Date.now();
+    let threadId = task.threadId;
+    let thread = threadId ? threads().find((x) => x.id === threadId) : undefined;
+    if (thread && task.threadMode === "fresh_session") {
+      resetProviderSession(thread.id);
+    }
+    if (!thread || task.threadMode === "new_thread") {
+      threadId = `t-new-${now}-sched`;
+      const created: Thread = {
+        id: threadId,
+        projectId: task.projectId,
+        envMode: task.envMode,
+        scheduledTaskId: task.id,
+        title: "Untitled thread",
+        status: "idle",
+        updatedAt: "now",
+        branch: "main",
+        model: "opencode (demo)",
+        messages: [],
+      };
+      threads.set([...threads(), created]);
+      thread = created;
+    } else if (!thread.scheduledTaskId) {
+      const existingId = thread.id;
+      threads.set(
+        threads().map((x) => (x.id === existingId ? { ...x, scheduledTaskId: task.id } : x)),
+      );
+    }
+    const finalThreadId = thread!.id;
+    const runId = `run-${now}`;
+    scheduledRunByThread.set(finalThreadId, runId);
+    persistScheduled({
+      tasks: state.tasks.map((x) =>
+        x.id === taskId
+          ? {
+              ...x,
+              threadId: finalThreadId,
+              lastRunAt: now,
+              lastRunStatus: "running" as const,
+              lastRunError: null,
+              runCount: x.runCount + 1,
+              nextRunAt: nextRunAfterRun(x.schedule, now, now),
+              updatedAt: now,
+            }
+          : x,
+      ),
+      runs: [
+        ...state.runs,
+        { id: runId, taskId, threadId: finalThreadId, startedAt: now, finishedAt: null, status: "running" as const },
+      ].slice(-200),
+    });
+    if (task.model) {
+      modelPrefs.set({
+        ...modelPrefs(),
+        models: { ...modelPrefs().models, [finalThreadId]: task.model },
+      });
+    }
+    if (task.permissionMode) {
+      modelPrefs.set({
+        ...modelPrefs(),
+        modes: { ...modelPrefs().modes, [finalThreadId]: task.permissionMode },
+      });
+    }
+    if (manual) {
+      settingsOpen.set(false);
+      selectedId.set(finalThreadId);
+    }
+    startTurn(finalThreadId, task.prompt, []);
+  };
+  const tickScheduledTasks = () => {
+    if (!scheduledLoaded()) return;
+    const now = Date.now();
+    for (const task of [...scheduledState().tasks]) {
+      if (!task.enabled || task.nextRunAt == null || task.nextRunAt > now) continue;
+      const running = scheduledState().runs.some(
+        (r) => r.taskId === task.id && r.status === "running",
+      );
+      if (
+        running ||
+        (task.schedule.type === "fixed_time" &&
+          isMissedFixedTimeRun(task.schedule, task.nextRunAt, now))
+      ) {
+        // Missed or held occurrences are skipped, not caught up.
+        const state = scheduledState();
+        persistScheduled({
+          ...state,
+          tasks: state.tasks.map((x) =>
+            x.id === task.id
+              ? { ...x, nextRunAt: nextScheduledRunAt(x.schedule, now) }
+              : x,
+          ),
+        });
+        continue;
+      }
+      runScheduledTask(task.id, false);
+    }
+  };
+  setInterval(() => tickScheduledTasks(), 20000);  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
@@ -805,6 +1003,8 @@ function App() {
     worktreeSettings.set(await loadWorktreeSettings());
     sourceControlSettings.set(await loadSourceControlSettings());
     threadDefaults.set(await loadThreadDefaults());
+    scheduledState.set(await loadScheduledTasks());
+    scheduledLoaded.set(true);
     try {
       const rawCollapsed = await Storage.getItem(
         "t1code-nsh.sidebar-collapsed-groups.v1",
@@ -1129,6 +1329,8 @@ function App() {
     // place instead of overwriting a placeholder.
     const turnStart = Date.now();
     let stoppedFlag = false;
+    let turnFailed = false;
+    let turnError = "";
     let reasoningId: string | null = appendToThread(
       threadId,
       "reasoning",
@@ -1226,6 +1428,7 @@ function App() {
       full: string,
       kind: "finished" | "failed" = "finished",
     ) => {
+      if (kind === "failed") turnFailed = true;
       onStreamText(full);
       if (!assistantId) {
         const firstOfTurn = headerMsgId === null;
@@ -1413,6 +1616,8 @@ function App() {
         landAssistant(reply || "(empty response)");
         autoTitle();
       } catch (e) {
+        turnFailed = true;
+        turnError = errorText(e);
         finalizeReasoning();
         closeSegment();
         landAssistant(
@@ -1429,6 +1634,15 @@ function App() {
       } finally {
         activeStreams.delete(threadId);
         activeCompact.delete(threadId);
+        const scheduledRunId = scheduledRunByThread.get(threadId);
+        if (scheduledRunId) {
+          scheduledRunByThread.delete(threadId);
+          finishScheduledRun(
+            scheduledRunId,
+            turnFailed || stoppedFlag,
+            turnFailed ? turnError : stoppedFlag ? t("The run was stopped.") : null,
+          );
+        }
         if (!stoppedFlag) drainQueue(threadId);
       }
     })();
@@ -2224,6 +2438,16 @@ function App() {
                     threads={threads()}
                     onUnarchiveThread={unarchiveThread}
                     onDeleteThread={deleteThread}
+                    scheduledTasks={scheduledState().tasks}
+                    scheduledRuns={scheduledState().runs}
+                    onUpsertTask={upsertScheduledTask}
+                    onSetTaskEnabled={setTaskEnabled}
+                    onDeleteScheduledTask={deleteScheduledTask}
+                    onRunTaskNow={(id) => runScheduledTask(id, true)}
+                    onOpenThread={(id) => {
+                      settingsOpen.set(false);
+                      selectedId.set(id);
+                    }}
                     initialSection={settingsSection()}
                   />
                     </View>
