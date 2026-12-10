@@ -160,6 +160,8 @@ export type SidebarProjectGroupingMode =
 
 export type SendShortcut = "enter" | "mod-enter" | "mod-enter-multiline";
 
+export type VoiceShortcutMode = "auto" | "hold" | "toggle";
+
 export interface GeneralSettings {
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
@@ -171,6 +173,7 @@ export interface GeneralSettings {
   diffLayout: "stacked" | "split";
   diffIgnoreWhitespace: boolean;
   diffFilesCollapsed: boolean;
+  voiceShortcutMode: VoiceShortcutMode;
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
@@ -184,6 +187,7 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   diffLayout: "stacked",
   diffIgnoreWhitespace: true,
   diffFilesCollapsed: true,
+  voiceShortcutMode: "auto",
 };
 
 export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
@@ -216,6 +220,11 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
       diffLayout: data?.diffLayout === "split" ? "split" : "stacked",
       diffIgnoreWhitespace: data?.diffIgnoreWhitespace !== false,
       diffFilesCollapsed: data?.diffFilesCollapsed !== false,
+      voiceShortcutMode:
+        data?.voiceShortcutMode === "hold" ||
+        data?.voiceShortcutMode === "toggle"
+          ? data.voiceShortcutMode
+          : "auto",
     };
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };

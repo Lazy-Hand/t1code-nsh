@@ -508,3 +508,36 @@ streaming verified by the user via nsh run.
   unsupported here); card height content-driven
   (~78px natural) not forced; agentNote diagnostic
   line retained (no original counterpart).
+  Follow-up (settings Voice + composer dictation):
+  Voice page subset — Dictation shortcut select
+  (auto/hold/toggle, original labels+hints from
+  VoiceSettingsPanel SHORTCUT_MODES; default auto
+  per contracts) persisted in GeneralSettings, plus
+  Speech.available() status row. Composer mic wired
+  to the nsh-extra speech module (added via
+  nsh add nsh-extra --features speech; capability
+  "speech": true): interim results replace the
+  segment after the draft captured at start (space-
+  joined), stop finalizes, send aborts keeping the
+  interim text, results captured for a previous
+  thread are dropped. Modes: toggle = tap start/stop;
+  hold = press-down/up; auto = tap toggles, >=500ms
+  hold stops on release (keyboard press toggles).
+  Errors surface as inline warning text under the
+  composer. Sources: original VoiceSettingsPanel
+  SHORTCUT_MODES, contracts voiceShortcutMode/
+  speechLanguage defaults; NSH nsh-extra speech
+  module docs in its crate (Speech.start/on/stop/
+  abort, available, fake for nsh/test). Deviations:
+  on-device system recognizer instead of the
+  original's environment/cloud speech engines; no
+  microphone selection/order or mic test (module has
+  no device API, system default mic); no language
+  picker (system language via lang omitted); no
+  cloud transcription, read aloud, filler-word or
+  post-processing options (footer note on the page);
+  submission is not blocked while dictating
+  (original blocks, then submits after dictation) —
+  NSH aborts the session on send instead; hold mode
+  is pointer-only (keyboard press toggles in
+  toggle/auto).

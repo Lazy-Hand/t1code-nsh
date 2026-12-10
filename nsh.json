@@ -74,6 +74,7 @@
   "capabilities": {
     "application": true,
     "homeDir": true,
+    "speech": true,
     "windows": true,
     "process": {
       "execute": [
@@ -125,6 +126,12 @@
   "dependencies": {
     "t1code-nsh-native": {
       "path": "ext/t1code-nsh-native"
+    },
+    "nsh-extra": {
+      "version": "^0.8.1",
+      "features": [
+        "speech"
+      ]
     }
   }
 }

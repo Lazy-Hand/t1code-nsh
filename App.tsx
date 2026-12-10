@@ -934,6 +934,7 @@ function App() {
                 slashCommands={slashData().commands}
                 sendShortcut={general().sendShortcut}
                 showSkillsInSlashMenu={general().showSkillsInSlashMenu}
+                voiceShortcutMode={general().voiceShortcutMode}
                 skills={slashData().skills}
                 onStop={() => {
                   stopMarks.add(selected().id);

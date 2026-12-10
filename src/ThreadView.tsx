@@ -27,19 +27,24 @@ import {
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
-import type { SendShortcut } from "./persistence";
+import type { SendShortcut, VoiceShortcutMode } from "./persistence";
+import { Speech, type SpeechSession } from "nsh-extra";
 
 function IconButton(props: {
   icon: string;
   label: string;
   color?: string;
   onPress?: () => void;
+  onPressDown?: () => void;
+  onPressUp?: () => void;
 }) {
   return (
     <Button
       class="size-8 items-center justify-center rounded-md hover:bg-accent"
       accessibilityLabel={props.label}
       onPress={props.onPress}
+      onPressDown={props.onPressDown}
+      onPressUp={props.onPressUp}
     >
       <Icon name={props.icon} size={16} color={props.color} />
     </Button>
@@ -209,6 +214,7 @@ export function ThreadView(props: {
   slashCommands: SlashCommand[];
   sendShortcut: SendShortcut;
   showSkillsInSlashMenu: boolean;
+  voiceShortcutMode: VoiceShortcutMode;
   skills: SkillEntry[];
   onStop: () => void;
   modelLabel: string;
@@ -341,6 +347,99 @@ export function ThreadView(props: {
     const start = props.draft.length - m[1].length - 1;
     props.onDraftChange(props.draft.slice(0, start) + "$" + id + " ");
   };
+  // Dictation (original voiceShortcutMode): interim results replace the
+  // segment after the draft captured at start; sending aborts the session
+  // keeping the current draft text. Results for a previous thread are
+  // dropped (single ThreadView instance, props change on switch).
+  const dictating = signal(false);
+  const dictError = signal<string | null>(null);
+  let dictSession: SpeechSession | null = null;
+  let dictBase = "";
+  let dictThreadId = "";
+  let dictDownAt = 0;
+  let dictStartedByPress = false;
+  const startDictation = () => {
+    if (dictSession && !dictSession.ended) return;
+    dictError.set(null);
+    dictBase = props.draft;
+    dictThreadId = props.thread.id;
+    let session: SpeechSession;
+    try {
+      session = Speech.start({ interim: true });
+    } catch (e) {
+      dictError.set(t("Speech recognition failed (%{error}).", { error: String(e) }));
+      return;
+    }
+    dictSession = session;
+    dictating.set(true);
+    session.on("result", (r) => {
+      if (dictSession !== session || dictThreadId !== props.thread.id) return;
+      const join =
+        dictBase && !/\s$/.test(dictBase) && r.text ? " " : "";
+      props.onDraftChange(dictBase + join + r.text);
+    });
+    session.on("end", (end) => {
+      if (dictSession === session) dictSession = null;
+      dictating.set(false);
+      if (end.error) {
+        dictError.set(
+          t("Speech recognition failed (%{error}).", { error: end.error }),
+        );
+      }
+    });
+  };
+  const stopDictation = () => {
+    dictSession?.stop();
+  };
+  const abortDictation = () => {
+    const s = dictSession;
+    dictSession = null;
+    dictating.set(false);
+    s?.abort();
+  };
+  const micPressDown = () => {
+    dictDownAt = Date.now();
+    const mode = props.voiceShortcutMode;
+    if (mode === "toggle") return;
+    if (mode === "hold") {
+      startDictation();
+      return;
+    }
+    if (dictating()) {
+      dictStartedByPress = false;
+    } else {
+      startDictation();
+      dictStartedByPress = true;
+    }
+  };
+  const micPressUp = () => {
+    const mode = props.voiceShortcutMode;
+    if (mode === "toggle") return;
+    if (mode === "hold") {
+      stopDictation();
+      return;
+    }
+    if (dictStartedByPress) {
+      if (Date.now() - dictDownAt >= 500) stopDictation();
+      dictStartedByPress = false;
+    } else {
+      stopDictation();
+    }
+  };
+  const micPress = () => {
+    const mode = props.voiceShortcutMode;
+    if (mode === "toggle") {
+      if (dictating()) stopDictation();
+      else startDictation();
+      return;
+    }
+    // auto: a pointer tap already handled down/up; a bare press (keyboard)
+    // has no recent press-down, so toggle here.
+    if (mode === "auto" && Date.now() - dictDownAt > 1000) {
+      if (dictating()) stopDictation();
+      else startDictation();
+    }
+  };
   const send = (flip = false) => {
     // Enter picks the first slash/skill/@mention match instead of sending.
     if (slashOf() !== null && slashMatches().length) {
@@ -363,6 +462,7 @@ export function ThreadView(props: {
         return;
       }
     }
+    if (dictSession) abortDictation();
     const text = props.draft.trim();
     if (!text && props.attachments.length === 0) return;
     props.onDraftChange("");
@@ -896,6 +996,11 @@ export function ThreadView(props: {
                 ))}
               </View>
             ) : null}
+            {dictError() ? (
+              <Text class="text-xs text-warning-foreground px-1">
+                {dictError()}
+              </Text>
+            ) : null}
             <Input
               testID="composer-input"
               value={props.draft}
@@ -986,7 +1091,14 @@ export function ThreadView(props: {
                   </View>
                 ) : null}
               </View>
-              <IconButton icon="mic" label={t("Dictate")} />
+              <IconButton
+                icon="mic"
+                label={dictating() ? t("Stop dictation") : t("Dictate")}
+                color={dictating() ? "#dc2626" : undefined}
+                onPress={micPress}
+                onPressDown={micPressDown}
+                onPressUp={micPressUp}
+              />
               <View class="flex-row items-center gap-1.5">
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${

@@ -524,6 +524,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffLayout: "stacked",
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
+    voiceShortcutMode: "auto",
   });
   expect(
     parseGeneralSettings(
@@ -544,6 +545,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffLayout: "stacked",
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
+    voiceShortcutMode: "auto",
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
@@ -1093,4 +1095,62 @@ test("keybindings page lists wired shortcuts and filters", async () => {
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("No matching actions.")),
   );
+});
+
+test("voice settings shortcut mode persists", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ voiceShortcutMode: "auto" }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Voice");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Dictation shortcut")),
+  );
+  try {
+    await app.press("label:Dictation shortcut");
+  } catch {
+    await app.press("Auto");
+  }
+  await app.press("Hold");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.general.v1"] ?? "").includes(
+      '"voiceShortcutMode":"hold"',
+    ),
+  );
+});
+
+test("dictation interim transcript lands in the draft and sends", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ voiceShortcutMode: "toggle" }),
+    },
+  });
+  // The speech fake exists only headless; on a real engine the mic would
+  // prompt, so bail out before touching it there.
+  let fakeOk = true;
+  try {
+    await app.fake("nsh-extra/speech", "requests", []);
+  } catch {
+    fakeOk = false;
+  }
+  if (!fakeOk) return;
+  await app.press("Dictate");
+  await app.fake("nsh-extra/speech", "hear", ["hello dictation"]);
+  await app.wait(800);
+  await app.press("Stop dictation");
+  await app.wait(800);
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((t) => t.includes("Demo reply")) ||
+      app.texts().some((t) => t.startsWith("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+  expect(app.texts().join(" ").includes("hello dictation")).toBe(true);
 });

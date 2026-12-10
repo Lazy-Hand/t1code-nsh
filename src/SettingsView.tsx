@@ -3,6 +3,7 @@ import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { Icon } from "./Icon";
 import { fetchModelCatalog, type ModelCatalog } from "./agent";
+import { Speech } from "nsh-extra";
 import {
   ACCENTS,
   type AppearanceSettings,
@@ -337,6 +338,20 @@ function SettingsContent(props: SettingsContentProps) {
         r.keys.toLowerCase().includes(q),
     );
   };
+  const speechAvail = signal<boolean | null>(null);
+  effect(() => {
+    if (section() === "voice" && speechAvail() === null) {
+      void Speech.available()
+        .then((v) => speechAvail.set(v))
+        .catch(() => speechAvail.set(false));
+    }
+  });
+  const voiceHint = () =>
+    props.general.voiceShortcutMode === "hold"
+      ? t("Record while held.")
+      : props.general.voiceShortcutMode === "toggle"
+        ? t("Tap to start, tap to stop.")
+        : t("Tap to toggle, hold to talk.");
   const providersCat = signal<ModelCatalog | null>(null);
   effect(() => {
     if (section() === "providers" && !providersCat()) {
@@ -895,6 +910,68 @@ function SettingsContent(props: SettingsContentProps) {
               <Text class="text-xs text-muted-foreground">
                 {t(
                   "Shortcuts are fixed in this app — remapping is not available yet.",
+                )}
+              </Text>
+            </View>
+          ) : section() === "voice" ? (
+            <View class="gap-3">
+              <View class="border border-border rounded-xl px-4">
+                <SettingRow
+                  first
+                  label={t("Dictation shortcut")}
+                  description={voiceHint()}
+                >
+                  <Select
+                    class="w-full"
+                    placement="bottom"
+                    align="end"
+                    cover={false}
+                    popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                    listClass="max-h-[320px]"
+                    itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                    trigger={
+                      <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                        <Text class="flex-1 text-sm text-foreground">
+                          {props.general.voiceShortcutMode === "hold"
+                            ? t("Hold")
+                            : props.general.voiceShortcutMode === "toggle"
+                              ? t("Toggle")
+                              : t("Auto")}
+                        </Text>
+                        <Icon name="chevron-down" size={14} />
+                      </View>
+                    }
+                    value={props.general.voiceShortcutMode}
+                    onChange={(e) => {
+                      if (
+                        e.value === "auto" ||
+                        e.value === "hold" ||
+                        e.value === "toggle"
+                      ) {
+                        props.onGeneralChange({ voiceShortcutMode: e.value });
+                      }
+                    }}
+                    items={[
+                      { value: "auto", title: t("Auto") },
+                      { value: "hold", title: t("Hold") },
+                      { value: "toggle", title: t("Toggle") },
+                    ]}
+                    accessibilityLabel={t("Dictation shortcut")}
+                  />
+                </SettingRow>
+                <SettingRow label={t("Speech recognition")} description="">
+                  <Text class="text-sm text-muted-foreground">
+                    {speechAvail() === null
+                      ? t("Checking…")
+                      : speechAvail()
+                        ? t("Available")
+                        : t("Not available")}
+                  </Text>
+                </SettingRow>
+              </View>
+              <Text class="text-xs text-muted-foreground">
+                {t(
+                  "Microphone selection, cloud transcription, and read aloud are not available in this app yet.",
                 )}
               </Text>
             </View>
