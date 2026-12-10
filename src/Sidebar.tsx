@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { colorScheme, Scroll, signal, Text, token, View } from "nsh";
 import { Button, Input, TitleBar } from "nsh/base";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
@@ -12,7 +12,7 @@ function IconButton(props: {
 }) {
   return (
     <Button
-      class="size-8 items-center justify-center rounded-md hover:bg-accent"
+      class="size-8 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
       accessibilityLabel={props.label}
       onPress={props.onPress}
     >
@@ -38,21 +38,21 @@ function renderStatusRight(thread: Thread) {
   if (thread.status === "waiting") {
     return (
       <View class="flex-row items-center gap-1 shrink-0">
-        <Icon name="shield-alert" size={12} color="#d97706" />
-        <Text class="text-[11px] font-medium" style={{ color: "#d97706" }}>{t("Approval")}</Text>
+        <Icon name="shield-alert" size={14} />
+        <Text class="text-xs font-medium text-warning-foreground">{t("Approval")}</Text>
       </View>
     );
   }
   if (thread.status === "idle") {
     return (
       <View class="flex-row items-center gap-1 shrink-0">
-        <Icon name="circle-check" size={12} color="#16a34a" />
-        <Text class="text-[11px] font-medium" style={{ color: "#16a34a" }}>{t("Done")}</Text>
+        <Icon name="circle-check" size={14} />
+        <Text class="text-xs font-medium" style={{ color: token("success-foreground") }}>{t("Done")}</Text>
       </View>
     );
   }
   return (
-    <Text class="text-[11px] text-muted-foreground shrink-0">
+    <Text class="text-xs tabular-nums shrink-0" style={{ color: token("secondary-label") }}>
       {thread.updatedAt}
     </Text>
   );
@@ -85,43 +85,29 @@ export function Sidebar(props: {
   const query = signal("");
   const projectOf = (id: string) =>
     props.projects.find((p) => p.id === id) ?? props.projects[0];
-  type SidebarEntry =
-    | { kind: "header"; label: string; count: number; project: Project }
-    | { kind: "thread"; thread: Thread };
-  const groupedEntries = (): SidebarEntry[] => {
+  // Flat card list in both grouping modes: project folder headers only
+  // exist in the original's boring-sidebar mode (boringSidebarEnabled,
+  // default false — contracts settings.ts), which NSH does not implement;
+  // groupingMode only scopes logical projects there, and NSH threads
+  // carry a single project. Deviation recorded in docs/PLAN.md.
+  void props.groupingMode;
+  const visibleThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
-    const visible = props.threads.filter(
+    return props.threads.filter(
       (th) =>
         !q ||
         th.title.toLowerCase().includes(q) ||
         projectOf(th.projectId).name.toLowerCase().includes(q),
     );
-    if (props.groupingMode === "separate") {
-      return visible.map((thread) => ({ kind: "thread" as const, thread }));
-    }
-    const out: SidebarEntry[] = [];
-    for (const project of props.projects) {
-      const ts = visible.filter((th) => th.projectId === project.id);
-      if (!ts.length) continue;
-      out.push({
-        kind: "header",
-        label:
-          props.groupingMode === "repository_path" ? project.path : project.name,
-        count: ts.length,
-        project,
-      });
-      for (const thread of ts) out.push({ kind: "thread", thread });
-    }
-    return out;
   };
   return (
     <View class="flex-1 bg-sidebar">
       <TitleBar
-        class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-2"
+        class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-3"
         style={{ backgroundColor: envTint(props.envMode, props.envIsDev) }}
       >
         <IconButton icon="panel-left" label={t("Toggle sidebar")} />
-        <Text class="text-[15px] font-semibold text-sidebar-foreground">
+        <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
           t1code-nsh
         </Text>
         {props.envMode === "pill" ? (
@@ -132,18 +118,25 @@ export function Sidebar(props: {
           </View>
         ) : null}
       </TitleBar>
-      <View class="flex-row items-center px-3 py-2 gap-1">
-        <Icon name="search" size={16} />
+      <View class="flex-row items-center px-2 pt-2 pb-2 gap-1">
+        <View class="pl-2 shrink-0">
+          <Icon name="search" size={16} />
+        </View>
         <Input
           value={query()}
           onChange={(e) => query.set(e.value)}
           placeholder={t("Search")}
           accessibilityLabel={t("Search")}
-          class="flex-1 text-sm"
+          class="flex-1 h-8 text-sm font-medium"
         />
-        <IconButton icon="folder-plus" label={t("Add project")} />
         <Button
-          class="size-8 items-center justify-center rounded-md hover:bg-accent"
+          class="size-7 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
+          accessibilityLabel={t("Add project")}
+        >
+          <Icon name="folder-plus" size={16} />
+        </Button>
+        <Button
+          class="size-7 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
           accessibilityLabel={t("New thread")}
           onPress={props.onNewThread}
         >
@@ -151,51 +144,44 @@ export function Sidebar(props: {
         </Button>
       </View>
       <Scroll class="flex-1">
-        <View class="px-2 pb-2 gap-0.5">
-          {groupedEntries().map((entry) => {
-            if (entry.kind === "header") {
-              return (
-                <View class="flex-row items-center gap-1.5 px-2.5 pt-3 pb-1">
-                  {renderProjectBadge(entry.project)}
-                  <Text class="flex-1 text-xs font-medium text-muted-foreground">
-                    {entry.label}
-                  </Text>
-                  <Text class="text-[11px] text-muted-foreground tabular-nums">
-                    {entry.count}
-                  </Text>
-                </View>
-              );
-            }
-            const thread = entry.thread;
+        <View class="px-2 pt-2 pb-2 gap-1">
+          {visibleThreads().map((thread) => {
             const selected = thread.id === props.selectedId;
             const project = projectOf(thread.projectId);
             return (
               <Button
-                class={`rounded-xl px-2.5 py-2 border ${
+                class={`rounded-md px-2.5 py-2 border border-transparent text-left ${
                   selected
-                    ? "bg-sidebar-accent border-border shadow-sm"
-                    : "border-transparent hover:bg-accent"
+                    ? "bg-sidebar-row-active"
+                    : "hover:bg-sidebar-row-hover"
                 }`}
+                style={
+                  selected && colorScheme() === "light"
+                    ? {
+                        boxShadow: `inset 0 0 0 1px ${token("sidebar-border")}`,
+                      }
+                    : undefined
+                }
                 onPress={() => props.onSelect(thread.id)}
               >
                 <View class="gap-1">
-                  <View class="flex-row items-center gap-1.5">
+                  <View class="flex-row items-center gap-1.5 h-5">
                     {renderProjectBadge(project)}
-                    <Text class="flex-1 text-xs text-muted-foreground">
+                    <Text class="flex-1 text-xs" style={{ color: token("secondary-label") }}>
                       {project.name}
                     </Text>
                     {renderStatusRight(thread)}
                   </View>
                   <Text
                     class={`text-sm leading-5 text-foreground ${
-                      selected ? "font-medium" : ""
+                      selected || thread.status !== "idle" ? "font-medium" : ""
                     }`}
                   >
                     {thread.title}
                   </Text>
-                  <View class="flex-row items-center gap-1.5">
-                    <Icon name="git-branch" size={12} />
-                    <Text class="flex-1 text-xs text-muted-foreground">
+                  <View class="flex-row items-center gap-1.5 mt-0.5 min-h-4 text-xs">
+                    <Icon name="git-branch" size={12} color={token("secondary-label")} />
+                    <Text class="flex-1" style={{ color: token("secondary-label") }}>
                       {thread.branch}
                     </Text>
                     <Icon
@@ -219,20 +205,18 @@ export function Sidebar(props: {
           </Text>
         </View>
       ) : null}
-      <View class="flex-row items-center px-3 py-1.5">
-        <Text class="flex-1 text-xs text-muted-foreground">{t("Settled")}</Text>
-        <Text class="text-xs text-muted-foreground">
+      <View class="h-8 flex-row items-center gap-2 px-[10px]">
+        <Text class="text-xs font-medium text-muted-foreground">{t("Settled")}</Text>
+        <View class="flex-1" />
+        <Text class="text-xs tabular-nums text-muted-foreground">
           {props.threads.filter((t) => t.status === "idle").length}
         </Text>
         <Icon name="chevron-right" size={12} />
       </View>
-      <View class="flex-row items-center justify-between px-3 py-1.5 border-t border-sidebar-border">
+      <View class="flex-row items-center gap-1 px-2 pt-1 pb-2">
         <IconButton icon="settings" label={t("Settings")} onPress={props.onOpenSettings} />
-        <IconButton icon="package" label={t("Packages")} />
-        <IconButton icon="git-branch" label={t("Source control")} />
-        <IconButton icon="history" label={t("History")} />
+        <IconButton icon="bot" label={t("Bots")} />
         <IconButton icon="chart-column" label={t("Usage")} />
-        <IconButton icon="rotate-cw" label={t("Refresh")} />
       </View>
     </View>
   );

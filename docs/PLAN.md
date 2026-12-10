@@ -458,3 +458,53 @@ streaming verified by the user via nsh run.
   such store and most of those commands don't exist
   here, so the page is a truthful read-only list of the
   two wired bindings with a fixed-shortcuts note.
+  Follow-up (sidebar style alignment): thread cards
+  now rounded-md with bg-sidebar-row-active/hover
+  tokens (original --sidebar-row-* values in nsh.json:
+  light zinc-25/white, dark fg color-mix 8/11% over
+  card), px-2.5/py-2 content (row-content-inset
+  0.625rem / content-inset 0.5rem), top line h-5,
+  title medium unless idle, bottom meta mt-0.5
+  min-h-4; status slot text-xs medium with
+  warning-foreground / emerald success colors;
+  no folder headers — flat card list in both
+  grouping modes, matching the original default
+  (folder headers + slim rows exist only under
+  boringSidebarEnabled, default false in contracts
+  settings.ts; NSH does not implement that mode);
+  search field h-8 with size-7
+  header icon buttons; Settled shelf header h-8
+  CollapsibleSectionHeader styling (no rule, count +
+  chevron right); footer utility row = Settings/Bots/
+  Usage size-8 rounded-lg left-packed, no top border;
+  sidebar min width 208 (original 13rem min, 256
+  default). Sources: SidebarThreadRow.tsx,
+  SidebarChrome.tsx, SidebarThreadHeader.tsx,
+  SidebarProjectFolderHeader.tsx, SidebarListMarkers
+  + ui/collapsible-section-header, ui/sidebar
+  variants, index.css tokens, threadSidebarWidth.ts.
+  Deviations: NSH host does not generate
+  text-secondary-label/text-success-foreground
+  classes (verified: unknown-class warnings persist
+  despite tokens in nsh.json and generated
+  tokens.d.ts) — those colors go through token()
+  reads (documented TSX mechanism); meta text that
+  the original colors via sidebar-muted-foreground
+  uses text-muted-foreground (same token value both
+  modes). theme.ts LIGHT_VARS/DARK_VARS duplicate
+  nsh.json and must mirror every token — explicit
+  light/dark appearance via setTheme otherwise drops
+  missing tokens to host defaults (verified: dark
+  mode sidebar meta text went near-black until the
+  new tokens were added to both tables); selected
+  selected light ring is an inset boxShadow with
+  token("sidebar-border") in light scheme only
+  (ring-{token} classes rendered near-black in the
+  dev host; original is light:ring-1 ring-inset
+  ring-sidebar-border/70); Bots sidebar section
+  (SidebarBotsSection) not reproduced — NSH has no
+  bot registry/conversations yet; footer omits
+  Pull requests/Issues (conditional in original,
+  unsupported here); card height content-driven
+  (~78px natural) not forced; agentNote diagnostic
+  line retained (no original counterpart).

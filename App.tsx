@@ -846,7 +846,7 @@ function App() {
           handleClass="bg-border"
           handleAccessibilityLabel="Resize panel"
         >
-          <ResizablePanel size={256} minSize={200} fixed class="border-r border-sidebar-border">
+          <ResizablePanel size={256} minSize={208} fixed class="border-r border-sidebar-border">
             <Sidebar
               projects={projects}
               threads={threads()}
