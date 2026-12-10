@@ -1452,14 +1452,14 @@ _version: 2
   en: "Resume after usage limits"
   zh: "用量重置后恢复"
 "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.":
-  en: "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."
-  zh: "用量重置时自动恢复线程。可在每个线程中取消自动恢复。"
+  en: "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread. NSH does not track usage-limit resets yet; this setting is stored only."
+  zh: "用量上限重置时自动恢复线程。你可以在每个线程中取消自动恢复。 NSH 尚未追踪用量上限重置；此设置仅保存。"
 "Snooze until limits reset":
   en: "Snooze until limits reset"
   zh: "暂停直到用量重置"
 "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.":
-  en: "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."
-  zh: "暂停线程直到用量重置。启用自动恢复可在重置后继续智能体。"
+  en: "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset. NSH does not track usage-limit resets yet; this setting is stored only."
+  zh: "将线程休眠至用量上限重置。启用自动恢复以在重置后继续智能体。 NSH 尚未追踪用量上限重置；此设置仅保存。"
 "Auto-settle":
   en: "Auto-settle"
   zh: "自动落定"
@@ -1533,8 +1533,8 @@ _version: 2
   en: "Continue threads after restarts"
   zh: "重启后续续线程"
 "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.":
-  en: "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments."
-  zh: "更新、崩溃或机器重启后自动恢复被中断的线程（按所选环境）。"
+  en: "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments. In NSH, provider sessions resume from stored session ids on your next message; automatic continuation is not wired yet."
+  zh: "更新、崩溃或机器重启后，在所选环境上自动恢复中断的线程。 NSH 中提供方会话会凭已存的会话 ID 在你下一条消息时恢复；自动继续尚未接通。"
 "Background activity":
   en: "Background activity"
   zh: "后台活动"
@@ -2657,3 +2657,72 @@ _version: 2
 "user@host or SSH alias":
   en: "user@host or SSH alias"
   zh: "user@host 或 SSH 别名"
+"Timestamps":
+  en: "Timestamps"
+  zh: "时间戳"
+"Timestamp format":
+  en: "Timestamp format"
+  zh: "时间格式"
+"How message times are shown.":
+  en: "How message times are shown."
+  zh: "消息时间的显示方式。"
+"System locale":
+  en: "System locale"
+  zh: "系统区域"
+"12-hour":
+  en: "12-hour"
+  zh: "12 小时制"
+"24-hour":
+  en: "24-hour"
+  zh: "24 小时制"
+"Open file...":
+  en: "Open file..."
+  zh: "打开文件…"
+"No matching files.":
+  en: "No matching files."
+  zh: "没有匹配的文件。"
+"Binary file — preview not available.":
+  en: "Binary file — preview not available."
+  zh: "二进制文件 — 无法预览。"
+"Preview truncated.":
+  en: "Preview truncated."
+  zh: "预览已截断。"
+"Read aloud":
+  en: "Read aloud"
+  zh: "朗读"
+"Stop reading":
+  en: "Stop reading"
+  zh: "停止朗读"
+"Context usage":
+  en: "Context usage"
+  zh: "上下文用量"
+"Toggle terminal":
+  en: "Toggle terminal"
+  zh: "切换终端"
+"Toggle diff":
+  en: "Toggle diff"
+  zh: "切换 Diff"
+"Toggle browser preview":
+  en: "Toggle browser preview"
+  zh: "切换浏览器预览"
+"Go back":
+  en: "Go back"
+  zh: "后退"
+"Go forward":
+  en: "Go forward"
+  zh: "前进"
+"Unsettle thread":
+  en: "Unsettle thread"
+  zh: "取消归置线程"
+"Command palette":
+  en: "Command palette"
+  zh: "命令面板"
+"Type a command or search threads...":
+  en: "Type a command or search threads..."
+  zh: "输入命令或搜索线程…"
+"No matching commands.":
+  en: "No matching commands."
+  zh: "没有匹配的命令。"
+"No matching settings.":
+  en: "No matching settings."
+  zh: "没有匹配的设置。"

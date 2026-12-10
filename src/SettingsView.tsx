@@ -1,4 +1,4 @@
-import { appInfo, Clipboard, colorScheme, effect, keymap, Scroll, signal, Storage, Text, View, type JSX } from "nsh";
+import { appInfo, Clipboard, colorScheme, effect, keymap, Scroll, signal, Storage, Text, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
@@ -531,11 +531,103 @@ export function SettingsView(props: {
   initialSection?: string;
 }) {
   const section = signal(props.initialSection ?? "appearance");
+  let settingsSearchRef: InputRef | null = null;
+  keymap.bind(
+    "/",
+    () => settingsSearchRef?.focus(),
+    { when: "notEditing" },
+  );
   effect(() => {
     const s = props.initialSection;
     if (s) section.set(s);
   });
   const loginFor = signal<ProviderInstance | null>(null);
+  const SETTINGS_SEARCH_INDEX: { section: string; label: TranslationKey; keywords?: string }[] = [
+    { section: "appearance", label: "Chat width" },
+    { section: "appearance", label: "Interface font" },
+    { section: "appearance", label: "Monospace font" },
+    { section: "appearance", label: "Code font" },
+    { section: "appearance", label: "Contrast" },
+    { section: "appearance", label: "Glass opacity" },
+    { section: "appearance", label: "HTML preview width" },
+    { section: "appearance", label: "Font smoothing" },
+    { section: "appearance", label: "Environment identification" },
+    { section: "appearance", label: "Effort display" },
+    { section: "appearance", label: "Keep composer context" },
+    { section: "chat", label: "Rich text composer" },
+    { section: "chat", label: "Send shortcut" },
+    { section: "chat", label: "Show skills in slash menu" },
+    { section: "chat", label: "Timestamp format", keywords: "time clock 12-hour 24-hour" },
+    { section: "chat", label: "Follow-up behavior" },
+    { section: "general", label: "In-app notifications" },
+    { section: "diffs", label: "Diff layout" },
+    { section: "diffs", label: "Diff colors" },
+    { section: "diffs", label: "Hide whitespace changes by default" },
+    { section: "diffs", label: "Default diff file state" },
+    { section: "voice", label: "Dictation shortcut" },
+    { section: "providers", label: "Executable path" },
+    { section: "providers", label: "Environment variables", keywords: "env secrets api key" },
+    { section: "providers", label: "Launch arguments" },
+    { section: "providers", label: "Display name" },
+    { section: "providers", label: "Instance ID" },
+    { section: "bots", label: "Default model" },
+    { section: "bots", label: "Persona & memory" },
+    { section: "bots", label: "Home chat" },
+    { section: "threads", label: "Model" },
+    { section: "threads", label: "Fallback model" },
+    { section: "threads", label: "Default permissions" },
+    { section: "threads", label: "Workspace" },
+    { section: "threads", label: "Snooze presets", keywords: "snooze wake" },
+    { section: "threads", label: "Resume after usage limits" },
+    { section: "threads", label: "Snooze until limits reset" },
+    { section: "threads", label: "Auto-settle merged threads" },
+    { section: "projects", label: "Add project base directory" },
+    { section: "projects", label: "Clone into host folders" },
+    { section: "worktrees", label: "Automatic worktree cleanup" },
+    { section: "worktrees", label: "Delete merged worktrees" },
+    { section: "worktrees", label: "Branch prefix" },
+    { section: "source-control", label: "Default pull request merge method" },
+    { section: "source-control", label: "Commit and pull request writing" },
+    { section: "source-control", label: "Automatically pull" },
+    { section: "browser", label: "Homepage" },
+    { section: "browser", label: "Search engine" },
+    { section: "browser", label: "Custom search URL" },
+    { section: "browser", label: "Default zoom factor" },
+    { section: "browser", label: "Restore previous tabs" },
+    { section: "snap-shot", label: "Enable snapshots" },
+    { section: "snap-shot", label: "Snapshot shortcut" },
+    { section: "snap-shot", label: "Play sound" },
+    { section: "secrets", label: "Secret providers", keywords: "1password credentials" },
+    { section: "devices", label: "Device sources" },
+    { section: "devices", label: "Local simulators" },
+    { section: "devices", label: "Test connection", keywords: "ssh probe" },
+    { section: "connections", label: "Network exposure" },
+    { section: "connections", label: "Provider server" },
+    { section: "access", label: "Authorized clients" },
+    { section: "access", label: "T3 Connect devices" },
+    { section: "diagnostics", label: "Copy diagnostics" },
+    { section: "maintenance", label: "Delete archived threads" },
+    { section: "maintenance", label: "Check provider versions" },
+    { section: "maintenance", label: "Keep awake while agents work", keywords: "caffeinate sleep" },
+    { section: "maintenance", label: "Clear browser history" },
+    { section: "maintenance", label: "Export threads JSON" },
+    { section: "labs", label: "Thread groups" },
+    { section: "labs", label: "Fast worktree checkout" },
+    { section: "labs", label: "Agent feedback" },
+    { section: "labs", label: "MCP gateway" },
+    { section: "archived", label: "Archived threads" },
+  ];
+  const settingsSearchResults = () => {
+    const q = query().trim().toLowerCase();
+    if (!q) return [];
+    return SETTINGS_SEARCH_INDEX.filter(
+      (entry) =>
+        entry.label.toLowerCase().includes(q) ||
+        t(entry.label).toLowerCase().includes(q) ||
+        (entry.keywords ?? "").includes(q),
+    ).slice(0, 24);
+  };
+  const sectionLabelOf = (id: string) => SECTIONS.find((x) => x.id === id)?.label ?? id;
   const query = signal("");
   return (
     <View class="flex-1 bg-background flex-row" style={{ position: "relative" }}>
@@ -544,6 +636,9 @@ export function SettingsView(props: {
           <View class="flex-1 flex-row items-center gap-2 border border-border rounded-md bg-background px-2">
             <Icon name="search" size={14} />
             <Input
+              ref={(r) => {
+                settingsSearchRef = r;
+              }}
               value={query()}
               onChange={(e) => query.set(e.value)}
               placeholder={props.language ? t("Search settings") : t("Search settings")}
@@ -557,6 +652,23 @@ export function SettingsView(props: {
         </View>
         <Scroll class="flex-1">
           <View class="px-2 pb-2 gap-0.5">
+            {query() ? (
+              <View class="pb-2 gap-0.5">
+                {settingsSearchResults().map((entry) => (
+                  <Button
+                    class="h-8 flex-row items-center gap-2 rounded-md px-2.5 hover:bg-accent"
+                    accessibilityLabel={entry.label}
+                    onPress={() => section.set(entry.section)}
+                  >
+                    <Text class="flex-1 text-sm text-foreground">{t(entry.label)}</Text>
+                    <Text class="text-xs text-muted-foreground">{t(sectionLabelOf(entry.section) as TranslationKey)}</Text>
+                  </Button>
+                ))}
+                {settingsSearchResults().length ? null : (
+                  <Text class="px-2.5 py-1 text-xs text-muted-foreground">{t("No matching settings.")}</Text>
+                )}
+              </View>
+            ) : null}
             {SECTIONS.filter((s) => {
               const q = query().trim().toLowerCase();
               return (
@@ -728,7 +840,7 @@ export function SettingsView(props: {
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[720px] h-[460px] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[720px] h-[460px] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Text class="flex-1 text-sm font-medium text-foreground">
                 {t("Sign in to %{name}", { name: loginFor()!.displayName })}
@@ -983,7 +1095,7 @@ function AddProviderDialog(props: {
     </Button>
   );
   return (
-    <View class="w-[640px] max-w-[94%] h-[540px] max-h-[88%] bg-background border border-border rounded-xl shadow-xl flex-col overflow-hidden">
+    <View class="w-[640px] max-w-[94%] h-[540px] max-h-[88%] bg-background border border-border rounded-lg shadow-xl flex-col overflow-hidden">
       <View class="px-5 pt-4 pb-3 border-b border-border/60 gap-1">
         <Text class="text-base font-semibold text-foreground">{t("Add provider")}</Text>
         <Text class="text-xs text-muted-foreground">
@@ -1034,7 +1146,7 @@ function AddProviderDialog(props: {
             </View>
           ) : null}
           {step() === 1 ? (
-            <View class="border border-border rounded-xl px-4">
+            <View class="border border-border rounded-lg px-4">
               <SettingRow first label={t("Label")} description={t("Shown in the provider list.")}>
                 <Input
                   value={label()}
@@ -1086,7 +1198,7 @@ function AddProviderDialog(props: {
           ) : null}
           {step() === 2 ? (
             <View class="gap-3">
-              <View class="border border-border rounded-xl px-4">
+              <View class="border border-border rounded-lg px-4">
                 <SettingRow first label={t("Binary path")} description={binaryDescription()}>
                   <Input
                     value={exe()}
@@ -1128,7 +1240,7 @@ function AddProviderDialog(props: {
                   </SettingRow>
                 ) : null}
               </View>
-              <View class="border border-border rounded-xl px-4 py-3 gap-2">
+              <View class="border border-border rounded-lg px-4 py-3 gap-2">
                 <Text class="text-sm font-medium text-foreground">
                   {t("Environment variables")}
                 </Text>
@@ -1487,7 +1599,7 @@ effect(() => {
   }
 });
 const storageRows = () => (
-  <View class="border border-border rounded-xl px-4">
+  <View class="border border-border rounded-lg px-4">
     {storageInfo().map((row, idx) => (
       <View
         class={`flex-row items-center gap-2 py-2 ${idx === 0 ? "" : "border-t border-border/60"}`}
@@ -1508,7 +1620,7 @@ const renderAbout = () => (
   <View class="gap-6">
     <View class="gap-3">
       <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
-      <View class="border border-border rounded-xl px-4">
+      <View class="border border-border rounded-lg px-4">
         <SettingRow
           first
           label={t("Version")}
@@ -1519,7 +1631,7 @@ const renderAbout = () => (
     </View>
     <View class="gap-3">
       <Text class="text-base font-semibold text-foreground">{t("Legal")}</Text>
-      <View class="border border-border rounded-xl px-4">
+      <View class="border border-border rounded-lg px-4">
         <SettingRow
           first
           label={t("Open source licenses")}
@@ -1554,7 +1666,7 @@ const renderLabs = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Beta")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Thread groups")}
@@ -1691,7 +1803,7 @@ const renderDiagnostics = () => {
             </Text>
           </Button>
         </View>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           {providerRows.map((inst, idx) => {
             const pr = diagProbes()[inst.driver];
             const status = !pr
@@ -1722,7 +1834,7 @@ const renderDiagnostics = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Version")}
@@ -1746,7 +1858,7 @@ const renderMaintenance = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Updates")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Check provider versions")}
@@ -1778,7 +1890,7 @@ const renderMaintenance = () => {
         <Text class="text-base font-semibold text-foreground">
           {t("Background activity")}
         </Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Keep awake while agents work")}
@@ -1796,7 +1908,7 @@ const renderMaintenance = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Storage cleanup")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Delete archived threads")}
@@ -1883,7 +1995,7 @@ const renderMaintenance = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Diagnostics")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Diagnostics")}
@@ -1915,7 +2027,7 @@ const renderSnapShot = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("SnapShots")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Enable snapshots")}
@@ -2031,7 +2143,7 @@ const renderBrowserSettings = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Browser")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Homepage")}
@@ -2278,7 +2390,7 @@ const renderScheduled = () => {
           {t("Tasks run while the app is open. Webhook triggers are not supported in NSH.")}
         </Text>
         {taskFormOpen() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <View class="flex-row items-center gap-2">
               <Text class="w-36 shrink-0 text-sm text-foreground">{t("Title")}</Text>
               <Input
@@ -2504,7 +2616,7 @@ const renderScheduled = () => {
           </View>
         ) : null}
         {tasks.length === 0 && !taskFormOpen() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-1">
+          <View class="border border-border rounded-lg px-4 py-3 gap-1">
             <Text class="text-sm font-medium text-foreground">
               {t("No scheduled tasks")}
             </Text>
@@ -2514,7 +2626,7 @@ const renderScheduled = () => {
           </View>
         ) : null}
         {tasks.length ? (
-          <View class="border border-border rounded-xl px-4">
+          <View class="border border-border rounded-lg px-4">
             {tasks.map((task, idx) => {
               const projName =
                 props.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
@@ -2806,7 +2918,7 @@ const renderTools = () => {
           )}
         </Text>
         {mcpFormOpen() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             {!mcpEditingKey() ? (
               <SettingRow
                 first
@@ -2917,13 +3029,13 @@ const renderTools = () => {
           </View>
         ) : null}
         {!mcpLoaded() ? (
-          <View class="border border-border rounded-xl px-4 py-3">
+          <View class="border border-border rounded-lg px-4 py-3">
             <Text class="text-sm text-muted-foreground">
               {t("Reading your agents' configs…")}
             </Text>
           </View>
         ) : entries.length === 0 ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-2">
+          <View class="border border-border rounded-lg px-4 py-3 gap-2">
             <Text class="text-sm font-medium text-foreground">
               {mcpErrors().length
                 ? t("Couldn't read your agents' configs")
@@ -2948,7 +3060,7 @@ const renderTools = () => {
                   <Text class="text-sm font-medium text-muted-foreground">
                     {def.label} · {list.length}
                   </Text>
-                  <View class="border border-border rounded-xl px-4">
+                  <View class="border border-border rounded-lg px-4">
                     {list.map((entry, idx) => {
                       const key = mcpKey(entry);
                       const test = mcpTestResults()[key];
@@ -3138,7 +3250,7 @@ const renderSecrets = () => {
           </Button>
         </View>
         {secretPanelOpen() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <Text class="text-sm font-medium text-foreground">
               {secretEditId() ? t("Edit provider") : t("Add provider")}
             </Text>
@@ -3171,7 +3283,7 @@ const renderSecrets = () => {
             </View>
           </View>
         ) : null}
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           {props.secretProviders.length ? (
             props.secretProviders.map((entry, idx) => {
               const classified = classifySecretProvider(entry);
@@ -3358,7 +3470,7 @@ const renderDevices = () => {
           </Button>
         </View>
         {deviceEdit() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <Text class="text-sm font-medium text-foreground">
               {deviceEdit()!.id ? t("Edit host") : t("Add host")}
             </Text>
@@ -3439,7 +3551,7 @@ const renderDevices = () => {
             </View>
           </View>
         ) : null}
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           {hosts.length ? (
             hosts.map((host, idx) => {
               const probe = host.kind === "ssh" ? sshProbeById()[host.id] : undefined;
@@ -3522,7 +3634,7 @@ const renderDevices = () => {
             <Text class="text-sm text-foreground">{t("Refresh")}</Text>
           </Button>
         </View>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow first label="iOS" description={sim ? sim.ios.detail : t("Checking…")}>
             <Text class={`text-xs ${sim?.ios.available ? "text-foreground" : "text-muted-foreground"}`}>
               {sim?.ios.available ? t("Available") : t("Not available")}
@@ -3549,7 +3661,7 @@ const renderConnections = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("This machine")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow first label={t("Environment")} description={t("This machine")}>
             <Text class="text-xs text-foreground">{t("Local")}</Text>
           </SettingRow>
@@ -3582,7 +3694,7 @@ const renderConnections = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("This app")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow first label={t("Version")} description={(appInfo().name ?? "t1code-nsh") + " " + (appInfo().version ?? "")} />
           <SettingRow label={t("Platform")} description={platform} />
         </View>
@@ -3597,7 +3709,7 @@ const renderAccess = () => (
   <View class="gap-6">
     <View class="gap-3">
       <Text class="text-base font-semibold text-foreground">{t("Authorized clients")}</Text>
-      <View class="border border-border rounded-xl px-4">
+      <View class="border border-border rounded-lg px-4">
         <SettingRow
           first
           label={t("No pairing links or client sessions.")}
@@ -3607,7 +3719,7 @@ const renderAccess = () => (
     </View>
     <View class="gap-3">
       <Text class="text-base font-semibold text-foreground">{t("T3 Connect devices")}</Text>
-      <View class="border border-border rounded-xl px-4">
+      <View class="border border-border rounded-lg px-4">
         <SettingRow
           first
           label={t("No device has connected through T3 Connect yet.")}
@@ -3669,7 +3781,7 @@ const renderBots = () => {
           {t("Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.")}
         </Text>
         {createBotOpen() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <Text class="text-sm font-medium text-foreground">{t("New bot")}</Text>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
@@ -3737,7 +3849,7 @@ const renderBots = () => {
           </View>
         ) : null}
         {props.bots.length ? (
-          <View class="border border-border rounded-xl px-4">
+          <View class="border border-border rounded-lg px-4">
             {props.bots.map((bot, idx) => {
               const archiveCount = bot.memoryFiles.length;
               return (
@@ -3811,14 +3923,14 @@ const renderBots = () => {
             })}
           </View>
         ) : (
-          <View class="border border-border rounded-xl px-4 py-8 items-center gap-1">
+          <View class="border border-border rounded-lg px-4 py-8 items-center gap-1">
             <Icon name="bot" size={24} color={"#71717a"} />
             <Text class="text-sm font-medium text-foreground">{t("No bots yet")}</Text>
             <Text class="text-sm text-muted-foreground text-center">{t("Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat.")}</Text>
           </View>
         )}
         {editBotSlug() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <Text class="text-sm font-medium text-foreground">{t("Edit bot")}</Text>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
@@ -3874,7 +3986,7 @@ const renderBots = () => {
           </View>
         ) : null}
         {memorySlug() ? (
-          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+          <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <View class="flex-row items-center gap-2">
               <Icon name="brain" size={15} />
               <Text class="flex-1 text-sm font-medium text-foreground">{t("Persona & memory")}</Text>
@@ -4066,7 +4178,7 @@ const renderThreads = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("New projects")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Add project base directory")}
@@ -4093,7 +4205,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Model")}
@@ -4160,7 +4272,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Usage limits")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Resume after usage limits")}
@@ -4190,7 +4302,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Auto-settle")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Auto-settle merged threads")}
@@ -4245,7 +4357,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Snooze")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Snooze presets")}
@@ -4354,7 +4466,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Text generation")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Text generation model")}
@@ -4405,7 +4517,7 @@ const renderThreads = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Updates")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Check provider versions")}
@@ -4437,7 +4549,7 @@ const renderThreads = () => {
         <Text class="text-base font-semibold text-foreground">
           {t("Background activity")}
         </Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Keep awake while agents work")}
@@ -4475,7 +4587,7 @@ const renderArchived = () => {
   return (
     <View class="gap-6">
       {archived.length === 0 ? (
-        <View class="border border-border rounded-xl px-4 py-4">
+        <View class="border border-border rounded-lg px-4 py-4">
           <Text class="text-sm text-muted-foreground">{t("No archived threads")}</Text>
         </View>
       ) : null}
@@ -4484,7 +4596,7 @@ const renderArchived = () => {
           {g.name ? (
             <Text class="text-base font-semibold text-foreground">{g.name}</Text>
           ) : null}
-          <View class="border border-border rounded-xl px-4">
+          <View class="border border-border rounded-lg px-4">
             {g.threads.map((x, idx) => (
               <View
                 class={`flex-row items-center gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
@@ -4560,7 +4672,7 @@ const renderSourceControl = () => {
             <Text class="text-sm text-foreground">{t("Refresh")}</Text>
           </Button>
         </View>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           {SOURCE_CONTROL_PROVIDERS.map((sp, idx) => {
             const pr = sp.bin ? scProbes()[sp.kind] : undefined;
             const status = !sp.bin
@@ -4596,7 +4708,7 @@ const renderSourceControl = () => {
         <Text class="text-base font-semibold text-foreground">
           {t("Commits & pull requests")}
         </Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Commit and pull request writing")}
@@ -4735,7 +4847,7 @@ const renderWorktrees = () => {
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Creation")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Worktree location")}
@@ -4784,7 +4896,7 @@ const renderWorktrees = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Branches")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Worktree branch naming")}
@@ -4887,7 +4999,7 @@ const cleanupRows = (
   update: (patch: Partial<WorktreeCleanupRules>) => void,
   first: boolean,
 ) => (
-  <View class="border border-border rounded-xl px-4">
+  <View class="border border-border rounded-lg px-4">
     <SettingRow
       first={first}
       label={t("Delete worktrees with deleted threads")}
@@ -4998,7 +5110,7 @@ const renderProjects = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Model")}
@@ -5054,7 +5166,7 @@ const renderProjects = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Automatically pull")}
@@ -5157,7 +5269,7 @@ const renderProjects = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
-        <View class="border border-border rounded-xl px-4">
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
             label={t("Actions")}
@@ -5273,7 +5385,7 @@ const renderProjects = () => {
                 <Text class="text-base font-semibold text-foreground">
                   {t("Notifications")}
                 </Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={t("Thread notifications")}
@@ -5357,7 +5469,7 @@ const renderProjects = () => {
                 <Text class="text-base font-semibold text-foreground">
                   {t("Sidebar")}
                 </Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={t("Project grouping")}
@@ -5387,7 +5499,7 @@ const renderProjects = () => {
                 <Text class="text-base font-semibold text-foreground">
                   {props.language ? t("Display") : t("Display")}
                 </Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={props.language ? t("Language") : t("Language")}
@@ -5437,7 +5549,7 @@ const renderProjects = () => {
                 <Text class="text-base font-semibold text-foreground">
                   {t("Composer")}
                 </Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={t("Rich text composer")}
@@ -5528,9 +5640,37 @@ const renderProjects = () => {
               </View>
               <View class="gap-3">
                 <Text class="text-base font-semibold text-foreground">
+                  {t("Timestamps")}
+                </Text>
+                <View class="border border-border rounded-lg px-4">
+                  <SettingRow
+                    first
+                    label={t("Timestamp format")}
+                    description={t("How message times are shown.")}
+                  >
+                    <MiniSelect
+                      value={props.general.timestampFormat}
+                      options={[
+                        { value: "locale", label: t("System locale") },
+                        { value: "12-hour", label: t("12-hour") },
+                        { value: "24-hour", label: t("24-hour") },
+                      ]}
+                      accessibilityLabel={t("Timestamp format")}
+                      onChange={(v) =>
+                        props.onGeneralChange({
+                          timestampFormat:
+                            v === "12-hour" || v === "24-hour" ? v : "locale",
+                        })
+                      }
+                    />
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
                   {t("Follow-ups")}
                 </Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={t("Follow-up behavior")}
@@ -5573,7 +5713,7 @@ const renderProjects = () => {
               </View>
             </View>
           ) : section() === "diffs" ? (
-            <View class="border border-border rounded-xl px-4">
+            <View class="border border-border rounded-lg px-4">
               <SettingRow
                 first
                 label={t("Diff layout")}
@@ -5707,7 +5847,7 @@ const renderProjects = () => {
                 </Button>
               </View>
               <View class="flex-row gap-3 items-start">
-                <View class="w-[240px] shrink-0 border border-border rounded-xl p-1 gap-0.5 bg-card">
+                <View class="w-[240px] shrink-0 border border-border rounded-lg p-1 gap-0.5 bg-card">
                   {props.providers.map((inst) => (
                     <View class="flex-row items-center gap-1">
                       <Button
@@ -5781,7 +5921,7 @@ const renderProjects = () => {
                 <View class="flex-1 min-w-0 gap-3">
                   {selectedInstance() ? (
                     <View class="gap-3">
-                      <View class="border border-border rounded-xl px-4">
+                      <View class="border border-border rounded-lg px-4">
                         <SettingRow first label={t("Status")} description={providerStatus(selectedInstance()!)}>
                           <Switch
                             trackClass={SWITCH_TRACK}
@@ -5820,7 +5960,7 @@ const renderProjects = () => {
                       <Text class="text-base font-semibold text-foreground">
                         {t("Settings")}
                       </Text>
-                      <View class="border border-border rounded-xl px-4">
+                      <View class="border border-border rounded-lg px-4">
                         <SettingRow first label={t("Executable path")} description={probeOf(selectedInstance()!)?.path ?? t("The executable this instance uses.")}>
                           <Input
                             value={exeDraft()}
@@ -5886,7 +6026,7 @@ const renderProjects = () => {
                           </View>
                         </SettingRow>
                       </View>
-                      <View class="border border-border rounded-xl px-4">
+                      <View class="border border-border rounded-lg px-4">
                         <SettingRow first label={t("Account")} description={t("Sign in on this device.")}>
                           <View class="flex-row items-center gap-2">
                             <Select
@@ -5975,7 +6115,7 @@ const renderProjects = () => {
                 {t("Composer")}
               </Text>
               {kbRows().length ? (
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   {kbRows().map((r, i) => (
                     <View
                       class={`flex-row items-center gap-2 py-3 ${i > 0 ? "border-t border-border/60" : ""}`}
@@ -6002,7 +6142,7 @@ const renderProjects = () => {
             </View>
           ) : section() === "voice" ? (
             <View class="gap-3">
-              <View class="border border-border rounded-xl px-4">
+              <View class="border border-border rounded-lg px-4">
                 <SettingRow
                   first
                   label={t("Dictation shortcut")}
@@ -6132,7 +6272,7 @@ const renderProjects = () => {
               </View>
               <View>
                 <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Interface") : t("Interface")}</Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <SettingRow
                     first
                     label={t("Contrast")}
@@ -6279,7 +6419,7 @@ const renderProjects = () => {
               </View>
               <View>
                 <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Typography") : t("Typography")}</Text>
-                <View class="border border-border rounded-xl px-4">
+                <View class="border border-border rounded-lg px-4">
                   <FontRow
                     first
                     label={t("Interface font")}

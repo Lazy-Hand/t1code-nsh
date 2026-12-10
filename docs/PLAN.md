@@ -1354,3 +1354,82 @@ streaming verified by the user via nsh run.
   count + New bot button opening Bots settings, No bots yet
   row when empty), matching SidebarBotsSection, which renders
   whenever the environment is bot-capable.
+- Audit follow-up (2026-12-10 gap sweep vs original source +
+  NSH preview docs): full re-comparison of implemented
+  features and UI against /Users/lazyhand/workspace/t1-code.
+  NSH preview server only serves docs for NSH 0.7.2/0.8.0
+  (installed CLI is 0.8.1; .nsh/types is authoritative for
+  0.8.1) and its runtime is single-file web NSH, so this
+  multi-file native app cannot be previewed there; audit is
+  source-based. Confirmed aligned: theme tokens (primary
+  oklch both schemes verbatim, zinc ladder, dark sidebar=
+  card), font stacks (verbatim), layout metrics (256/52/
+  736/320), composer feature set (model picker, effort,
+  permission mode, slash+skills, dictation, queue/steer,
+  attachments, branch chip), terminal splits, header button
+  mapping, user bubble rounded-2xl. Gaps to close in this
+  batch: (1) command palette (mod+k) - absent; (2) file
+  picker/quick-open (mod+p) - absent, Files tab is a flat
+  filename list with no preview; (3) read-aloud per assistant
+  message - absent (Speech is recognition-only in NSH, so
+  macOS `say` via process spawn at /usr/bin/say); (4) composer
+  context/token meter - absent (capture OpenCode step-finish
+  tokens + Claude result usage); (5) keybindings beyond
+  mod+1-9/send variants - panel toggles (mod+b sidebar,
+  mod+j terminal, mod+d diff, mod+shift+j browser,
+  mod+w close panel), navigation back/forward (mod+[/]),
+  settings search focus (/); (6) settings search is
+  section-name only - add per-setting index with deep links
+  to sections; (7) i18n lists 11 locales but app.yml has
+  en+zh only - trim SUPPORTED_LOCALES to what is translated;
+  (8) timestampFormat (locale/12-hour/24-hour from contracts)
+  missing - add setting + apply to message times;
+  (9) keepAwake stored-only - wire caffeinate while agents
+  run; continueAfterRestarts/autoResumeLimitedThreads/
+  snoozeLimitedThreads have no underlying signal in NSH -
+  mark stored-only in copy (sessions already resume via
+  stored provider session ids); normalize stale `running`
+  thread status on load; (10) style sweep: card/dialog
+  radius rounded-xl -> rounded-lg (--radius 0.5rem), menu
+  shadow-lg -> shadow-md, sidebar meta line shows branch +
+  relative time together (original row structure). Verified
+  per batch below as implemented.
+  Implemented: (1) command palette mod+k (overlay, filter,
+  arrow keys via Input onKeyPress, Enter/click run; commands:
+  new thread, panel toggles, nav back/forward, current-thread
+  archive/pin/settle, all settings sections, thread switch);
+  (2) Files tab tree rows (depth from loadProjectFiles labels)
+  + click preview (text capped 256KB, image via Image, binary
+  sniff) and mod+p quick-open picker reusing the preview;
+  (3) read-aloud via macOS `say` spawn (NSH Speech is
+  recognition-only), play/stop toggle on assistant messages;
+  (4) token meter: OpenCode step-finish tokens accumulated
+  per turn + Claude result usage, shown as in/out counts in
+  the composer (hidden when a transport reports nothing);
+  (5) keybindings mod+b/j/d, mod+shift+j, mod+w, mod+[/]
+  with a selection-history stack, terminal drawer state
+  lifted to App, and "/" focusing settings search
+  (keymap when:notEditing + InputRef.focus);
+  (6) settings deep-search index (~60 rows) listed above the
+  section nav while typing, click navigates to the section
+  (no per-row scroll/highlight - NSH has no scroll-to-row);
+  (7) SUPPORTED_LOCALES trimmed to en/zh (the translated
+  ones); (8) timestampFormat (locale/12-hour/24-hour)
+  added to GeneralSettings + Chat settings row, applied in
+  nowTime; (9) keepAwake wired via caffeinate spawn while
+  any thread runs (new grants: caffeinate, say, ssh, xcrun),
+  continue/auto-resume/snooze-until-reset copy now states
+  the NSH truth, stale `running` statuses normalized to
+  idle on load; (10) radius sweep rounded-xl->rounded-lg
+  in Settings/App dialogs (71+7 sites), menu shadow-lg->md,
+  sidebar meta line now shows branch \u00b7 relative time
+  (time removed from the title row). Verified: nsh check
+  green; pure tests (timestamp parse, step-finish/Claude
+  usage parsers, preview classification/binary sniff,
+  keepAwake/speak guards); UI tests (Files preview click,
+  read-aloud button renders, deep-search navigation +
+  timestamp persistence). Not harness-verifiable (no
+  keyboard dispatch in nsh/test): mod+k/mod+p/mod+b/mod+j/
+  mod+d/mod+w/mod+[/] bindings and palette arrow keys,
+  caffeinate/say spawns, live token shapes from OpenCode
+  step-finish parts - all need a desktop run check.

@@ -26,6 +26,7 @@ import {
   type ModelSelection,
   type PermissionMode,
 } from "./agent";
+import { speakText, stopSpeaking } from "./agent";
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
@@ -241,6 +242,9 @@ export function ThreadView(props: {
   onToggleDetails: () => void;
   onToggleSidebar?: () => void;
   workspacePath?: string;
+  terminalOpen?: boolean;
+  lastUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+  onToggleTerminal?: () => void;
   onEnvModeChange?: (mode: "local" | "worktree") => void;
   onToggleRightPanel: () => void;
   onOpenDiff: () => void;
@@ -294,7 +298,12 @@ export function ThreadView(props: {
   effect(() => {
     if (props.thread.status !== "running") stopping.set(false);
   });
-  const terminalOpen = signal(false);
+  const localTerminalOpen = signal(false);
+  const terminalOpen = () => props.terminalOpen ?? localTerminalOpen();
+  const toggleTerminal = () => {
+    if (props.onToggleTerminal) props.onToggleTerminal();
+    else localTerminalOpen.set(!localTerminalOpen());
+  };
   // Multi-terminal panes per thread (original groups, max 4):
   // one shell per pane, all mounted while the drawer is open.
   type PaneState = {
@@ -523,6 +532,14 @@ export function ThreadView(props: {
   // keeping the current draft text. Results for a previous thread are
   // dropped (single ThreadView instance, props change on switch).
   const dictating = signal(false);
+  const speakingId = signal<string | null>(null);
+  effect(() => {
+    void props.thread.id;
+    speakingId.set(null);
+    stopSpeaking();
+  });
+  const formatTokenCount = (n: number) =>
+    n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
   const dictError = signal<string | null>(null);
   let dictSession: SpeechSession | null = null;
   let dictBase = "";
@@ -729,7 +746,7 @@ export function ThreadView(props: {
         <IconButton
           icon="panel-bottom"
           label={t("Toggle terminal drawer")}
-          onPress={() => terminalOpen.set(!terminalOpen())}
+          onPress={() => toggleTerminal()}
         />
         <IconButton
           icon="panel-right"
@@ -1056,6 +1073,20 @@ export function ThreadView(props: {
                   >
                     <Icon name="undo-2" size={14} />
                   </Button>
+                  <Button
+                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={speakingId() === item().id ? t("Stop reading") : t("Read aloud")}
+                    onPress={() => {
+                      if (speakingId() === item().id) {
+                        stopSpeaking();
+                        speakingId.set(null);
+                      } else if (speakText(item().text)) {
+                        speakingId.set(item().id);
+                      }
+                    }}
+                  >
+                    <Icon name={speakingId() === item().id ? "stop-square" : "play"} size={14} />
+                  </Button>
                   <Text class="text-xs text-muted-foreground tabular-nums">
                     {item().time}
                   </Text>
@@ -1320,6 +1351,14 @@ export function ThreadView(props: {
               />
               <View class="flex-1" />
               <View class="flex-row items-center gap-1 px-1">
+                {props.lastUsage ? (
+                  <Text
+                    class="text-xs tabular-nums text-muted-foreground px-1"
+                    accessibilityLabel={t("Context usage")}
+                  >
+                    {formatTokenCount(props.lastUsage.input + props.lastUsage.cacheRead) + " in · " + formatTokenCount(props.lastUsage.output) + " out"}
+                  </Text>
+                ) : null}
                 <Button
                   class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
                   accessibilityLabel={t("Model picker")}

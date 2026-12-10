@@ -2671,6 +2671,8 @@ async function claudePromptStreaming(
           return;
         }
         if (ev.type === "result") {
+          const claudeUsage = parseClaudeUsage(ev);
+          if (claudeUsage) handlers.onUsage?.(claudeUsage);
           const subtype = typeof ev.subtype === "string" ? ev.subtype : "";
           const out = joinedText();
           if (subtype === "success" || out) {
@@ -4435,6 +4437,46 @@ export function orderThreadsForJump(
       (a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false),
     );
 }
+// --- Keep-awake + read-aloud (macOS system tools via process grants) --------
+
+let keepAwakeChild: { kill: () => void } | null = null;
+
+export function setKeepAwake(want: boolean): void {
+  try {
+    if (want && !keepAwakeChild) {
+      keepAwakeChild = spawn("/usr/bin/caffeinate", ["-i"]);
+    } else if (!want && keepAwakeChild) {
+      keepAwakeChild.kill();
+      keepAwakeChild = null;
+    }
+  } catch {
+    keepAwakeChild = null;
+  }
+}
+
+let sayChild: { kill: () => void } | null = null;
+
+export function stopSpeaking(): void {
+  try {
+    sayChild?.kill();
+  } catch {}
+  sayChild = null;
+}
+
+/** Speak text with macOS `say` (NSH Speech is recognition-only). Best-effort. */
+export function speakText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  stopSpeaking();
+  try {
+    sayChild = spawn("/usr/bin/say", [trimmed.slice(0, 8000)]);
+    return true;
+  } catch {
+    sayChild = null;
+    return false;
+  }
+}
+
 // --- Device host probes (Settings > Devices) ---------------------------------
 
 export const SSH_BINARY = "/usr/bin/ssh";
@@ -5594,12 +5636,51 @@ export async function setPermissionMode(
   lastRulesKeyBySession.set(sessionId, mode);
 }
 
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+const numOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** Pure: OpenCode step-finish part tokens ({input, output, reasoning, cache:{read,write}}). */
+export function parseStepFinishTokens(part: unknown): TokenUsage | null {
+  const p = (typeof part === "object" && part !== null ? part : {}) as Record<string, unknown>;
+  if (p.type !== "step-finish") return null;
+  const tokens = (typeof p.tokens === "object" && p.tokens !== null ? p.tokens : {}) as Record<string, unknown>;
+  const cache = (typeof tokens.cache === "object" && tokens.cache !== null ? tokens.cache : {}) as Record<string, unknown>;
+  const usage: TokenUsage = {
+    input: numOr0(tokens.input),
+    output: numOr0(tokens.output),
+    cacheRead: numOr0(cache.read),
+    cacheWrite: numOr0(cache.write),
+  };
+  return usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 ? usage : null;
+}
+
+/** Pure: Claude stream-json result usage ({input_tokens, output_tokens, cache_*_input_tokens}). */
+export function parseClaudeUsage(ev: unknown): TokenUsage | null {
+  const e = (typeof ev === "object" && ev !== null ? ev : {}) as Record<string, unknown>;
+  const usage = (typeof e.usage === "object" && e.usage !== null ? e.usage : {}) as Record<string, unknown>;
+  const parsed: TokenUsage = {
+    input: numOr0(usage.input_tokens),
+    output: numOr0(usage.output_tokens),
+    cacheRead: numOr0(usage.cache_read_input_tokens),
+    cacheWrite: numOr0(usage.cache_creation_input_tokens),
+  };
+  return parsed.input + parsed.output + parsed.cacheRead + parsed.cacheWrite > 0 ? parsed : null;
+}
+
 export interface StreamHandlers {
   onText: (fullText: string) => void;
   onTool: (tool: StreamToolPart) => void;
   onPermission?: (req: PermissionRequest) => void;
   /** Full accumulated reasoning so far (pre-answer phase only). */
   onReasoning?: (fullReasoning: string) => void;
+  /** Token usage for the turn, when the transport reports it. */
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 /**
@@ -5619,6 +5700,7 @@ export interface SseState {
   seenPermissions: Set<string>;
   pendingPermissions: PermissionRequest[];
   idle: boolean;
+  usage: TokenUsage;
 }
 
 export function newSseState(): SseState {
@@ -5632,6 +5714,7 @@ export function newSseState(): SseState {
     seenPermissions: new Set(),
     pendingPermissions: [],
     idle: false,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
 }
 
@@ -5699,6 +5782,15 @@ export function applySseEvent(
     if (!state.assistantIds.has(part.messageID)) return;
     if (typeof part.id === "string" && typeof part.type === "string") {
       state.partTypes.set(part.id, part.type);
+    }
+    if (part.type === "step-finish") {
+      const stepUsage = parseStepFinishTokens(part);
+      if (stepUsage) {
+        state.usage.input += stepUsage.input;
+        state.usage.output += stepUsage.output;
+        state.usage.cacheRead += stepUsage.cacheRead;
+        state.usage.cacheWrite += stepUsage.cacheWrite;
+      }
     }
     if (part.type === "text" && typeof part.id === "string") {
       state.textByPart.set(part.id, typeof part.text === "string" ? part.text : "");
@@ -6551,6 +6643,11 @@ export async function promptOpenCodeStreaming(
       await delay(600);
     }
   } finally {
+    if (
+      sseState.usage.input + sseState.usage.output + sseState.usage.cacheRead + sseState.usage.cacheWrite > 0
+    ) {
+      handlers.onUsage?.({ ...sseState.usage });
+    }
     steerIdsByThread.delete(threadKey);
     controller?.abort();
   }

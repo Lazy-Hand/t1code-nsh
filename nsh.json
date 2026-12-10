@@ -87,7 +87,9 @@
         "/bin/zsh",
         "/usr/bin/python3",
         "/usr/bin/ssh",
-        "/usr/bin/xcrun"
+        "/usr/bin/xcrun",
+        "/usr/bin/caffeinate",
+        "/usr/bin/say"
       ]
     },
     "fs": {

@@ -180,7 +180,10 @@ export type SendShortcut = "enter" | "mod-enter" | "mod-enter-multiline";
 
 export type VoiceShortcutMode = "auto" | "hold" | "toggle";
 
+export type TimestampFormat = "locale" | "12-hour" | "24-hour";
+
 export interface GeneralSettings {
+  timestampFormat: TimestampFormat;
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
@@ -195,6 +198,7 @@ export interface GeneralSettings {
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
+  timestampFormat: "locale",
   notificationMode: "off",
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
@@ -216,6 +220,10 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
     const mode = data?.notificationMode;
     const grouping = data?.sidebarProjectGroupingMode;
     return {
+      timestampFormat:
+        data?.timestampFormat === "12-hour" || data?.timestampFormat === "24-hour"
+          ? data.timestampFormat
+          : "locale",
       notificationMode:
         mode === "notifications" ||
         mode === "sound" ||

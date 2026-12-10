@@ -1,4 +1,4 @@
-import { readdir } from "fs/promises";
+import { readdir, readFile } from "fs/promises";
 import { run } from "process";
 
 // Real workspace reads (Milestone 2 of docs/PLAN.md), with demo fallback.
@@ -74,4 +74,59 @@ export async function loadGitDiff(cwd: string): Promise<string> {
   }
   if (stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
   return "(no changes against HEAD)";
+}
+// --- File preview (Files tab) ------------------------------------------------
+
+export interface FilePreview {
+  path: string;
+  kind: "text" | "image" | "binary" | "error";
+  content: string;
+  absPath: string;
+  truncated: boolean;
+}
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
+const TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
+
+/** Pure: classify a preview by extension. */
+export function classifyPreviewPath(path: string): "text" | "image" {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) ? "image" : "text";
+}
+
+/** Pure: binary sniff over the first chunk (NUL byte). */
+export function looksBinary(content: string): boolean {
+  return content.slice(0, 8192).includes("\u0000");
+}
+
+export async function loadFilePreview(rootAbs: string, relPath: string): Promise<FilePreview | null> {
+  const clean = relPath.replace(/^\.\//, "");
+  if (!clean || clean.split("/").includes("..")) return null;
+  const absPath = rootAbs.endsWith("/") ? rootAbs + clean : rootAbs + "/" + clean;
+  const kind = classifyPreviewPath(clean);
+  if (kind === "image") {
+    return { path: clean, kind: "image", content: "", absPath, truncated: false };
+  }
+  try {
+    const raw = await readFile(absPath, "utf8");
+    if (looksBinary(raw)) {
+      return { path: clean, kind: "binary", content: "", absPath, truncated: false };
+    }
+    const truncated = raw.length > TEXT_PREVIEW_MAX_BYTES;
+    return {
+      path: clean,
+      kind: "text",
+      content: truncated ? raw.slice(0, TEXT_PREVIEW_MAX_BYTES) : raw,
+      absPath,
+      truncated,
+    };
+  } catch (e) {
+    return {
+      path: clean,
+      kind: "error",
+      content: e instanceof Error ? e.message : String(e),
+      absPath,
+      truncated: false,
+    };
+  }
 }

@@ -18,9 +18,10 @@ export type { TranslationKey } from "nsh/i18n";
 
 export const DEFAULT_LOCALE = "en";
 export const SYSTEM_LANGUAGE = "system";
-export const SUPPORTED_LOCALES: readonly string[] = [
-  "en", "de", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "sv", "zh",
-];
+// Only locales with translations in locales/app.yml are offered; the
+// original ships 11, NSH currently translates en + zh (others would
+// silently fall back to English).
+export const SUPPORTED_LOCALES: readonly string[] = ["en", "zh"];
 
 const NATIVE_LANGUAGE_NAMES: Record<string, string> = {
   en: "English",

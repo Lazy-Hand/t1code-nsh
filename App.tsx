@@ -58,6 +58,9 @@ import {
   nextScheduledRunAt,
   orderThreadsForJump,
   probeLocalSimulators,
+  setKeepAwake,
+  speakText,
+  stopSpeaking,
   probeSshDeviceHost,
   resetProviderSession,
 } from "./src/agent";
@@ -162,7 +165,7 @@ import {
   HTML_PREVIEW_WIDTH_PX,
   type AppearanceSettings,
 } from "./src/theme";
-import { loadGitDiff, loadProjectFiles } from "./src/workspace";
+import { loadGitDiff, loadProjectFiles, loadFilePreview } from "./src/workspace";
 
 /** Tiny generated WAV beep for sound-mode notifications. */
 function makeBeepWav(): Uint8Array {
@@ -404,7 +407,19 @@ function App() {
   const discardThreadDraft = (threadId: string) => {
     drafts.set({ ...drafts(), [threadId]: "" });
   };
+  const navHistory = signal<string[]>([]);
+  const navIndex = signal(-1);
+  let navReplay = false;
   const selectThread = (threadId: string) => {
+    if (!navReplay) {
+      const hist = navHistory();
+      const idx = navIndex();
+      if (hist[idx] !== threadId) {
+        const next = [...hist.slice(0, idx + 1), threadId];
+        navHistory.set(next.slice(-100));
+        navIndex.set(Math.min(idx + 1, next.length - 1));
+      }
+    }
     selectedId.set(threadId);
     const t = threads().find((x) => x.id === threadId);
     if (t?.unread || t?.wokeAt) {
@@ -1028,7 +1043,49 @@ function App() {
       const target = orderThreadsForJump(threads(), Date.now())[i - 1];
       if (target) selectThread(target.id);
     });
-  }  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  }  const navGo = (delta: number) => {
+    const hist = navHistory();
+    const next = Math.min(hist.length - 1, Math.max(0, navIndex() + delta));
+    if (next === navIndex() || !hist[next]) return;
+    navIndex.set(next);
+    navReplay = true;
+    selectThread(hist[next]);
+    navReplay = false;
+  };
+  keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
+  keymap.bind("mod+j", () => bottomTerminalOpen.set(!bottomTerminalOpen()));
+  keymap.bind("mod+d", () => {
+    if (surfaceTab() === "diff" && columnOpen()) columnOpen.set(false);
+    else {
+      surfaceTab.set("diff");
+      columnOpen.set(true);
+    }
+  });
+  keymap.bind("mod+shift+j", () => {
+    if (surfaceTab() === "preview" && columnOpen()) columnOpen.set(false);
+    else {
+      surfaceTab.set("preview");
+      columnOpen.set(true);
+    }
+  });
+  keymap.bind("mod+w", () => {
+    if (settingsOpen()) settingsOpen.set(false);
+    else if (columnOpen()) columnOpen.set(false);
+  });
+  keymap.bind("mod+[", () => navGo(-1));
+  keymap.bind("mod+]", () => navGo(1));
+  keymap.bind("mod+p", () => {
+    filePickerOpen.set(!filePickerOpen());
+    if (filePickerOpen()) filePickerQuery.set("");
+  });
+  keymap.bind("mod+k", () => {
+    paletteOpen.set(!paletteOpen());
+    if (paletteOpen()) {
+      paletteQuery.set("");
+      paletteSel.set(0);
+    }
+  });
+  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
@@ -1105,6 +1162,8 @@ function App() {
   // PanelRight toggles the third column, not the popover.
   const detailsOpen = signal(false);
   const columnOpen = signal(false);
+  const bottomTerminalOpen = signal(false);
+  const lastUsageByThread = signal<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
   const settingsOpen = signal(false);
   const appearance = signal<AppearanceSettings>(DEFAULT_APPEARANCE);
   const modelPrefs = signal<ModelPrefs>(DEFAULT_MODEL_PREFS);
@@ -1115,6 +1174,45 @@ function App() {
   };
   const agentNote = signal("");
   const files = signal<string[]>(demoFiles);
+  const previewFile = signal<{ path: string; kind: string; content: string; absPath: string; truncated: boolean } | null>(null);
+  const filePickerOpen = signal(false);
+  const paletteOpen = signal(false);
+  const paletteQuery = signal("");
+  const paletteSel = signal(0);
+  const filePickerQuery = signal("");
+  const selectFile = (relPath: string) => {
+    const root = lastRootDir;
+    if (!root || !relPath) return;
+    void loadFilePreview(root, relPath).then((preview) => {
+      if (preview) previewFile.set(preview);
+    });
+  };
+  const filePickerRows = () => {
+    const q = filePickerQuery().trim().toLowerCase();
+    const stack: string[] = [];
+    const rows: { relPath: string; name: string }[] = [];
+    for (const label of files()) {
+      const depth = Math.floor((label.length - label.trimStart().length) / 2);
+      const trimmed = label.trim();
+      const isDir = trimmed.endsWith("/");
+      const name = isDir ? trimmed.slice(0, -1) : trimmed;
+      stack.length = depth;
+      if (isDir) {
+        stack[depth] = name;
+      } else if (name && name !== "(empty directory)") {
+        const relPath = [...stack.slice(0, depth), name].join("/");
+        if (!q || relPath.toLowerCase().includes(q)) rows.push({ relPath, name });
+      }
+    }
+    return rows.slice(0, 80);
+  };
+  const pickFile = (relPath: string) => {
+    filePickerOpen.set(false);
+    filePickerQuery.set("");
+    surfaceTab.set("files");
+    columnOpen.set(true);
+    selectFile(relPath);
+  };
   const filesNote = signal("Demo file tree (loading real files…)");
   const diffText = signal(demoPatch);
   const diffNote = signal("Demo patch (loading git diff…)");
@@ -1207,9 +1305,17 @@ function App() {
         if (firstActive) selectedId.set(firstActive.id);
       }
     }
+    // No stream survives a restart: a persisted `running` status is stale.
+    if (threads().some((t) => t.status === "running")) {
+      threads.set(threads().map((t) => (t.status === "running" ? { ...t, status: "idle" as const } : t)));
+    }
     persistenceReady = true;
     processSnoozeWakes();
   })();
+  effect(() => {
+    const anyRunning = threads().some((t) => t.status === "running");
+    setKeepAwake(anyRunning && threadDefaults().keepAwake);
+  });
   effect(() => {
     const snapshot = currentPersisted(threads(), selectedId());
     if (persistenceReady) void savePersisted(snapshot);
@@ -1283,6 +1389,7 @@ function App() {
         ]);
         if (token !== loadToken) return;
         files.set(list.length ? list : ["(empty directory)"]);
+        previewFile.set(null);
         filesNote.set(`${project.name} — ${rootDir}`);
         diffText.set(diff);
         diffNote.set(`git diff HEAD — ${project.name}`);
@@ -1290,6 +1397,7 @@ function App() {
       } catch (e) {
         if (token !== loadToken) return;
         files.set(demoFiles);
+        previewFile.set(null);
         filesNote.set(`Demo file tree — real read failed (${errorText(e)})`);
         diffText.set(demoPatch);
         diffNote.set(`Demo patch — git diff failed (${errorText(e)})`);
@@ -1495,11 +1603,14 @@ function App() {
     );
     let headerMsgId: string | null = reasoningId;
     let assistantId: string | null = null;
-    const nowTime = () =>
-      new Date().toLocaleTimeString(locale(), {
+    const nowTime = () => {
+      const fmt = general().timestampFormat;
+      return new Date().toLocaleTimeString(locale(), {
         hour: "numeric",
         minute: "2-digit",
+        ...(fmt === "locale" ? {} : { hour12: fmt === "12-hour" }),
       });
+    };
     const finalizeReasoning = () => {
       if (!reasoningId) return;
       const id = reasoningId;
@@ -1689,6 +1800,9 @@ function App() {
               return;
             }
             onStreamText(full);
+          },
+          onUsage: (usage) => {
+            lastUsageByThread.set({ ...lastUsageByThread(), [threadId]: usage });
           },
           onReasoning: (full) => {
             if (!reasoningId) {
@@ -2142,6 +2256,111 @@ function App() {
     selectedId.set(id);
     send(prompt);
   };
+  const paletteCommands = (): { label: string; hint: string; run: () => void }[] => {
+    const sel = threads().find((t) => t.id === selectedId());
+    const sectionCmds = [
+      ["Appearance", "appearance"],
+      ["General", "general"],
+      ["Chat", "chat"],
+      ["Diffs", "diffs"],
+      ["Providers", "providers"],
+      ["Bots", "bots"],
+      ["Tools", "tools"],
+      ["Threads", "threads"],
+      ["Browser", "browser"],
+      ["Devices", "devices"],
+      ["Scheduled tasks", "scheduled-tasks"],
+      ["Projects", "projects"],
+      ["Source control", "source-control"],
+      ["Worktrees", "worktrees"],
+      ["Connections", "connections"],
+      ["Access", "access"],
+      ["Secrets", "secrets"],
+      ["Diagnostics", "diagnostics"],
+      ["Maintenance", "maintenance"],
+      ["Labs", "labs"],
+      ["Archived threads", "archived"],
+      ["About", "about"],
+    ] as const;
+    return [
+      { label: t("New thread"), hint: "", run: () => newThread() },
+      { label: t("Toggle sidebar"), hint: "mod+b", run: () => sidebarOpen.set(!sidebarOpen()) },
+      { label: t("Toggle terminal"), hint: "mod+j", run: () => bottomTerminalOpen.set(!bottomTerminalOpen()) },
+      {
+        label: t("Toggle diff"),
+        hint: "mod+d",
+        run: () => {
+          if (surfaceTab() === "diff" && columnOpen()) columnOpen.set(false);
+          else {
+            surfaceTab.set("diff");
+            columnOpen.set(true);
+          }
+        },
+      },
+      {
+        label: t("Toggle browser preview"),
+        hint: "mod+shift+j",
+        run: () => {
+          if (surfaceTab() === "preview" && columnOpen()) columnOpen.set(false);
+          else {
+            surfaceTab.set("preview");
+            columnOpen.set(true);
+          }
+        },
+      },
+      { label: t("Go back"), hint: "mod+[", run: () => navGo(-1) },
+      { label: t("Go forward"), hint: "mod+]", run: () => navGo(1) },
+      ...(sel
+        ? [
+            { label: t("Archive thread"), hint: sel.title, run: () => archiveThread(sel.id) },
+            {
+              label: sel.pinned ? t("Unpin thread") : t("Pin thread"),
+              hint: sel.title,
+              run: () => togglePinThread(sel.id),
+            },
+            {
+              label: sel.settled ? t("Unsettle thread") : t("Settle thread"),
+              hint: sel.title,
+              run: () => setThreadSettled(sel.id, !sel.settled),
+            },
+          ]
+        : []),
+      ...sectionCmds.map(([label, id]) => ({
+        label: t(label),
+        hint: t("Settings"),
+        run: () => openSettingsAt(id),
+      })),
+      ...threads()
+        .filter((th) => !th.archived)
+        .map((th) => ({
+          label: th.title,
+          hint: t("Threads"),
+          run: () => {
+            settingsOpen.set(false);
+            selectThread(th.id);
+          },
+        })),
+    ];
+  };
+  const paletteFiltered = () => {
+    const q = paletteQuery().trim().toLowerCase();
+    const all = paletteCommands();
+    const items = q
+      ? all.filter((c) => (c.label + " " + c.hint).toLowerCase().includes(q))
+      : all;
+    return { items: items.slice(0, 100), sel: Math.min(paletteSel(), Math.max(0, items.length - 1)) };
+  };
+  const runPaletteCommand = (item: { label: string; hint: string; run: () => void } | undefined) => {
+    if (!item) return;
+    paletteOpen.set(false);
+    paletteQuery.set("");
+    paletteSel.set(0);
+    item.run();
+  };
+  const runPaletteItem = () => {
+    const filtered = paletteFiltered();
+    runPaletteCommand(filtered.items[filtered.sel]);
+  };
   const newThread = () => {
     const id = `t-new-${Date.now()}`;
     const pid =
@@ -2252,6 +2471,9 @@ function App() {
                 }
                 onSend={send}
                 onToggleDetails={() => detailsOpen.set(!detailsOpen())}
+                terminalOpen={bottomTerminalOpen()}
+                onToggleTerminal={() => bottomTerminalOpen.set(!bottomTerminalOpen())}
+                lastUsage={lastUsageByThread()[selected().id] ?? null}
                 onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
                 workspacePath={selected().workspacePath}
                 onEnvModeChange={(mode) => {
@@ -2427,6 +2649,8 @@ function App() {
               onSelectTab={surfaceTab.set}
               files={files()}
               filesNote={filesNote()}
+              onSelectFile={selectFile}
+              previewFile={previewFile()}
               diffText={diffText()}
               diffNote={diffNote()}
               codeFontFamily={resolveFonts(appearance()).code}
@@ -2452,7 +2676,7 @@ function App() {
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Text class="flex-1 text-sm font-medium text-foreground">
                 {t("Commit changes")}
@@ -2573,7 +2797,7 @@ function App() {
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Text class="flex-1 text-sm font-medium text-foreground">
                 {t("Create pull request")}
@@ -2633,7 +2857,7 @@ function App() {
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[480px] max-w-[94%] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[480px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Icon name="folder-tree" size={15} />
               <Text class="flex-1 text-sm font-medium text-foreground">
@@ -2721,12 +2945,109 @@ function App() {
           </View>
         </View>
       ) : null}
+      {paletteOpen() ? (
+        <View
+          class="items-center justify-start bg-black/40 pt-[12%]"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 60 }}
+        >
+          <View class="w-[560px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 py-2 border-b border-border">
+              <Icon name="search" size={15} />
+              <Input
+                autoFocus
+                value={paletteQuery()}
+                onChange={(e) => {
+                  paletteQuery.set(e.value);
+                  paletteSel.set(0);
+                }}
+                onKeyPress={(e) => {
+                  if (e.key === "down") {
+                    paletteSel.set(Math.min(paletteSel() + 1, Math.max(0, paletteFiltered().items.length - 1)));
+                  } else if (e.key === "up") {
+                    paletteSel.set(Math.max(0, paletteSel() - 1));
+                  }
+                }}
+                onSubmit={() => runPaletteItem()}
+                placeholder={t("Type a command or search threads...")}
+                accessibilityLabel={t("Command palette")}
+                class="flex-1 text-sm px-1 py-1.5"
+              />
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => paletteOpen.set(false)}
+              >
+                <Icon name="x" size={15} />
+              </Button>
+            </View>
+            <Scroll class="max-h-[340px]">
+              <View class="p-1 gap-0.5">
+                {paletteFiltered().items.map((item, idx) => (
+                  <Button
+                    class={`h-8 flex-row items-center gap-2 rounded-md px-2 ${idx === paletteFiltered().sel ? "bg-accent" : "hover:bg-accent"}`}
+                    accessibilityLabel={item.label}
+                    onPress={() => runPaletteCommand(item)}
+                  >
+                    <Text class="flex-1 text-sm text-foreground">{item.label}</Text>
+                    {item.hint ? (
+                      <Text class="text-xs text-muted-foreground">{item.hint}</Text>
+                    ) : null}
+                  </Button>
+                ))}
+                {paletteFiltered().items.length ? null : (
+                  <Text class="px-2 py-3 text-sm text-muted-foreground">{t("No matching commands.")}</Text>
+                )}
+              </View>
+            </Scroll>
+          </View>
+        </View>
+      ) : null}
+      {filePickerOpen() ? (
+        <View
+          class="items-center justify-start bg-black/40 pt-[12%]"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 55 }}
+        >
+          <View class="w-[560px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="px-3 py-2 border-b border-border">
+              <Input
+                autoFocus
+                value={filePickerQuery()}
+                onChange={(e) => filePickerQuery.set(e.value)}
+                onSubmit={() => {
+                  const first = filePickerRows()[0];
+                  if (first) pickFile(first.relPath);
+                }}
+                placeholder={t("Open file...")}
+                accessibilityLabel={t("Open file...")}
+                class="w-full text-sm px-2 py-1.5"
+              />
+            </View>
+            <Scroll class="max-h-[320px]">
+              <View class="p-1 gap-0.5">
+                {filePickerRows().map((row) => (
+                  <Button
+                    class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-accent"
+                    accessibilityLabel={row.relPath}
+                    onPress={() => pickFile(row.relPath)}
+                  >
+                    <Text class="text-sm text-foreground">{row.name}</Text>
+                    <Text class="flex-1 text-xs text-muted-foreground">{row.relPath}</Text>
+                  </Button>
+                ))}
+                {filePickerRows().length ? null : (
+                  <Text class="px-2 py-3 text-sm text-muted-foreground">{t("No matching files.")}</Text>
+                )}
+              </View>
+            </Scroll>
+          </View>
+        </View>
+      ) : null}
       {snoozeDialogThread() ? (
         <View
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[420px] max-w-[94%] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[420px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Icon name="history" size={15} />
               <Text class="flex-1 text-sm font-medium text-foreground">{t("Custom snooze")}</Text>
@@ -2914,7 +3235,7 @@ function App() {
           class="items-center justify-center bg-black/40"
           style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
         >
-          <View class="w-[720px] h-[460px] bg-background border border-border rounded-xl overflow-hidden">
+          <View class="w-[720px] h-[460px] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
               <Text class="flex-1 text-sm font-medium text-foreground">
                 {actionRun()!.name}

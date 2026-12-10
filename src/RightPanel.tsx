@@ -1,4 +1,4 @@
-import { colorScheme, signal, Text, View } from "nsh";
+import { colorScheme, Scroll, signal, Text, View, Image } from "nsh";
 import { BrowserPanel } from "./BrowserPanel";
 import { Button, DiffView, Menu, MenuItem, Tab, Tabs } from "nsh/base";
 import type { GitActionId, GitQuickAction } from "./agent";
@@ -169,11 +169,26 @@ export function RightColumn(props: {
   browserRestoreTabs?: boolean;
   browserSearchTemplate?: string;
   diffColorScheme: string;
+  onSelectFile?: (relPath: string) => void;
+  previewFile?: { path: string; kind: string; content: string; absPath: string; truncated: boolean } | null;
   cwd?: string;
   diffLayout?: "split" | "unified";
   diffIgnoreWhitespace?: boolean;
   diffExpandAll?: boolean;
 }) {
+  const fileRows = () => {
+    const stack: string[] = [];
+    return props.files.map((label) => {
+      const depth = Math.floor((label.length - label.trimStart().length) / 2);
+      const trimmed = label.trim();
+      const isDir = trimmed.endsWith("/");
+      const name = isDir ? trimmed.slice(0, -1) : trimmed;
+      stack.length = depth;
+      const relPath = isDir ? "" : [...stack.slice(0, depth), name].join("/");
+      if (isDir) stack[depth] = name;
+      return { depth, name, isDir, relPath };
+    });
+  };
   return (
     <View class="flex-1 bg-background">
       <View class="flex-row items-center px-2 py-1.5">
@@ -307,9 +322,48 @@ export function RightColumn(props: {
           ) : (
             <View class="flex-1 px-3 py-3 gap-1">
               <Text class="text-xs text-muted-foreground pb-1">{props.filesNote}</Text>
-              {props.files.map((file) => (
-                <Text class="text-sm text-foreground font-mono">{file}</Text>
-              ))}
+              <Scroll class="max-h-[42%]">
+                <View class="gap-0.5 pb-2">
+                  {fileRows().map((row) => (
+                    <Button
+                      class="h-6 flex-row items-center gap-1.5 rounded-md px-1.5 hover:bg-accent"
+                      accessibilityLabel={row.relPath || row.name}
+                      onPress={() => {
+                        if (!row.isDir && props.onSelectFile) props.onSelectFile(row.relPath);
+                      }}
+                    >
+                      <View style={{ width: row.depth * 14 }} />
+                      {row.isDir ? (
+                        <Icon name="folder" size={13} />
+                      ) : (
+                        <View class="w-[13px]" />
+                      )}
+                      <Text class={`text-xs text-foreground ${row.isDir ? "font-medium" : "font-mono"}`}>
+                        {row.name}
+                      </Text>
+                    </Button>
+                  ))}
+                </View>
+              </Scroll>
+              {props.previewFile ? (
+                <View class="flex-1 border-t border-border pt-2 gap-1 min-h-0">
+                  <Text class="text-xs font-medium text-foreground">{props.previewFile.path}</Text>
+                  {props.previewFile.kind === "image" ? (
+                    <Image src={props.previewFile.absPath} class="flex-1" />
+                  ) : props.previewFile.kind === "text" ? (
+                    <Scroll class="flex-1">
+                      <Text class="text-xs text-foreground font-mono">{props.previewFile.content}</Text>
+                    </Scroll>
+                  ) : props.previewFile.kind === "binary" ? (
+                    <Text class="text-xs text-muted-foreground">{t("Binary file — preview not available.")}</Text>
+                  ) : (
+                    <Text class="text-xs text-red-600">{props.previewFile.content}</Text>
+                  )}
+                  {props.previewFile.truncated ? (
+                    <Text class="text-xs text-muted-foreground">{t("Preview truncated.")}</Text>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
           )}
         </View>

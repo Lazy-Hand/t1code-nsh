@@ -535,6 +535,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   );
   expect(sessionActiveV2Idle(null, "s1")).toBeNull();
   expect(parseGeneralSettings(null)).toEqual({
+    timestampFormat: "locale",
     notificationMode: "off",
     inAppNotificationsEnabled: false,
     sidebarProjectGroupingMode: "repository",
@@ -556,6 +557,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
       }),
     ),
   ).toEqual({
+    timestampFormat: "locale",
     notificationMode: "sound",
     inAppNotificationsEnabled: true,
     sidebarProjectGroupingMode: "separate",
@@ -2588,4 +2590,68 @@ test("connections and access pages render local state", async () => {
   await app.press("Access");
   await app.waitUntil(() => app.texts().includes("No pairing links or client sessions."));
   await app.waitUntil(() => app.texts().includes("No device has connected through T3 Connect yet."));
+});
+
+test("gap sweep pure helpers: timestamp, usage, preview", async () => {
+  const { parseGeneralSettings, DEFAULT_GENERAL_SETTINGS } = await import("./src/persistence");
+  const { parseStepFinishTokens, parseClaudeUsage, setKeepAwake, stopSpeaking } = await import("./src/agent");
+  const { classifyPreviewPath, looksBinary } = await import("./src/workspace");
+  expect(DEFAULT_GENERAL_SETTINGS.timestampFormat).toBe("locale");
+  expect(parseGeneralSettings(null).timestampFormat).toBe("locale");
+  expect(parseGeneralSettings(JSON.stringify({ timestampFormat: "24-hour" })).timestampFormat).toBe("24-hour");
+  expect(parseGeneralSettings(JSON.stringify({ timestampFormat: "bogus" })).timestampFormat).toBe("locale");
+  expect(
+    parseStepFinishTokens({ type: "step-finish", tokens: { input: 1200, output: 300, cache: { read: 4000, write: 0 } } }),
+  ).toEqual({ input: 1200, output: 300, cacheRead: 4000, cacheWrite: 0 });
+  expect(parseStepFinishTokens({ type: "text", tokens: { input: 5 } })).toBe(null);
+  expect(parseStepFinishTokens({ type: "step-finish", tokens: {} })).toBe(null);
+  expect(
+    parseClaudeUsage({ usage: { input_tokens: 900, output_tokens: 123, cache_read_input_tokens: 4000, cache_creation_input_tokens: 12 } }),
+  ).toEqual({ input: 900, output: 123, cacheRead: 4000, cacheWrite: 12 });
+  expect(parseClaudeUsage({})).toBe(null);
+  expect(classifyPreviewPath("src/App.tsx")).toBe("text");
+  expect(classifyPreviewPath("shot.PNG")).toBe("image");
+  expect(looksBinary("ab\u0000cd")).toBe(true);
+  expect(looksBinary("plain text")).toBe(false);
+  setKeepAwake(true);
+  setKeepAwake(false);
+  stopSpeaking();
+});
+
+test("files tab preview opens on file click", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle thread details");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in editor")));
+  await app.press("Changes");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("git diff HEAD") || t.includes("Demo patch")),
+  );
+  await app.press("text:Files");
+  await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
+  await app.press("nsh.json");
+  await app.waitUntil(
+    () => app.texts().filter((x) => x.includes("nsh.json")).length >= 2 || app.texts().some((x) => x.includes('"name": "t1code-nsh"')),
+    { timeout: 15000 },
+  );
+});
+
+test("read aloud button exists on assistant messages", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  // press throws when no match exists; reaching here proves the button rendered.
+  await app.press("Read aloud");
+  expect(app.texts().some((t) => t.includes("opencode (demo)"))).toBe(true);
+});
+
+test("settings deep search navigates and timestamp format persists", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.paste("label:Search settings", { text: "timestamp" });
+  await app.waitUntil(() => app.texts().includes("Timestamp format"));
+  await app.press("Timestamp format");
+  await app.waitUntil(() => app.texts().includes("Rich text composer"));
+  await app.press("label:Timestamp format >> nth=1");
+  await app.press("24-hour");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"timestampFormat":"24-hour"'),
+  );
 });

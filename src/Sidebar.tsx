@@ -72,11 +72,7 @@ function renderStatusRight(thread: Thread) {
       </View>
     );
   }
-  return (
-    <Text class="text-xs tabular-nums shrink-0" style={{ color: token("secondary-label") }}>
-      {thread.updatedAt}
-    </Text>
-  );
+  return null;
 }
 
 function envTint(mode: string, isDev: boolean): string | undefined {
@@ -316,7 +312,7 @@ export function Sidebar(props: {
                 <Icon name="ellipsis" size={14} />
               </View>
             }
-            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
           >
             {defs.map((d) =>
               d.submenu ? (
@@ -437,9 +433,20 @@ export function Sidebar(props: {
           )}
           <View class="flex-row items-center gap-1.5 mt-0.5 min-h-4 text-xs">
             <Icon name="git-branch" size={12} color={token("secondary-label")} />
-            <Text class="flex-1" style={{ color: token("secondary-label") }}>
+            <Text style={{ color: token("secondary-label") }}>
               {thread.branch}
             </Text>
+            {thread.updatedAt ? (
+              <>
+                <Text class="shrink-0" style={{ color: token("secondary-label") }}>
+                  {"\u00b7"}
+                </Text>
+                <Text class="shrink-0 tabular-nums" style={{ color: token("secondary-label") }}>
+                  {thread.updatedAt}
+                </Text>
+              </>
+            ) : null}
+            <View class="flex-1" />
             {jumpIndex >= 0 && jumpIndex < 9 ? (
               <Text class="text-[10px] text-muted-foreground">
                 {keymap.label("mod+" + String(jumpIndex + 1))}
@@ -457,7 +464,7 @@ export function Sidebar(props: {
     return (
       <ContextMenu
         trigger={rowView}
-        popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+        popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
       >
         {props.groupsEnabled && thread.group ? (
           <MenuItem class={itemClass} onSelect={() => props.onSetThreadGroup(thread.id, null)}>
@@ -673,7 +680,7 @@ export function Sidebar(props: {
           </Button>
           <ContextMenu
             trigger={botRowView}
-            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
           >
             <MenuItem class={itemClass} onSelect={() => props.onOpenBotHomeChat(bot.slug)}>
               <Icon name="message-square" size={14} />
