@@ -1,10 +1,25 @@
 export type Role = "user" | "assistant" | "tool" | "approval" | "reasoning";
 
+/**
+ * Attachment shown on a user message (original TimelineUserMessageRow:
+ * image media above the bubble, file rows inside it). `dataUrl` is
+ * kept in memory for image thumbnails; persistence strips it (see
+ * persistence.ts currentPersisted) so Storage stays small.
+ */
+export interface MessageAttachment {
+  name: string;
+  mime: string;
+  size: number;
+  dataUrl?: string;
+}
+
 export interface Message {
   id: string;
   role: Role;
   /** assistant: body text. tool: input detail. reasoning: full thought text. */
   text: string;
+  /** user messages: attachments sent with the turn, shown on the bubble. */
+  attachments?: MessageAttachment[];
   label?: string;
   time?: string;
   /** reasoning/tool rows: expanded detail shown. */

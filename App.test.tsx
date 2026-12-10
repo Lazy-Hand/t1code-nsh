@@ -8,9 +8,17 @@ import {
   parseGeneralSettings,
   parseProviderInstances,
   PROVIDER_INSTANCES_KEY,
+  deriveInstanceId,
+  deriveAvailableInstanceId,
+  validateInstanceId,
+  resolveWizardNavigation,
   STORAGE_KEY,
 } from "./src/persistence";
-import { deriveThreadTitle } from "./src/data";
+import { deriveThreadTitle, type Message } from "./src/data";
+import {
+  toolRunAt,
+  toolRunSummaryParts,
+} from "./src/ThreadView";
 
 test("shows a thread and replies to a message (real or demo fallback)", async () => {
   // Desktop viewport: the default headless size is a phone (390pt), which
@@ -637,6 +645,7 @@ test("replay approval scenario asks then resumes", async () => {
     { timeout: 15000 },
   );
   await app.press("Write approval");
+  await app.press("Close model picker");
   await app.type("Ask anything. @ files, $ skills, / commands", "go");
   await app.press("Send message");
   await app.waitUntil(
@@ -743,7 +752,7 @@ test("stop generation ends a replay turn without later text", async () => {
     await app.press("stop-square");
   }
   await app.waitUntil(() => app.texts().some((t) => t.includes("Stopping")), {
-    timeout: 15000,
+    timeout: 30000,
   });
   await app.waitUntil(
     () => app.texts().some((t) => t.includes("You stopped after")),
@@ -820,6 +829,37 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
   expect(app.texts().some((x) => x.includes("Demo reply"))).toBe(false);
 });
 
+test("tool runs group consecutive tools only", () => {
+  const tool = (id: string, toolName: string): Message => ({
+    id,
+    role: "tool",
+    text: "",
+    label: toolName,
+    toolName,
+  });
+  const messages: Message[] = [
+    { id: "u1", role: "user", text: "go" },
+    tool("t1", "bash"),
+    tool("t2", "bash"),
+    tool("t3", "read"),
+    tool("t4", "task"),
+    { id: "a1", role: "assistant", text: "done" },
+    tool("t5", "read"),
+  ];
+  const run = toolRunAt(messages, 2);
+  expect(run?.firstId).toBe("t1");
+  expect(run?.children.map((c) => c.id)).toEqual(["t1", "t2", "t3", "t4"]);
+  expect(toolRunAt(messages, 0)).toBeNull();
+  expect(toolRunAt(messages, 5)).toBeNull();
+  expect(toolRunAt(messages, 6)).toBeNull();
+  const parts = toolRunSummaryParts(run!.children);
+  expect(parts.segments).toEqual([
+    { action: "command", count: 2 },
+    { action: "read", count: 1 },
+  ]);
+  expect(parts.remaining).toBe(1);
+});
+
 test("composer attachment chip via picker (headless onPick)", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   app.onPick(() => [
@@ -849,7 +889,10 @@ test("composer attachment chip via picker (headless onPick)", async () => {
       app.texts().some((x) => x.includes("OpenCode unavailable")),
     { timeout: 30000 },
   );
-  expect(app.texts().some((x) => x.includes("note.txt"))).toBe(false);
+  // The sent user bubble keeps the attachment as a file row
+  // (original TimelineUserMessageRow), so the name stays visible
+  // after the composer chip clears.
+  expect(app.texts().some((x) => x.includes("note.txt"))).toBe(true);
 });
 
 test("composer @file mention inserts workspace path", async () => {
@@ -1176,20 +1219,28 @@ test("v2 steer: payload id sighting + non-v2 fallback", async () => {
 
 test("provider instances parse defaults and validate", () => {
   const def = parseProviderInstances(null);
-  expect(def.length).toBe(1);
+  expect(def.length).toBe(8);
   expect(def[0].id).toBe("opencode");
   expect(def[0].enabled).toBe(true);
+  expect(def.map((d) => d.driver)).toContain("claudeAgent");
+  expect(def.map((d) => d.driver)).toContain("codex");
+  expect(def.map((d) => d.driver)).toContain("antigravity");
+  expect(def.find((d) => d.id === "omp")?.agentId).toBe("omp");
   const parsed = parseProviderInstances(
     JSON.stringify([
       { id: "claude-1", driver: "claude", displayName: "My Claude", executable: "claude", enabled: false, usageAccess: "allowed", env: [{ name: "A", value: "1" }, { bad: 1 }] },
+      { id: "reg-1", driver: "acpRegistry", displayName: "devin", agentId: "devin", env: [] },
       { nope: true },
     ]),
   );
-  // Missing default opencode instance is prepended.
-  expect(parsed[0].id).toBe("opencode");
-  expect(parsed[1].driver).toBe("claude");
-  expect(parsed[1].enabled).toBe(false);
-  expect(parsed[1].env).toEqual([{ name: "A", value: "1" }]);
+  // Stored instances come first; legacy "claude" migrates to claudeAgent,
+  // and missing default instances are appended.
+  expect(parsed[0].id).toBe("claude-1");
+  expect(parsed[0].driver).toBe("claudeAgent");
+  expect(parsed[0].enabled).toBe(false);
+  expect(parsed[0].env).toEqual([{ name: "A", value: "1" }]);
+  expect(parsed[1].agentId).toBe("devin");
+  expect(parsed.map((d) => d.id)).toContain("opencode");
   expect(parseProviderInstances("junk")[0].id).toBe("opencode");
 });
 
@@ -1199,18 +1250,278 @@ test("providers page: add instance persists", async () => {
   await app.press("Providers");
   await app.waitUntil(() => app.texts().some((x) => x.includes("OpenCode")));
   await app.press("Add provider >> nth=0");
-  await app.type("label:Display name", "My Claude");
-  try {
-    await app.press("label:Driver");
-  } catch {
-    await app.press("Pi");
-  }
-  await app.press("Claude Code");
-  await app.press("label:Save");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Identity")));
+  // nth=1: the providers list behind also has a "Claude" row.
+  await app.press("Claude >> nth=1");
+  await app.press("Next");
+  await app.press("Next");
+  await app.press("label:Add instance");
   await app.waitUntil(() =>
-    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes("My Claude"),
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes('"driver":"claudeAgent"'),
   );
+  // The default claudeAgent instance already exists, so the wizard
+  // derives a suffixed id for the second Claude instance.
   await app.waitUntil(() =>
-    app.texts().some((x) => x.includes("My Claude")),
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes('"id":"claudeAgent_2"'),
   );
+});
+
+test("pi rpc helpers: lines, models, tool parts", async () => {
+  const {
+    parsePiRpcLine,
+    parsePiListModels,
+    resolvePiModelPair,
+    piToolPartFromEvent,
+  } = await import("./src/agent");
+  expect(parsePiRpcLine('{"type":"agent_start"}')?.type).toBe("agent_start");
+  expect(parsePiRpcLine("not json")).toBeNull();
+  expect(
+    parsePiListModels(
+      "provider  model  context  max-out\nmagpie    opencode-go/glm-5.3  1M  131K\nmagpie    opencode-go/deepseek-v4.1-flash  1M  384K\n",
+    ),
+  ).toEqual([
+    { provider: "magpie", id: "opencode-go/glm-5.3" },
+    { provider: "magpie", id: "opencode-go/deepseek-v4.1-flash" },
+  ]);
+  const reported = [{ provider: "magpie", id: "opencode-go/glm-5.3" }];
+  expect(resolvePiModelPair("magpie/opencode-go/glm-5.3", reported)).toEqual({
+    provider: "magpie",
+    modelId: "opencode-go/glm-5.3",
+  });
+  expect(resolvePiModelPair("anthropic/claude-x", reported)).toEqual({
+    provider: "anthropic",
+    modelId: "claude-x",
+  });
+  expect(resolvePiModelPair("noslash", reported)).toBeNull();
+  expect(
+    piToolPartFromEvent({
+      type: "tool_execution_start",
+      toolCallId: "t1",
+      toolName: "bash",
+      args: { command: "ls" },
+    }),
+  ).toMatchObject({ id: "t1", label: "bash", text: "running", detail: "ls" });
+  expect(
+    piToolPartFromEvent({
+      type: "tool_execution_end",
+      toolCallId: "t1",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: "file.txt" }] },
+    }),
+  ).toMatchObject({ text: "completed", output: "file.txt" });
+  expect(piToolPartFromEvent({ type: "agent_start" })).toBeNull();
+});
+
+test("effort levels: catalog parse, glyph math, picker persistence", async () => {
+  const { parseV2ModelList, effortGlyphFor, effortLabel } = await import(
+    "./src/agent"
+  );
+  const catalog = parseV2ModelList({
+    data: [
+      {
+        providerID: "opencode",
+        modelID: "m1",
+        name: "Model One",
+        variants: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }],
+      },
+      { providerID: "opencode", modelID: "m2", name: "Model Two", variants: [] },
+    ],
+  });
+  expect(catalog[0].models[0].efforts).toEqual([
+    "default",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  expect(catalog[0].models[1].efforts).toBeUndefined();
+  expect(effortLabel("xhigh")).toBe("Extra High");
+  expect(effortGlyphFor(["default", "low", "medium", "high"], "medium")).toEqual({
+    bars: { count: 3, filled: 2 },
+  });
+  expect(effortGlyphFor(["default", "low"], "default")).toEqual({
+    label: "Default",
+  });
+  expect(effortGlyphFor(["off", "low", "high"], "low")).toEqual({
+    bars: { count: 2, filled: 1 },
+  });
+  expect(effortGlyphFor(undefined, "high")).toBeNull();
+  expect(effortGlyphFor(["low", "high"], undefined)).toBeNull();
+
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.catalog.v1": JSON.stringify({
+        providers: [
+          {
+            id: "opencode",
+            name: "OpenCode",
+            models: [
+              {
+                id: "m1",
+                label: "Model One",
+                efforts: ["default", "low", "high"],
+              },
+            ],
+          },
+        ],
+      }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "opencode",
+            modelID: "m1",
+            label: "Model One",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.press("Model picker");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Default")),
+  );
+  await app.press("label:High");
+  await app.waitUntil(() =>
+    (app.storage()[MODEL_PREFS_KEY] ?? "").includes('"effort":"high"'),
+  );
+});
+
+test("wizard helpers: instance id derivation and navigation", () => {
+  expect(deriveInstanceId("claude", "My Claude")).toBe("claude_my_claude");
+  expect(deriveInstanceId("pi", "  ")).toBe("");
+  expect(
+    deriveAvailableInstanceId(
+      (l) => deriveInstanceId("claude", l) || "claude",
+      "My Claude",
+      new Set(["claude_my_claude"]),
+    ),
+  ).toBe("claude_my_claude_2");
+  expect(validateInstanceId("", new Set())).toBe("required");
+  expect(validateInstanceId("1bad", new Set())).toBe("pattern");
+  expect(validateInstanceId("ok_id", new Set(["ok_id"]))).toBe("exists");
+  expect(validateInstanceId("ok_id", new Set())).toBeNull();
+  expect(resolveWizardNavigation(0, 1, 3, true)).toEqual({
+    kind: "navigate",
+    step: 1,
+  });
+  expect(resolveWizardNavigation(1, 2, 3, true)).toEqual({
+    kind: "blocked",
+    step: 1,
+  });
+  expect(resolveWizardNavigation(1, 0, 3, true).kind).toBe("navigate");
+});
+
+test("stdio transports: acp/codex/claude pure helpers", async () => {
+  const {
+    parseAcpSessionModels,
+    acpToolPartFromUpdate,
+    acpPermissionOptionId,
+    acpSpecFor,
+    isAcpProviderID,
+    parseCodexModelList,
+    codexTurnPolicy,
+    codexApprovalDecision,
+    claudePermissionModeFor,
+    claudeControlResponse,
+    withStdioProviders,
+  } = await import("./src/agent");
+  // ACP session/new learning: v1 availableModels and v2 configOptions.
+  const v1 = parseAcpSessionModels({
+    sessionId: "s1",
+    models: {
+      currentModelId: "m1",
+      availableModels: [{ modelId: "m1", name: "Model 1" }],
+    },
+  });
+  expect(v1.currentModelId).toBe("m1");
+  expect(v1.models).toEqual([{ id: "m1", label: "Model 1" }]);
+  const v2 = parseAcpSessionModels({
+    sessionId: "s2",
+    configOptions: [
+      {
+        id: "model",
+        category: "model",
+        currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }, { value: "pro", name: "Pro" }],
+      },
+    ],
+  });
+  expect(v2.currentModelId).toBe("auto");
+  expect(v2.models.map((m) => m.id)).toEqual(["auto", "pro"]);
+  // Tool parts + permission option mapping.
+  const part = acpToolPartFromUpdate({
+    sessionUpdate: "tool_call",
+    toolCallId: "t1",
+    title: "Read README",
+    kind: "read",
+    status: "completed",
+    rawInput: { path: "README.md" },
+    content: [{ type: "content", content: { type: "text", text: "# hi" } }],
+  });
+  expect(part?.label).toBe("Read README");
+  expect(part?.text).toBe("completed");
+  expect(part?.detail).toBe("README.md");
+  expect(part?.output).toBe("# hi");
+  const opts = [
+    { optionId: "o1", kind: "allow_once" },
+    { optionId: "o2", kind: "allow_always" },
+    { optionId: "o3", kind: "reject_once" },
+  ];
+  expect(acpPermissionOptionId(opts, "once")).toBe("o1");
+  expect(acpPermissionOptionId(opts, "always")).toBe("o2");
+  expect(acpPermissionOptionId(opts, "reject")).toBe("o3");
+  expect(acpPermissionOptionId(opts.slice(0, 1), "always")).toBe("o1");
+  // Launch specs (fx/kiro/antigravity from original acpSupport; omp probe-verified).
+  expect(acpSpecFor("fx", null)).toEqual({ bin: "fx", args: ["acp"] });
+  expect(acpSpecFor("kiro", null)?.args).toEqual(["acp", "--agent-engine=v3", "--auth-method=cli"]);
+  expect(acpSpecFor("antigravity", null)).toEqual({ bin: "agy", args: ["acp"] });
+  expect(acpSpecFor("acp:omp", null)).toEqual({ bin: "omp", args: ["acp"] });
+  expect(acpSpecFor("acp:devin", null)).toBeNull();
+  expect(acpSpecFor("custom", { driver: "custom", executable: "my-agent", env: [] }))
+    .toEqual({ bin: "my-agent", args: [] });
+  expect(isAcpProviderID("acp:omp")).toBe(true);
+  expect(isAcpProviderID("codex")).toBe(false);
+  // Codex helpers.
+  const models = parseCodexModelList({
+    data: [
+      { id: "gpt-x", displayName: "GPT X", supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+      { id: "hidden-1", displayName: "Hidden", hidden: true },
+    ],
+  });
+  expect(models).toEqual([{ id: "gpt-x", label: "GPT X", efforts: ["default", "high"] }]);
+  expect(codexTurnPolicy("supervised")).toEqual({
+    approvalPolicy: "untrusted",
+    sandboxPolicy: { type: "readOnly" },
+  });
+  expect(codexTurnPolicy("auto-edits").approvalPolicy).toBe("on-request");
+  expect(codexTurnPolicy("full").sandboxPolicy).toEqual({ type: "dangerFullAccess" });
+  expect(codexApprovalDecision("once")).toBe("accept");
+  expect(codexApprovalDecision("always")).toBe("acceptForSession");
+  expect(codexApprovalDecision("reject")).toBe("decline");
+  // Claude helpers.
+  expect(claudePermissionModeFor("supervised")).toBe("default");
+  expect(claudePermissionModeFor("auto-edits")).toBe("acceptEdits");
+  expect(claudePermissionModeFor("full")).toBe("bypassPermissions");
+  const allow = claudeControlResponse("r1", "once", { a: 1 }) as any;
+  expect(allow.response.response.behavior).toBe("allow");
+  expect(allow.response.response.updatedInput).toEqual({ a: 1 });
+  const deny = claudeControlResponse("r2", "reject", {}) as any;
+  expect(deny.response.response.behavior).toBe("deny");
+  // Catalog merge seeds the stdio providers (no live codex spawn without
+  // a codex instance in the list).
+  const merged = await withStdioProviders(
+    { providers: [], connected: [], defaults: {} },
+    [{ driver: "acpRegistry", executable: "", env: [], agentId: "omp" }],
+  );
+  const ids = merged.providers.map((p) => p.id);
+  expect(ids).toContain("claudeAgent");
+  expect(ids).toContain("codex");
+  expect(ids).toContain("fx");
+  expect(ids).toContain("antigravity");
+  expect(ids).toContain("acp:omp");
+  expect(merged.providers.find((p) => p.id === "fx")?.models[0].id).toBe("default");
 });

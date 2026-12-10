@@ -5,12 +5,13 @@ import {
   fetchModelCatalog,
   loadCatalogCache,
   withReplayProvider,
+  effortLabel,
   PERMISSION_MODE_LABELS,
   type ModelCatalog,
   type ModelSelection,
   type PermissionMode,
 } from "./agent";
-import { Icon } from "./Icon";
+import { brandIconName, Icon } from "./Icon";
 import { t } from "./i18n";
 import { REPLAY_PROVIDER } from "./replay";
 
@@ -24,6 +25,7 @@ export function ModelPicker(props: {
   selected: ModelSelection | null;
   favorites: string[];
   permissionMode: PermissionMode;
+  scheme?: "light" | "dark";
   onSelect: (sel: ModelSelection) => void;
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
@@ -93,6 +95,21 @@ export function ModelPicker(props: {
     if (providers.some((p) => p.id === wanted)) return wanted;
     return providers[0]?.id ?? "favorites";
   };
+  // Effort bar binds the SELECTED model's traits (original
+  // ComposerEffortBar in the picker footer; hover does not change it —
+  // ModelPickerContent picks a highlighted model first when moving focus
+  // to the effort controls). Picker stays open when a level is chosen.
+  const selEntry = () => {
+    const sel = props.selected;
+    if (!sel || !catalog()) return null;
+    return (
+      catalog()!.providers
+        .find((p) => p.id === sel.providerID)
+        ?.models.find((m) => m.id === sel.modelID) ?? null
+    );
+  };
+  const effortLevels = () => selEntry()?.efforts ?? [];
+  const effortCurrent = () => props.selected?.effort ?? "default";
   return (
     <View class="w-[420px] h-[460px] border border-border bg-popover rounded-2xl shadow-xl flex-row overflow-hidden">
       <View class="w-[52px] shrink-0 border-r border-border flex-col items-center py-2 gap-1">
@@ -115,9 +132,13 @@ export function ModelPicker(props: {
             accessibilityLabel={provider.name}
             onPress={() => rail.set(provider.id)}
           >
-            <Text class="text-xs font-bold text-foreground">
-              {provider.name.slice(0, 1)}
-            </Text>
+            {brandIconName(provider.id) ? (
+              <Icon name={brandIconName(provider.id)!} size={18} scheme={props.scheme} />
+            ) : (
+              <Text class="text-xs font-bold text-foreground">
+                {provider.name.slice(0, 1)}
+              </Text>
+            )}
           </Button>
         ))}
         <View class="flex-1" />
@@ -204,14 +225,21 @@ export function ModelPicker(props: {
                             }`}
                             accessibilityLabel={model.label}
                             onPress={() => {
+                              // Original handleModelSelect never closes the
+                              // popup; selection (and the effort bar) update
+                              // in place. Close via X, trigger toggle, or
+                              // outside press (NSH: X/trigger only for now).
                               props.onSelect(sel);
-                              props.onClose();
                             }}
                           >
                             <View class="size-[18px] items-center justify-center rounded-[5px] bg-muted shrink-0">
-                              <Text class="text-[9px] font-bold text-muted-foreground">
-                                {provider.name.slice(0, 1)}
-                              </Text>
+                              {brandIconName(provider.id) ? (
+                                <Icon name={brandIconName(provider.id)!} size={12} scheme={props.scheme} />
+                              ) : (
+                                <Text class="text-[9px] font-bold text-muted-foreground">
+                                  {provider.name.slice(0, 1)}
+                                </Text>
+                              )}
                             </View>
                             <Text class="flex-1 text-sm text-foreground">
                               {model.label}
@@ -246,8 +274,54 @@ export function ModelPicker(props: {
             ) : null}
           </View>
         </Scroll>
-        <View class="flex-row items-center px-2 h-11 border-t border-border">
-          <View class="flex-1" />
+        <View class="flex-row items-center px-2 h-11 border-t border-border gap-2">
+          {effortLevels().length ? (
+            <View class="flex-row items-center gap-2 flex-1 min-w-44">
+              <Icon name="brain" size={16} color="#8e8e93" />
+              <View
+                class="relative flex-1 h-7 flex-row items-center overflow-hidden rounded-full border border-border/70 bg-muted/40"
+                accessibilityLabel={t("Reasoning")}
+              >
+                <View
+                  class="absolute inset-y-0 left-0 bg-linear-to-r from-[#8b3dff] via-[#c038e8] to-[#ff5ca8]"
+                  style={{
+                    width: `${Math.round(((effortLevels().indexOf(effortCurrent()) + 1) / effortLevels().length) * 100)}%`,
+                  }}
+                />
+                {effortLevels().map((level, idx) => (
+                  <Button
+                    class="flex-1 h-full items-center justify-center"
+                    accessibilityLabel={effortLabel(level)}
+                    onPress={() => {
+                      const sel = props.selected;
+                      if (!sel) return;
+                      props.onSelect({
+                        ...sel,
+                        effort: level === "default" ? undefined : level,
+                      });
+                    }}
+                  >
+                    <View
+                      class={`size-1 rounded-full ${idx <= effortLevels().indexOf(effortCurrent()) ? "bg-background/80" : "bg-foreground/25"}`}
+                    />
+                  </Button>
+                ))}
+                <View
+                  class="absolute inset-0 items-center justify-center"
+                  style={{ pointerEvents: "none" }}
+                >
+                  <View class="flex-row items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-0.5">
+                    <View class="size-2.5 rounded-full border-2 border-white/85" />
+                    <Text class="text-xs font-medium text-white whitespace-nowrap">
+                      {effortLabel(effortCurrent())}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+          ) : (
+            <View class="flex-1" />
+          )}
           <Button
             class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
             accessibilityLabel={t("Permission mode")}

@@ -1,6 +1,8 @@
 import {
   Clipboard,
+  colorScheme,
   effect,
+  Image,
   keymap,
   List,
   Picker,
@@ -11,8 +13,8 @@ import {
   windowSize,
 } from "nsh";
 import { Button, Input, TextView } from "nsh/base";
-import type { Project, Thread } from "./data";
-import { Icon } from "./Icon";
+import type { Message, Project, Thread } from "./data";
+import { brandIconName, Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
 import { TerminalPane } from "./TerminalPane";
 import {
@@ -170,6 +172,61 @@ function turnHeader(
   );
 }
 
+/** One run of consecutive tool rows worth a group toggle (original
+ * MessagesTimeline.logic work-toggle rows: a single entry stays a
+ * plain row; 2+ entries fold under a summary header). */
+export interface ToolRun {
+  firstId: string;
+  children: Message[];
+}
+
+/** The consecutive tool run containing `index`, or null for single
+ * tools and non-tool rows. */
+export function toolRunAt(messages: Message[], index: number): ToolRun | null {
+  if (messages[index]?.role !== "tool") return null;
+  let start = index;
+  while (start > 0 && messages[start - 1].role === "tool") start--;
+  let end = index;
+  while (end + 1 < messages.length && messages[end + 1].role === "tool") end++;
+  if (end - start + 1 < 2) return null;
+  return { firstId: messages[start].id, children: messages.slice(start, end + 1) };
+}
+
+export type ToolRunAction = "command" | "read" | "edit" | "code-search" | "other";
+
+/** Action category for a tool row (original toolGroupAction subset:
+ * command / read / edit / code-search / other). */
+export function toolRunActionFor(child: Message): ToolRunAction {
+  const name = (child.toolName ?? child.label ?? "").toLowerCase();
+  if (["bash", "shell", "execute", "command", "run"].includes(name)) return "command";
+  if (name === "read") return "read";
+  if (name === "edit" || name === "write") return "edit";
+  if (["grep", "glob", "search", "code-search", "web_search", "webfetch"].includes(name)) {
+    return "code-search";
+  }
+  return "other";
+}
+
+/** Summary segments for a run (original summarizeToolGroup: at most
+ * two action segments by first appearance; the rest is "other"). */
+export function toolRunSummaryParts(children: Message[]): {
+  segments: { action: ToolRunAction; count: number }[];
+  remaining: number;
+} {
+  const order: ToolRunAction[] = [];
+  const counts = new Map<ToolRunAction, number>();
+  for (const child of children) {
+    const action = toolRunActionFor(child);
+    if (!counts.has(action)) order.push(action);
+    counts.set(action, (counts.get(action) ?? 0) + 1);
+  }
+  const segments = order
+    .slice(0, 2)
+    .map((action) => ({ action, count: counts.get(action)! }));
+  const remaining = children.length - segments.reduce((n, s) => n + s.count, 0);
+  return { segments, remaining };
+}
+
 /** A follow-up held while a turn runs (queue mode). */
 export interface QueuedMessage {
   id: string;
@@ -186,6 +243,9 @@ export function ThreadView(props: {
   onOpenDiff: () => void;
   chatMaxWidth?: number;
   effortDisplay: EffortDisplay;
+  scheme?: "light" | "dark";
+  effortLabel?: string | null;
+  effortBars?: { count: number; filled: number } | null;
   renderMath: boolean;
   composerContext: boolean;
   diffText: string;
@@ -283,6 +343,114 @@ export function ThreadView(props: {
       } catch {}
     })();
   });
+  // Tool-run grouping (original work-toggle rows): expanded state per
+  // run, keyed by the run's first message id.
+  const expandedToolGroups = signal<Record<string, boolean>>({});
+  const toggleToolGroup = (runId: string) =>
+    expandedToolGroups.set({
+      ...expandedToolGroups(),
+      [runId]: !expandedToolGroups()[runId],
+    });
+  const toolGroupLabel = (children: Message[]) => {
+    const running = [...children]
+      .reverse()
+      .find((c) => c.toolStatus === "running" || c.toolStatus === "pending");
+    if (running?.label) {
+      return {
+        label: running.label,
+        icon: workIconForName(running.toolName ?? running.label),
+      };
+    }
+    const { segments, remaining } = toolRunSummaryParts(children);
+    const actionLabel = (action: ToolRunAction, count: number) => {
+      switch (action) {
+        case "command":
+          return count === 1
+            ? t("Ran %{count} command", { count })
+            : t("Ran %{count} commands", { count });
+        case "read":
+          return count === 1
+            ? t("Read %{count} file", { count })
+            : t("Read %{count} files", { count });
+        case "edit":
+          return count === 1
+            ? t("Changed %{count} file", { count })
+            : t("Changed %{count} files", { count });
+        case "code-search":
+          return count === 1
+            ? t("Searched code %{count} time", { count })
+            : t("Searched code %{count} times", { count });
+        default:
+          return count === 1
+            ? t("Used %{count} tool", { count })
+            : t("Used %{count} tools", { count });
+      }
+    };
+    const labels = segments.map((s) => actionLabel(s.action, s.count));
+    if (remaining > 0) {
+      labels.push(
+        remaining === 1
+          ? t("Performed %{count} other action", { count: remaining })
+          : t("Performed %{count} other actions", { count: remaining }),
+      );
+    }
+    const label = labels
+      .map((l, i) => (i === 0 ? l : l.charAt(0).toLowerCase() + l.slice(1)))
+      .join(", ");
+    return {
+      label,
+      icon: workIconForName(children[0].toolName ?? children[0].label),
+    };
+  };
+  // One tool row (WorkLog row shape, identical inside and outside a
+  // group). Called with the accessor's current message at each JSX
+  // use site, so recycled cells always render fresh values.
+  const renderToolRow = (msg: Message) => (
+    <View>
+      <Button
+        class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
+        accessibilityLabel={msg.label ?? t("Tool call")}
+        onPress={() => props.onToggleExpand(msg.id)}
+      >
+        <View class="w-6 shrink-0 items-center justify-center">
+          <Icon name={workIconForName(msg.toolName ?? msg.label)} size={16} />
+        </View>
+        <Text class="flex-1 text-sm text-muted-foreground">
+          {msg.label ?? t("Tool call")}
+        </Text>
+        {msg.toolStatus === "running" || msg.toolStatus === "pending" ? (
+          <Text class="text-xs text-muted-foreground">{msg.toolStatus}</Text>
+        ) : null}
+      </Button>
+      {msg.expanded ? (
+        <View style={{ marginLeft: 28 }} class="gap-1 pt-1 pb-1">
+          {msg.text ? (
+            <Text class="text-xs font-mono leading-5 text-foreground">
+              {msg.text}
+            </Text>
+          ) : null}
+          {msg.output ? (
+            <Text class="text-xs font-mono leading-5 text-foreground">
+              {msg.output}
+            </Text>
+          ) : null}
+          {msg.toolStatus ? (
+            <Text class="text-xs text-muted-foreground">{msg.toolStatus}</Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+  // User-message attachments (original TimelineUserMessageRow): image
+  // media above the bubble, file rows inside it.
+  const userImages = (msg: Message) =>
+    (msg.attachments ?? []).filter(
+      (a) => a.mime.startsWith("image/") && a.dataUrl,
+    );
+  const userFiles = (msg: Message) => {
+    const images = new Set(userImages(msg));
+    return (msg.attachments ?? []).filter((a) => !images.has(a));
+  };
   const pickerOpen = signal(false);
   // @file mention: a trailing "@query" token at the end of the draft.
   const mentionOf = (): { query: string; start: number } | null => {
@@ -706,9 +874,38 @@ export function ThreadView(props: {
           ) : item().role === "user" ? (
             <View class="pb-5">
               <View class="flex-col items-end gap-1">
-                <View class="max-w-[80%] rounded-2xl bg-message px-3 py-3">
-                  <Text class="text-[15px] leading-6">{item().text}</Text>
-                </View>
+                {userImages(item()).length ? (
+                  <View class="max-w-[80%] flex-row flex-wrap justify-end gap-1 pb-1">
+                    {userImages(item()).map((a) => (
+                      <Image
+                        src={a.dataUrl}
+                        accessibilityLabel={a.name}
+                        style={{ width: 180, borderRadius: 12 }}
+                      />
+                    ))}
+                  </View>
+                ) : null}
+                {item().text || userFiles(item()).length ? (
+                  <View
+                    class={`max-w-[80%] rounded-2xl bg-message px-3 py-3 ${
+                      userImages(item()).length ? "rounded-tr-md" : ""
+                    }`}
+                  >
+                    {userFiles(item()).length ? (
+                      <View class="flex-col gap-1 pb-2">
+                        {userFiles(item()).map((a) => (
+                          <View class="flex-row items-center gap-2 py-1">
+                            <Icon name="file-diff" size={16} />
+                            <Text class="flex-1 text-sm">{a.name}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                    {item().text ? (
+                      <Text class="text-[15px] leading-6">{item().text}</Text>
+                    ) : null}
+                  </View>
+                ) : null}
                 {item().time ? (
                   <Text class="text-xs text-muted-foreground">{item().time}</Text>
                 ) : null}
@@ -716,38 +913,47 @@ export function ThreadView(props: {
             </View>
           ) : item().role === "tool" ? (
             <View class="pb-1">
-              <Button
-                class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
-                accessibilityLabel={item().label ?? t("Tool call")}
-                onPress={() => props.onToggleExpand(item().id)}
-              >
-                <View class="w-6 shrink-0 items-center justify-center">
-                  <Icon name={workIconForName(item().toolName ?? item().label)} size={16} />
-                </View>
-                <Text class="flex-1 text-sm text-muted-foreground">
-                  {item().label ?? t("Tool call")}
-                </Text>
-                {item().toolStatus === "running" || item().toolStatus === "pending" ? (
-                  <Text class="text-xs text-muted-foreground">{item().toolStatus}</Text>
-                ) : null}
-              </Button>
-              {item().expanded ? (
-                <View style={{ marginLeft: 28 }} class="gap-1 pt-1 pb-1">
-                  {item().text ? (
-                    <Text class="text-xs font-mono leading-5 text-foreground">
-                      {item().text}
-                    </Text>
-                  ) : null}
-                  {item().output ? (
-                    <Text class="text-xs font-mono leading-5 text-foreground">
-                      {item().output}
-                    </Text>
-                  ) : null}
-                  {item().toolStatus ? (
-                    <Text class="text-xs text-muted-foreground">{item().toolStatus}</Text>
-                  ) : null}
-                </View>
+              {toolRunAt(props.thread.messages, index()) &&
+              toolRunAt(props.thread.messages, index())!.firstId ===
+                item().id ? (
+                <Button
+                  class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
+                  accessibilityLabel={
+                    toolGroupLabel(
+                      toolRunAt(props.thread.messages, index())!.children,
+                    ).label
+                  }
+                  onPress={() =>
+                    toggleToolGroup(
+                      toolRunAt(props.thread.messages, index())!.firstId,
+                    )
+                  }
+                >
+                  <View class="w-6 shrink-0 items-center justify-center">
+                    <Icon
+                      name={
+                        toolGroupLabel(
+                          toolRunAt(props.thread.messages, index())!.children,
+                        ).icon
+                      }
+                      size={16}
+                    />
+                  </View>
+                  <Text class="flex-1 text-sm text-muted-foreground">
+                    {
+                      toolGroupLabel(
+                        toolRunAt(props.thread.messages, index())!.children,
+                      ).label
+                    }
+                  </Text>
+                </Button>
               ) : null}
+              {!toolRunAt(props.thread.messages, index()) ||
+              expandedToolGroups()[
+                toolRunAt(props.thread.messages, index())!.firstId
+              ]
+                ? renderToolRow(item())
+                : null}
             </View>
           ) : (
             <View class="px-1 pt-0.5 pb-5">
@@ -939,6 +1145,7 @@ export function ThreadView(props: {
             >
               <ModelPicker
                 selected={props.modelSelection}
+                scheme={props.scheme}
                 favorites={props.favorites}
                 permissionMode={props.permissionMode}
                 onSelect={(sel) => props.onSelectModel(sel)}
@@ -948,7 +1155,8 @@ export function ThreadView(props: {
               />
             </View>
           ) : null}
-          <View class="border border-border bg-card rounded-[20px] shadow-sm px-3.5 pt-2.5 pb-1.5 gap-1">
+          <View class="border border-border bg-card rounded-2xl shadow-sm px-2 pb-2 gap-1">
+            <View class="px-2 pt-3.5 gap-1">
             {props.queued.length ? (
               <View class="flex-row flex-wrap gap-1.5 pb-1">
                 {props.queued.map((q) => (
@@ -1023,6 +1231,7 @@ export function ThreadView(props: {
                 fontSize: props.promptFontSize,
               }}
             />
+            </View>
             <View class="flex-row items-center h-8">
               <IconButton
                 icon="paperclip"
@@ -1077,17 +1286,34 @@ export function ThreadView(props: {
                   accessibilityLabel={t("Model picker")}
                   onPress={() => pickerOpen.set(!pickerOpen())}
                 >
-                  <Icon name="asterisk" size={16} color="#c2410c" />
+                  {brandIconName(props.modelSelection?.providerID ?? "") ? (
+                    <Icon
+                      name={brandIconName(props.modelSelection?.providerID ?? "")!}
+                      size={16}
+                      scheme={props.scheme ?? colorScheme()}
+                    />
+                  ) : (
+                    <Icon name="asterisk" size={16} color="#c2410c" />
+                  )}
                   <Text class="text-sm text-foreground">{props.modelLabel}</Text>
                 </Button>
                 {props.thread.status === "running" &&
-                props.effortDisplay === "label" ? (
-                  <Text class="text-sm text-muted-foreground">{t("High")}</Text>
-                ) : props.thread.status === "running" ? (
+                props.effortLabel ? (
+                  <Text class="text-sm text-muted-foreground">{props.effortLabel}</Text>
+                ) : props.effortDisplay !== "label" && props.effortBars ? (
                   <View class="flex-row items-end gap-[3px] px-1">
-                    <View class="w-[3px] rounded-full bg-foreground/70" style={{ height: 6 }} />
-                    <View class="w-[3px] rounded-full bg-foreground/70" style={{ height: 10 }} />
-                    <View class="w-[3px] rounded-full bg-foreground/70" style={{ height: 14 }} />
+                    {Array.from({ length: props.effortBars.count }, (_, i) => {
+                      const bars = props.effortBars!;
+                      const maxBar = 12;
+                      const step = Math.max(1, Math.round(maxBar / 2 / Math.max(bars.count - 1, 1)));
+                      const h = Math.max(2, maxBar - (bars.count - 1 - i) * step);
+                      return (
+                        <View
+                          class={`w-[3px] rounded-full ${i < bars.filled ? "bg-foreground/70" : "bg-foreground/25"}`}
+                          style={{ height: h }}
+                        />
+                      );
+                    })}
                   </View>
                 ) : null}
               </View>
@@ -1102,14 +1328,14 @@ export function ThreadView(props: {
               <View class="flex-row items-center gap-1.5">
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${
-                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-muted"
+                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "bg-primary" : "bg-foreground/12"
                   }`}
                   accessibilityLabel={t("Send message")}
                   onPress={() => send()}
                 >
                   <Icon
                     name="arrow-up"
-                    size={16}
+                    size={14}
                     color={props.draft.trim().length > 0 || props.attachments.length > 0 ? "#ffffff" : "#8e8e93"}
                   />
                 </Button>

@@ -1,13 +1,22 @@
-import { appInfo, effect, locale, mount, Notifications, signal, Sound, Text, View } from "nsh";
+import { appInfo, colorScheme, effect, locale, mount, Notifications, signal, Sound, Text, View } from "nsh";
 import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
 import {
   ensureOpenCode,
   fetchModelCatalog,
+  loadCatalogCache,
   errorText,
   promptOpenCodeStreaming,
   applyServeConfig,
+  withPiProvider,
+  withReplayProvider,
+  withStdioProviders,
+  isAcpProviderID,
+  type ProviderInstanceOptions,
+  effortGlyphFor,
+  effortLabel,
+  type ModelCatalog,
   isServerV2,
   steerOpenCode,
   replyPermission,
@@ -134,6 +143,42 @@ function App() {
     void saveProviderInstances(list);
     applyProviderServe(list);
   };
+  /** Instance config for a model selection's provider (stdio transports). */
+  const instanceOptsFor = (
+    providerID?: string | null,
+  ): ProviderInstanceOptions | null => {
+    const list = providerInstances().filter((i) => i.enabled);
+    let inst: ProviderInstance | undefined;
+    if (providerID?.startsWith("acp:")) {
+      const agentId = providerID.slice(4);
+      inst =
+        list.find((i) => i.driver === "acpRegistry" && i.agentId === agentId) ??
+        list.find((i) => i.id === agentId);
+    } else if (providerID) {
+      inst =
+        list.find((i) => i.driver === providerID) ??
+        list.find((i) => i.id === providerID);
+    }
+    return inst
+      ? {
+          driver: inst.driver,
+          executable: inst.executable,
+          env: inst.env,
+          launchArgs: inst.launchArgs,
+          agentId: inst.agentId,
+        }
+      : null;
+  };
+  const catalogInstances = (): ProviderInstanceOptions[] =>
+    providerInstances()
+      .filter((i) => i.enabled)
+      .map((i) => ({
+        driver: i.driver,
+        executable: i.executable,
+        env: i.env,
+        launchArgs: i.launchArgs,
+        agentId: i.agentId,
+      }));
   const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
   let toastTimer: number | undefined;
   let beepSound: Sound | null = null;
@@ -275,11 +320,24 @@ function App() {
     const prefs = modelPrefs();
     if (modelPrefsReady) void saveModelPrefs(prefs);
   });
+  const catalogCache = signal<ModelCatalog | null>(null);
   // Warm the OpenCode serve + model catalog in the background at
   // startup so the model picker and first send don't pay for it.
   effect(() => {
+    void loadCatalogCache().then((c) => {
+      if (c) catalogCache.set(c);
+    });
     void ensureOpenCode().then((a) => {
-      if (a.ok) void fetchModelCatalog().catch(() => {});
+      if (a.ok) {
+        void fetchModelCatalog({ instances: catalogInstances() })
+          .then(async (c) => {
+            catalogCache.set(c);
+            const merged = await withPiProvider(c);
+            const stdio = await withStdioProviders(merged, catalogInstances());
+            catalogCache.set(withReplayProvider(stdio));
+          })
+          .catch(() => {});
+      }
     });
   });
 
@@ -492,7 +550,14 @@ function App() {
   ) => {
     const title = threads().find((x) => x.id === threadId)?.title ?? "";
     agentNote.set(t("OpenCode · connecting…"));
-    appendToThread(threadId, "user", text, "running");
+    appendToThread(threadId, "user", text, "running", undefined, {
+      attachments: sendAttachments.map((a) => ({
+        name: a.name,
+        mime: a.mime,
+        size: a.size,
+        ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
+      })),
+    });
     activeStreams.add(threadId);
     if (parseSlashCommand(text)?.name === "compact") {
       activeCompact.add(threadId);
@@ -635,7 +700,31 @@ function App() {
       try {
       const replaySel = modelPrefs().models[threadId];
       const isReplay = replaySel?.providerID === "replay";
-      const availability = isReplay
+      const isPi = replaySel?.providerID === "pi";
+      const selPid = replaySel?.providerID;
+      const isStdio =
+        isReplay ||
+        isPi ||
+        selPid === "claudeAgent" ||
+        selPid === "codex" ||
+        isAcpProviderID(selPid);
+      const stdioLabel =
+        selPid === "claudeAgent"
+          ? "Claude"
+          : selPid === "codex"
+            ? "Codex"
+            : selPid === "fx"
+              ? "fx"
+              : selPid === "kiro"
+                ? "Kiro"
+                : selPid === "antigravity"
+                  ? "Antigravity"
+                  : selPid?.startsWith("acp:")
+                    ? selPid.slice(4)
+                    : selPid === "custom"
+                      ? "Custom"
+                      : "Pi";
+      const availability = isStdio
         ? ({ ok: true } as const)
         : await ensureOpenCode();
       if (!availability.ok) {
@@ -649,7 +738,11 @@ function App() {
         return;
       }
       agentNote.set(
-        isReplay ? t("Replay (dev) · offline") : t("OpenCode · connected"),
+        isReplay
+          ? t("Replay (dev) · offline")
+          : isStdio
+            ? t("%{name} · connected", { name: stdioLabel })
+            : t("OpenCode · connected"),
       );
       try {
         const reply = await promptOpenCodeStreaming(threadId, title, text, {
@@ -728,6 +821,16 @@ function App() {
           workspace:
             projects.find((p) => p.id === selected().projectId)?.path ?? "",
           attachments: sendAttachments,
+          piExecutable:
+            providerInstances().find((i) => i.driver === "pi" && i.enabled)
+              ?.executable || undefined,
+          piEnv:
+            providerInstances().find((i) => i.driver === "pi" && i.enabled)
+              ?.env ?? [],
+          piLaunchArgs:
+            providerInstances().find((i) => i.driver === "pi" && i.enabled)
+              ?.launchArgs ?? "",
+          providerInstance: instanceOptsFor(replaySel?.providerID),
         });
         finalizeReasoning();
         landAssistant(reply || "(empty response)");
@@ -736,7 +839,12 @@ function App() {
         finalizeReasoning();
         closeSegment();
         landAssistant(
-          `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
+          isStdio
+            ? t("Demo reply — %{name} prompt failed (%{reason}).", {
+                name: stdioLabel,
+                reason: errorText(e),
+              })
+            : `Demo reply — OpenCode prompt failed (${errorText(e)}).`,
           "failed",
         );
         autoTitle();
@@ -797,7 +905,26 @@ function App() {
     }
     clearAtts();
     const steerModel = modelPrefs().models[threadId] ?? null;
-    if (steerModel?.providerID === "replay" || !isServerV2()) {
+    const steerPid = steerModel?.providerID;
+    if (
+      steerPid === "claudeAgent" ||
+      steerPid === "codex" ||
+      isAcpProviderID(steerPid)
+    ) {
+      // Stdio transports run one turn at a time per session: hold the
+      // follow-up as a queued chip until the running turn drains it.
+      const item: QueuedMessage = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        attachments: atts,
+      };
+      queuedByThread.set({
+        ...queuedByThread(),
+        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+      });
+      return;
+    }
+    if (steerPid === "replay" || steerPid === "pi" || !isServerV2()) {
       // Legacy concurrent-loop steer (replay provider / v1 transport).
       startTurn(threadId, text, atts);
       return;
@@ -870,6 +997,7 @@ function App() {
     }
     if (userIdx < 0) return;
     const userText = thread.messages[userIdx].text;
+    const userAttachments = thread.messages[userIdx].attachments ?? [];
     threads.set(
       threads().map((x) =>
         x.id === threadId
@@ -878,6 +1006,12 @@ function App() {
       ),
     );
     drafts.set({ ...drafts(), [threadId]: userText });
+    if (userAttachments.length) {
+      attachmentsByThread.set({
+        ...attachmentsByThread(),
+        [threadId]: userAttachments.map((a) => ({ ...a })),
+      });
+    }
   };
 
   const newThread = () => {
@@ -934,6 +1068,31 @@ function App() {
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
                 effortDisplay={appearance().effortDisplay}
+                scheme={appearance().mode === "dark" ? "dark" : appearance().mode === "light" ? "light" : colorScheme()}
+                effortLabel={(() => {
+                  const g = effortGlyphFor(
+                    catalogCache()?.providers
+                      .find((p) => p.id === (modelPrefs().models[selected().id]?.providerID ?? ""))
+                      ?.models.find(
+                        (m) => m.id === modelPrefs().models[selected().id]?.modelID,
+                      )?.efforts,
+                    modelPrefs().models[selected().id]?.effort,
+                  );
+                  if (g && "label" in g) return g.label;
+                  const lv = modelPrefs().models[selected().id]?.effort;
+                  return lv ? effortLabel(lv) : null;
+                })()}
+                effortBars={(() => {
+                  const g = effortGlyphFor(
+                    catalogCache()?.providers
+                      .find((p) => p.id === (modelPrefs().models[selected().id]?.providerID ?? ""))
+                      ?.models.find(
+                        (m) => m.id === modelPrefs().models[selected().id]?.modelID,
+                      )?.efforts,
+                    modelPrefs().models[selected().id]?.effort,
+                  );
+                  return g && "bars" in g ? g.bars : null;
+                })()}
                 renderMath={appearance().renderMath}
                 composerContext={appearance().composerContext}
                 diffText={diffText()}

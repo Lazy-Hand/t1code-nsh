@@ -1,7 +1,7 @@
-import { effect, keymap, Scroll, signal, Text, View, type JSX } from "nsh";
+import { colorScheme, effect, keymap, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
-import { Icon } from "./Icon";
+import { brandIconName, Icon } from "./Icon";
 import { probeProviderBinary, type ProviderProbe } from "./agent";
 import { Speech } from "nsh-extra";
 import {
@@ -16,6 +16,7 @@ import {
   type TranslationKey,
 } from "./i18n";
 import type { GeneralSettings, NotificationMode, ProviderDriverKind, ProviderInstance } from "./persistence";
+import { deriveAvailableInstanceId, deriveInstanceId, resolveWizardNavigation, validateInstanceId } from "./persistence";
 import { TerminalPane } from "./TerminalPane";
 
 const SWITCH_TRACK =
@@ -26,19 +27,33 @@ const SWITCH_THUMB =
 const KIND_BIN_NAMES: Record<string, string> = {
   opencode: "opencode",
   claude: "claude",
+  claudeAgent: "claude",
+  codex: "codex",
   pi: "pi",
+  antigravity: "agy",
+  fx: "fx",
+  kiro: "kiro-cli",
 };
 
 /** Shell line that signs in to a provider instance (env exported first). */
 function loginCommandFor(inst: ProviderInstance): string {
   const bin = inst.executable.trim() || KIND_BIN_NAMES[inst.driver] || "";
   if (!bin) return "";
+  const suffix =
+    inst.driver === "codex"
+      ? "login"
+      : inst.driver === "opencode" ||
+          inst.driver === "claudeAgent" ||
+          inst.driver === "pi"
+        ? "auth login"
+        : "";
+  if (!suffix) return "";
   const sq = (s: string) => `'${s.replace(/'/g, `'\''`)}'`;
   const prefix = inst.env
     .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
     .map((e) => `${e.name}=${sq(e.value)} `)
     .join("");
-  return `${prefix}${sq(bin)} auth login\n`;
+  return `${prefix}${sq(bin)} ${suffix}\n`;
 }
 
 
@@ -344,6 +359,391 @@ const NOTIFICATION_MODE_KEYS: Record<NotificationMode, TranslationKey> = {
   "notifications-and-sound": "Notifications with sound",
 };
 
+/**
+ * Add-provider wizard (original AddProviderInstanceDialog):
+ * Provider -> Identity -> Config steps in a modal. Instance id is
+ * derived from the label (deriveAvailableInstanceId, reserved
+ * codex/claudeAgent ids) and validated before leaving Identity.
+ * Deviations: no ACP registry search step (Custom covers a local
+ * executable), no environment scope (single device), no sign-in
+ * step inside the wizard (use Sign in on the detail pane),
+ * accent colors are theme presets instead of a custom picker.
+ */
+function AddProviderDialog(props: {
+  providers: ProviderInstance[];
+  onProvidersChange: (list: ProviderInstance[]) => void;
+  onClose: () => void;
+  onCreated: (id: string) => void;
+}) {
+  const FEATURED: { kind: ProviderDriverKind; label: string }[] = [
+    { kind: "opencode", label: "OpenCode" },
+    { kind: "claudeAgent", label: "Claude" },
+    { kind: "codex", label: "Codex" },
+    { kind: "pi", label: "Pi" },
+    { kind: "antigravity", label: "Antigravity" },
+    { kind: "fx", label: "fx" },
+    { kind: "kiro", label: "Kiro" },
+  ];
+  const step = signal(0);
+  const driver = signal<ProviderDriverKind>("opencode");
+  const label = signal("OpenCode");
+  const idOverride = signal<string | null>(null);
+  const accent = signal("");
+  const exe = signal("");
+  const agentId = signal("omp");
+  const launchArgs = signal("");
+  const envRows = signal<{ name: string; value: string }[]>([]);
+  const attempted = signal(false);
+  const showMore = signal(false);
+  const saving = signal(false);
+  const driverLabel = (k: ProviderDriverKind) =>
+    k === "opencode"
+      ? "OpenCode"
+      : k === "claudeAgent"
+        ? "Claude"
+        : k === "codex"
+          ? "Codex"
+          : k === "pi"
+            ? "Pi"
+            : k === "antigravity"
+              ? "Antigravity"
+              : k === "fx"
+                ? "fx"
+                : k === "kiro"
+                  ? "Kiro"
+                  : k === "acpRegistry"
+                    ? "ACP Registry"
+                    : t("Custom");
+  const existingIds = () =>
+    new Set(["codex", "claudeAgent", ...props.providers.map((p) => p.id)]);
+  const instanceId = () =>
+    idOverride() ??
+    deriveAvailableInstanceId(
+      (candidate) =>
+        candidate === driverLabel(driver())
+          ? driver()
+          : deriveInstanceId(driver(), candidate) || driver(),
+      label(),
+      existingIds(),
+    );
+  const idError = () => validateInstanceId(instanceId(), existingIds());
+  const idErrorText = () => {
+    const e = idError();
+    return e === "required"
+      ? t("Instance ID is required.")
+      : e === "too-long"
+        ? t("Instance ID must be 64 characters or fewer.")
+        : e === "pattern"
+          ? t("Instance ID must start with a letter and use only letters, digits, '-', or '_'.")
+          : e === "exists"
+            ? t("An instance named '%{id}' already exists.", { id: instanceId() })
+            : null;
+  };
+  const navigateTo = (target: number) => {
+    const r = resolveWizardNavigation(step(), target, 3, idError() !== null);
+    if (r.kind === "blocked") attempted.set(true);
+    step.set(r.step);
+  };
+  const selectDriver = (k: ProviderDriverKind) => {
+    driver.set(k);
+    label.set(driverLabel(k));
+    idOverride.set(null);
+    attempted.set(false);
+  };
+  const binaryDescription = () =>
+    driver() === "opencode"
+      ? t("Path to the OpenCode binary.")
+      : driver() === "pi"
+        ? t("Path to the Pi coding agent binary.")
+        : driver() === "claudeAgent"
+          ? t("Path to the Claude binary used by this instance.")
+          : driver() === "codex"
+            ? t("Path to the Codex binary.")
+            : driver() === "antigravity"
+              ? t("Path to the Antigravity (agy) binary.")
+              : driver() === "fx"
+                ? t("Path to the fx binary.")
+                : driver() === "kiro"
+                  ? t("Path to the Kiro CLI binary.")
+                  : driver() === "acpRegistry"
+                    ? t("Optional executable override for the ACP agent.")
+                    : t("The executable this instance uses.");
+  const create = () => {
+    if (saving()) return;
+    attempted.set(true);
+    if (idError()) return;
+    if (driver() === "custom" && !exe().trim()) return;
+    if (driver() === "acpRegistry" && !agentId().trim()) return;
+    saving.set(true);
+    const inst: ProviderInstance = {
+      id: instanceId(),
+      driver: driver(),
+      displayName: label().trim() || driverLabel(driver()),
+      executable: exe().trim(),
+      enabled: true,
+      usageAccess: null,
+      env: envRows().filter((e) => e.name.trim()),
+      ...(accent() ? { accentColor: accent() } : {}),
+      ...(launchArgs().trim() ? { launchArgs: launchArgs().trim() } : {}),
+      ...(driver() === "acpRegistry" && agentId().trim()
+        ? { agentId: agentId().trim() }
+        : {}),
+    };
+    props.onProvidersChange([...props.providers, inst]);
+    props.onCreated(inst.id);
+    props.onClose();
+  };
+  const stepLabels = [t("Provider"), t("Identity"), t("Config")];
+  const driverCard = (kind: ProviderDriverKind, name: string) => (
+    <Button
+      class={`w-[48%] flex-row items-center gap-3 rounded-lg border px-3 py-3 ${driver() === kind ? "border-primary bg-primary/10" : "border-border bg-card hover:bg-accent"}`}
+      accessibilityLabel={name}
+      onPress={() => selectDriver(kind)}
+    >
+      {brandIconName(kind) ? (
+        <Icon name={brandIconName(kind)!} size={20} />
+      ) : (
+        <Text class="text-sm font-bold text-muted-foreground">
+          {name.slice(0, 1)}
+        </Text>
+      )}
+      <Text class="flex-1 text-sm font-medium text-foreground">{name}</Text>
+      <View
+        class={`size-5 rounded-full items-center justify-center ${driver() === kind ? "bg-primary" : "border border-border"}`}
+      >
+        {driver() === kind ? <Icon name="check" size={12} color="#ffffff" /> : null}
+      </View>
+    </Button>
+  );
+  return (
+    <View class="w-[640px] max-w-[94%] h-[540px] max-h-[88%] bg-background border border-border rounded-xl shadow-xl flex-col overflow-hidden">
+      <View class="px-5 pt-4 pb-3 border-b border-border/60 gap-1">
+        <Text class="text-base font-semibold text-foreground">{t("Add provider")}</Text>
+        <Text class="text-xs text-muted-foreground">
+          {t("Add an account or configure a provider on %{environment}.", {
+            environment: t("this device"),
+          })}
+        </Text>
+        <View class="flex-row items-center gap-4 pt-2">
+          {stepLabels.map((s, i) => (
+            <Button
+              class="rounded-md px-1 py-0.5"
+              accessibilityLabel={s}
+              onPress={() => navigateTo(i)}
+            >
+              <Text
+                class={`text-xs ${step() === i ? "font-medium text-foreground" : "text-muted-foreground"}`}
+              >
+                {s}
+              </Text>
+            </Button>
+          ))}
+        </View>
+      </View>
+      <Scroll class="flex-1">
+        <View class="px-5 py-4 gap-4">
+          {step() === 0 ? (
+            <View class="gap-2">
+              <Text class="text-sm font-medium text-foreground">{t("Provider")}</Text>
+              <View class="flex-row flex-wrap gap-2">
+                {FEATURED.map((o) => driverCard(o.kind, o.label))}
+              </View>
+              <Button
+                class="flex-row items-center gap-1 self-start rounded-md px-1 py-0.5 hover:bg-accent"
+                accessibilityLabel={showMore() ? t("Show less") : t("Show more")}
+                onPress={() => showMore.set(!showMore())}
+              >
+                <Text class="text-xs text-muted-foreground">
+                  {showMore() ? t("Show less") : t("Show more")}
+                </Text>
+                <Icon name="chevron-down" size={13} color="#8e8e93" />
+              </Button>
+              {showMore() ? (
+                <View class="flex-row flex-wrap gap-2">
+                  {driverCard("acpRegistry", "ACP Registry")}
+                  {driverCard("custom", t("Custom"))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+          {step() === 1 ? (
+            <View class="border border-border rounded-xl px-4">
+              <SettingRow first label={t("Label")} description={t("Shown in the provider list.")}>
+                <Input
+                  value={label()}
+                  onChange={(e) => label.set(e.value)}
+                  onSubmit={() => navigateTo(2)}
+                  placeholder={t("e.g. Work")}
+                  accessibilityLabel={t("Label")}
+                  class="w-full text-sm"
+                />
+              </SettingRow>
+              <SettingRow label={t("Instance ID")} description={t("Letters, digits, '-', or '_'.")}>
+                <Input
+                  value={instanceId()}
+                  onChange={(e) => idOverride.set(e.value)}
+                  onSubmit={() => navigateTo(2)}
+                  accessibilityLabel={t("Instance ID")}
+                  class="w-full text-sm"
+                />
+              </SettingRow>
+              {attempted() && idErrorText() ? (
+                <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
+                  {idErrorText()}
+                </Text>
+              ) : null}
+              <SettingRow label={t("Accent color")} description={t("Optional marker shown in the picker.")}>
+                <View class="flex-row items-center gap-1.5">
+                  <Button
+                    class={`size-7 rounded-full border border-border items-center justify-center ${accent() === "" ? "bg-accent" : ""}`}
+                    accessibilityLabel={t("None")}
+                    onPress={() => accent.set("")}
+                  >
+                    <Icon name="x" size={12} color="#8e8e93" />
+                  </Button>
+                  {ACCENTS.map((a) => (
+                    <Button
+                      class={`size-7 rounded-full ${accent() === a.light ? "ring-2 ring-foreground/60" : ""}`}
+                      style={{ backgroundColor: a.light }}
+                      accessibilityLabel={a.label}
+                      onPress={() => accent.set(a.light)}
+                    >
+                      {accent() === a.light ? (
+                        <Icon name="check" size={12} color="#ffffff" />
+                      ) : null}
+                    </Button>
+                  ))}
+                </View>
+              </SettingRow>
+            </View>
+          ) : null}
+          {step() === 2 ? (
+            <View class="gap-3">
+              <View class="border border-border rounded-xl px-4">
+                <SettingRow first label={t("Binary path")} description={binaryDescription()}>
+                  <Input
+                    value={exe()}
+                    onChange={(e) => exe.set(e.value)}
+                    placeholder={KIND_BIN_NAMES[driver()] ?? ""}
+                    accessibilityLabel={t("Binary path")}
+                    class="w-full text-sm"
+                  />
+                </SettingRow>
+                {driver() === "custom" && attempted() && !exe().trim() ? (
+                  <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
+                    {t("Executable is required.")}
+                  </Text>
+                ) : null}
+                {driver() === "acpRegistry" ? (
+                  <SettingRow label={t("Agent ID")} description={t("ACP Registry agent identifier, e.g. omp.")}>
+                    <Input
+                      value={agentId()}
+                      onChange={(e) => agentId.set(e.value)}
+                      placeholder="omp"
+                      accessibilityLabel={t("Agent ID")}
+                      class="w-full text-sm"
+                    />
+                  </SettingRow>
+                ) : null}
+                {driver() === "acpRegistry" && attempted() && !agentId().trim() ? (
+                  <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
+                    {t("Agent ID is required.")}
+                  </Text>
+                ) : null}
+                {driver() !== "opencode" ? (
+                  <SettingRow label={t("Launch arguments")} description={t("Additional CLI arguments passed on session start.")}>
+                    <Input
+                      value={launchArgs()}
+                      onChange={(e) => launchArgs.set(e.value)}
+                      accessibilityLabel={t("Launch arguments")}
+                      class="w-full text-sm"
+                    />
+                  </SettingRow>
+                ) : null}
+              </View>
+              <View class="border border-border rounded-xl px-4 py-3 gap-2">
+                <Text class="text-sm font-medium text-foreground">
+                  {t("Environment variables")}
+                </Text>
+                {envRows().map((ev, idx) => (
+                  <View class="flex-row items-center gap-2">
+                    <Input
+                      value={ev.name}
+                      onChange={(e) =>
+                        envRows.set(envRows().map((x, xi) => (xi === idx ? { ...x, name: e.value } : x)))
+                      }
+                      placeholder="NAME"
+                      accessibilityLabel={t("Environment variables")}
+                      class="w-[140px] text-sm"
+                    />
+                    <Input
+                      value={ev.value}
+                      onChange={(e) =>
+                        envRows.set(envRows().map((x, xi) => (xi === idx ? { ...x, value: e.value } : x)))
+                      }
+                      accessibilityLabel={t("Environment variables")}
+                      class="flex-1 text-sm"
+                    />
+                    <Button
+                      class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Delete provider")}
+                      onPress={() => envRows.set(envRows().filter((_, xi) => xi !== idx))}
+                    >
+                      <Icon name="x" size={14} />
+                    </Button>
+                  </View>
+                ))}
+                <Button
+                  class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
+                  accessibilityLabel={t("Add variable")}
+                  onPress={() => envRows.set([...envRows(), { name: "", value: "" }])}
+                >
+                  <Icon name="plus" size={13} />
+                  <Text class="text-xs text-foreground">{t("Add variable")}</Text>
+                </Button>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </Scroll>
+      <View class="flex-row items-center gap-2 px-5 py-3 border-t border-border">
+        <Button
+          class={`h-8 items-center justify-center rounded-md px-3 ${step() === 0 ? "hover:bg-accent" : "border border-border hover:bg-accent"}`}
+          accessibilityLabel={step() === 0 ? t("Cancel") : t("Back")}
+          onPress={() => {
+            if (step() === 0) props.onClose();
+            else step.set(step() - 1);
+          }}
+        >
+          <Text class="text-sm text-muted-foreground">
+            {step() === 0 ? t("Cancel") : t("Back")}
+          </Text>
+        </Button>
+        <View class="flex-1" />
+        {step() < 2 ? (
+          <Button
+            class="h-8 items-center justify-center rounded-md bg-primary px-4"
+            accessibilityLabel={t("Next")}
+            onPress={() => navigateTo(step() + 1)}
+          >
+            <Text class="text-sm text-primary-foreground">{t("Next")}</Text>
+          </Button>
+        ) : (
+          <Button
+            class="h-8 items-center justify-center rounded-md bg-primary px-4"
+            accessibilityLabel={saving() ? t("Adding...") : t("Add instance")}
+            onPress={create}
+          >
+            <Text class="text-sm text-primary-foreground">
+              {saving() ? t("Adding...") : t("Add instance")}
+            </Text>
+          </Button>
+        )}
+      </View>
+    </View>
+  );
+}
+
 function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
   const permMsg = signal<string | null>(null);
@@ -413,9 +813,6 @@ function SettingsContent(props: SettingsContentProps) {
   // Providers page: instance selection, CLI probes, add form.
   const selectedProvider = signal("opencode");
   const addingProvider = signal(false);
-  const addName = signal("");
-  const addKind = signal<string>("claude");
-  const addExe = signal("");
   const deleteArmed = signal(false);
   const exeDraft = signal("");
   const probes = signal<Record<string, ProviderProbe>>({});
@@ -424,7 +821,13 @@ function SettingsContent(props: SettingsContentProps) {
     for (const inst of props.providers) {
       const k = probeKey(inst);
       if (probes()[k]) continue;
-      void probeProviderBinary(inst.driver, inst.executable, inst.env)
+      void probeProviderBinary(
+        inst.driver,
+        inst.driver === "acpRegistry"
+          ? inst.executable || inst.agentId || ""
+          : inst.executable,
+        inst.env,
+      )
         .then((pr) => probes.set({ ...probes(), [k]: pr }))
         .catch(() =>
           probes.set({
@@ -911,7 +1314,7 @@ function SettingsContent(props: SettingsContentProps) {
               </SettingRow>
             </View>
            ) : section() === "providers" ? (
-            <View class="gap-3">
+            <View class="gap-3" style={{ position: "relative" }}>
               <View class="flex-row items-center gap-2">
                 <Text class="flex-1 text-base font-semibold text-foreground">
                   {t("Providers")}
@@ -939,10 +1342,25 @@ function SettingsContent(props: SettingsContentProps) {
                           addingProvider.set(false);
                         }}
                       >
-                        <View class="size-7 items-center justify-center rounded-md bg-muted shrink-0">
-                          <Text class="text-[11px] font-bold text-muted-foreground">
-                            {inst.displayName.slice(0, 1).toUpperCase()}
-                          </Text>
+                        <View
+                          class="size-7 items-center justify-center rounded-md bg-muted shrink-0"
+                          style={inst.accentColor ? { backgroundColor: inst.accentColor } : undefined}
+                        >
+                          {brandIconName(inst.driver) ? (
+                            <Icon
+                              name={brandIconName(inst.driver)!}
+                              size={16}
+                              scheme={
+                                props.settings.mode === "system"
+                                  ? colorScheme()
+                                  : props.settings.mode
+                              }
+                            />
+                          ) : (
+                            <Text class="text-[11px] font-bold text-muted-foreground">
+                              {inst.displayName.slice(0, 1).toUpperCase()}
+                            </Text>
+                          )}
                         </View>
                         <View class="flex-1 gap-0.5 min-w-0">
                           <View class="flex-row items-baseline gap-1.5">
@@ -986,107 +1404,7 @@ function SettingsContent(props: SettingsContentProps) {
                   </Button>
                 </View>
                 <View class="flex-1 min-w-0 gap-3">
-                  {addingProvider() ? (
-                    <View class="border border-border rounded-xl px-4 gap-0">
-                      <SettingRow first label={t("Display name")} description="">
-                        <Input
-                          value={addName()}
-                          onChange={(e) => addName.set(e.value)}
-                          placeholder={t("Name")}
-                          accessibilityLabel={t("Display name")}
-                          class="w-full text-sm"
-                        />
-                      </SettingRow>
-                      <SettingRow label={t("Driver")} description="">
-                        <Select
-                          class="w-full"
-                          placement="bottom"
-                          align="end"
-                          cover={false}
-                          popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
-                          listClass="max-h-[320px]"
-                          itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
-                          trigger={
-                            <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-                              <Text class="flex-1 text-sm text-foreground">
-                                {addKind() === "opencode"
-                                  ? "OpenCode"
-                                  : addKind() === "claude"
-                                    ? "Claude Code"
-                                    : addKind() === "pi"
-                                      ? "Pi"
-                                      : t("Custom")}
-                              </Text>
-                              <Icon name="chevron-down" size={14} />
-                            </View>
-                          }
-                          value={addKind()}
-                          onChange={(e) => {
-                            if (e.value) addKind.set(e.value);
-                          }}
-                          items={[
-                            { value: "opencode", title: "OpenCode" },
-                            { value: "claude", title: "Claude Code" },
-                            { value: "pi", title: "Pi" },
-                            { value: "custom", title: t("Custom") },
-                          ]}
-                          accessibilityLabel={t("Driver")}
-                        />
-                      </SettingRow>
-                      <SettingRow label={t("Executable path")} description={t("The executable this instance uses.")}>
-                        <Input
-                          value={addExe()}
-                          onChange={(e) => addExe.set(e.value)}
-                          placeholder={KIND_BIN_NAMES[addKind()] ?? ""}
-                          accessibilityLabel={t("Executable path")}
-                          class="w-full text-sm"
-                        />
-                      </SettingRow>
-                      <View class="flex-row gap-2 py-3">
-                        <Button
-                          class="h-8 items-center justify-center rounded-md bg-primary px-4"
-                          accessibilityLabel={t("Save")}
-                          onPress={() => {
-                            const kind = addKind() as ProviderDriverKind;
-                            const id = `${kind}-${Date.now().toString(36)}`;
-                            const fallbackName =
-                              kind === "opencode"
-                                ? "OpenCode"
-                                : kind === "claude"
-                                  ? "Claude Code"
-                                  : kind === "pi"
-                                    ? "Pi"
-                                    : kind;
-                            props.onProvidersChange([
-                              ...props.providers,
-                              {
-                                id,
-                                driver: kind,
-                                displayName: addName().trim() || fallbackName,
-                                executable: addExe().trim(),
-                                enabled: true,
-                                usageAccess: null,
-                                env: [],
-                              },
-                            ]);
-                            selectedProvider.set(id);
-                            addingProvider.set(false);
-                            addName.set("");
-                            addExe.set("");
-                          }}
-                        >
-                          <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
-                        </Button>
-                        <Button
-                          class="h-8 items-center justify-center rounded-md border border-border px-4 hover:bg-accent"
-                          accessibilityLabel={t("Cancel")}
-                          onPress={() => addingProvider.set(false)}
-                        >
-                          <Text class="text-sm text-foreground">{t("Cancel")}</Text>
-                        </Button>
-                      </View>
-                    </View>
-                  ) : selectedInstance() ? (
+                  {selectedInstance() ? (
                     <View class="gap-3">
                       <View class="border border-border rounded-xl px-4">
                         <SettingRow first label={t("Status")} description={providerStatus(selectedInstance()!)}>
@@ -1252,6 +1570,19 @@ function SettingsContent(props: SettingsContentProps) {
                   ) : null}
                 </View>
               </View>
+              {addingProvider() ? (
+                <View
+                  class="items-center justify-start pt-10 bg-black/40"
+                  style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 40 }}
+                >
+                  <AddProviderDialog
+                    providers={props.providers}
+                    onProvidersChange={props.onProvidersChange}
+                    onClose={() => addingProvider.set(false)}
+                    onCreated={(id) => selectedProvider.set(id)}
+                  />
+                </View>
+              ) : null}
             </View>
           ) : section() === "keybindings" ? (
             <View class="gap-3">

@@ -605,3 +605,196 @@ streaming verified by the user via nsh run.
   via the granted login shell; account select has
   only Provider default (no multi-account store);
   delete has no server sync (local only).
+  Follow-up (provider mainline: Pi transport): pi
+  is now a working chat provider alongside OpenCode
+  and Replay. Per packages/provider-pi rpc.ts:
+  one long-lived `pi --mode rpc` child per thread
+  (login-shell wrapper with instance env), JSONL
+  requests (prompt, set_model via resolvePiModelPair
+  on get_available_models pairs, compact, abort),
+  events mapped to the timeline (message_update
+  text/thinking deltas -> cumulative onText/
+  onReasoning, tool_execution_* -> tool rows via
+  piToolPartFromEvent, agent_end resolves,
+  assistant errorMessage rejects). /compact maps to
+  the RPC compact request. Catalog: pi models merged
+  from `pi --list-models` (parsePiListModels) into
+  fetchModelCatalog (fire-and-forget after the
+  OpenCode catalog, also on the offline path);
+  picker selection providerID "pi", modelID
+  "{provider}/{id}". App no longer gates pi turns
+  on OpenCode serve availability (spawn failure
+  degrades to the demo row with reason, as elsewhere).
+  Verified by a protocol probe over the same
+  login-shell spawn (get_state/get_available_models/
+  set_model/prompt -> agent_end, ~23s mostly model
+  latency) and a macOS picker screenshot showing
+  the Pi rail with real models; a live-chat suite
+  test was not kept because the 30s test cap is
+  below model latency under the test host.
+  Deviations: pi tools run without approval gating
+  (extension_ui requests ignored; original adapter
+  maps some to approvals); subagent/background/
+  compaction items not mapped (compaction_end
+  ignored beyond the compact command); one pi
+  process per thread kept for the app lifetime (no
+  idle reaping); catalog pi entry uses command
+  resolution, not a custom instance executable
+  path (session spawn does use instance
+  executable/env).
+  Follow-up (model picker reasoning effort): models
+  that list reasoning levels now expose them in the
+  picker, per the original trait system
+  (ComposerModelEffort/ComposerEffortColumn,
+  descriptor label "Reasoning" for OpenCode;
+  status.ts openCodeVariantDescriptors prepends a
+  Default choice and labels levels via
+  reasoningVariantLabel, xhigh = "Extra High").
+  Catalog: v2 models carry efforts=["default",
+  ...variant ids] from /api/model variants; v1
+  parse reads a variants array defensively; Pi
+  entries come from RPC get_available_models
+  thinkingLevelMap (canonical Pi order, non-null
+  only; --list-models table as fallback without
+  levels). Picker: Reasoning section under the
+  list for the hovered/selected model ("No effort
+  levels" when none), Default first for OpenCode;
+  choosing a level selects that model+effort and
+  closes. Selection persists effort in modelPrefs.
+  Composer shows the level label (label mode) or
+  filled bars (bars mode) via effortGlyphFor, a
+  port of resolveEffortGlyph (max/default/ultra/
+  ultracode are named labels; off-first lists count
+  from the off level). Sending: v2 model ref gets
+  variant when the level is listed for the model
+  (adapter modelRef guard); v1 prompt payloads get
+  top-level variant; Pi sends set_thinking_level
+  after set_model when the level is a known Pi
+  level. Deviations: picker effort UI is the footer
+  segmented bar bound to the selected model's
+  traits (original ComposerEffortBar; hover does
+  not change it — ModelPickerContent picks a
+  highlighted model before moving focus there);
+  the legacy side-column variant
+  (ComposerEffortColumn, test-only in the original)
+  is not reproduced; model selection does not close
+  the picker (original handleModelSelect never
+  closes; NSH closes via X/trigger toggle only — no
+  outside-press dismissal yet);
+  switching models resets effort (original traits
+  are per-model selections); v1 catalog efforts
+  only when the payload carries variants; no
+  Default reset to a Pi baseline level (Pi default
+  choice omitted, unset = session default).
+  Follow-up (provider brand logos): provider
+  surfaces show brand marks like the original's
+  ProviderInstanceIcon (bundled Icons.tsx marks +
+  per-package client icons with light/dark fills).
+  NSH: BRAND_ICONS in src/Icon.tsx with verbatim
+  paths/fills — OpenCode (provider-opencode
+  client.ts: frame #211E1E/#F1ECEC, inner
+  #CFCECD/#4B4646), Pi (provider-pi client.ts:
+  #0F0F0F/#F5F5F5, evenodd), Claude (Icons.tsx
+  ClaudeAI, #d97757), Anthropic (Icons.tsx A mark,
+  black/white), OpenAI (Icons.tsx knot,
+  black/white). brandIconName maps driver kinds
+  and catalog provider ids (opencode-go ->
+  OpenCode). Used in the model picker rail + rows,
+  Providers settings list, and the composer chip
+  (replacing the generic asterisk when the
+  selection's provider has a brand). Scheme comes
+  from the appearance setting resolved at the App
+  layer, not colorScheme() alone (host scheme does
+  not follow setTheme overrides — verified dark-mode
+  fills were wrong until threaded through).
+  Deviations: Antigravity (PNG data-URL asset) and
+  other ACP-registry agent logos not bundled
+  (initial-letter fallback); instance accent colors
+  and logo badges from the original not reproduced.
+  Follow-up (provider mainline: Add Provider wizard):
+  the inline add form is replaced by the original's
+  modal wizard (AddProviderInstanceDialog +
+  AddProviderInstanceDialog.logic): Provider ->
+  Identity -> Config steps with step-header
+  navigation gated by instance-id validation
+  (resolveWizardNavigation ported to persistence.ts
+  with deriveInstanceId/deriveAvailableInstanceId/
+  validateInstanceId; reserved ids codex/
+  claudeAgent). Step 1 picks a driver from brand
+  cards (featured drivers; Custom under Show more).
+  Step 2 Identity: Label (prefilled with the driver
+  label), derived Instance ID (editable override,
+  errors shown after a blocked advance), Accent
+  color (theme preset swatches; stored on the
+  instance and used as its list tile background).
+  Step 3 Config: Binary path (per-driver original
+  descriptions; honored by serve override/probes/
+  login), Pi Launch arguments (appended to the RPC
+  spawn), Environment variables editor; Custom
+  requires an executable. Create persists
+  enabled:true and selects the new instance.
+  Deviations: no ACP Registry search step (Custom
+  covers a local executable); no environment
+  scope (single device); no in-wizard sign-in step
+  (Sign in lives on the detail pane; Codex's direct
+  sign-in shortcut has no NSH equivalent yet); no
+  serverUrl/serverPassword/claude-home fields
+  (not honored by NSH transports); accent colors
+  are theme presets, not the original custom color
+  picker; step summaries simplified to labels.
+- Follow-up (provider mainline: stdio transports — ACP/Codex/Claude):
+  the remaining driver kinds gain real chat transports. Driver slugs
+  now mirror contracts model.ts (codex, claudeAgent, cursor, grok, fx,
+  kiro, muse, pi, acpRegistry, opencode, antigravity; legacy NSH
+  "claude" migrates to claudeAgent on parse) and default instances are
+  seeded for opencode/claudeAgent/codex/pi/antigravity/fx/kiro plus an
+  acpRegistry "omp" instance (deviation: seeded enabled, contracts
+  defaults several disabled — users can toggle in Providers).
+  ACP (provider-acp AcpSessionRuntime shapes; fx \`fx acp\`, kiro
+  \`kiro-cli acp --agent-engine=v3 --auth-method=cli\`, antigravity
+  \`agy acp\`): initialize (protocolVersion 2, fs/terminal caps false),
+  session/new, session/prompt, model learning from session/new
+  (availableModels or model configOption, persisted
+  t1code-nsh.acp-models.v1 and merged into the picker catalog),
+  session/set_model / set_config_option, fx mode mapping
+  (ask/auto/full-access), session/request_permission → approval card
+  (option kinds allow_once/always/reject mapped; auto modes
+  auto-answer), session/cancel on stop. Codex (effect-codex-app-server
+  NDJSON framing + generated schema; CodexAdapterV2 defaults):
+  initialize + initialized, thread/start, turn/start with per-mode
+  approvalPolicy/sandboxPolicy (untrusted+readOnly / on-request+
+  workspaceWrite / full-access granular+dangerFullAccess),
+  item/agentMessage/delta + reasoning deltas, item started/completed
+  tool parts, the three requestApproval reverse requests, bare
+  /compact via thread/compact/start, turn/interrupt on stop, catalog
+  via live model/list with static fallback. Claude (ClaudeAdapterV2 +
+  Agent SDK spawn shape): long-lived stream-json child with
+  --permission-prompt-tool=stdio; can_use_tool control requests map
+  to the approval card (allow with updatedInput / deny), text/
+  thinking deltas stream, tool_use/tool_result become tool rows,
+  --resume respawns on model/effort/mode change, interrupt on stop
+  with an 8s grace kill. Wizard gains Codex/Antigravity/fx/Kiro/
+  ACP Registry (Agent ID field) cards; probes cover codex login
+  status; catalog merges Claude aliases + Codex + ACP seeds/learned
+  models even offline. Steer on stdio transports queues a chip
+  (one turn at a time per session) instead of concurrent loops.
+  Verified: headless 30/30 App.test (incl. pure-helper suite for all
+  three transports); wire shapes probe-verified against the real
+  binaries with standalone NDJSON probes (agy 1.5.27 ACP turn +
+  omp 19.4.9 ACP turn over configOptions models; claude 2.1.337
+  stream-json text turn and a permission-gated Write approved via
+  control_response that really landed on disk). The NSH test host
+  blocks process spawn even with --target macos (run and spawn both
+  ERR_FEATURE_UNAVAILABLE), so in-app live turns remain a manual
+  \`nsh run\` check, same as prior milestones.
+  Deviations: cursor/grok/muse driver kinds register/probe but have
+  no transport (Muse custom protocol and Cursor SDK not ported);
+  ACP Registry distribution download/install not supported (network
+  is loopback-only) — only locally-verified specs ship (omp,
+  antigravity-acp) plus explicit instance executables for other
+  agentIds; ACP plan/available_commands/usage updates have no NSH
+  surface; Codex permissions approval echoes the requested profile;
+  Claude AskUserQuestion gets a generic deny (no question UI);
+  stdio native session ids are in-memory only (no cross-restart
+  resume except Claude within a run); antigravity/fx/kiro probes
+  are version-only (no stable auth-status command wired).

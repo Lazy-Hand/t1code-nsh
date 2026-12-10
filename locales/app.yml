@@ -938,3 +938,168 @@ _version: 2
 "Name":
   en: "Name"
   zh: "名称"
+"Pi · connected":
+  en: "Pi · connected"
+  zh: "Pi · 已连接"
+"Reasoning":
+  en: "Reasoning"
+  zh: "推理"
+"No effort levels":
+  en: "No effort levels"
+  zh: "没有可选的推理强度"
+"Provider":
+  en: "Provider"
+  zh: "提供方"
+"Identity":
+  en: "Identity"
+  zh: "标识"
+"Config":
+  en: "Config"
+  zh: "配置"
+"Add an account or configure a provider on %{environment}.":
+  en: "Add an account or configure a provider on %{environment}."
+  zh: "在%{environment}上添加账户或配置提供方。"
+"Shown in the provider list.":
+  en: "Shown in the provider list."
+  zh: "显示在提供方列表中。"
+"Instance ID":
+  en: "Instance ID"
+  zh: "实例 ID"
+"Letters, digits, '-', or '_'.":
+  en: "Letters, digits, '-', or '_'."
+  zh: "字母、数字、“-”或“_”。"
+"Instance ID is required.":
+  en: "Instance ID is required."
+  zh: "请输入实例 ID。"
+"Instance ID must be 64 characters or fewer.":
+  en: "Instance ID must be 64 characters or fewer."
+  zh: "实例 ID 不能超过 64 个字符。"
+"Instance ID must start with a letter and use only letters, digits, '-', or '_'.":
+  en: "Instance ID must start with a letter and use only letters, digits, '-', or '_'."
+  zh: "实例 ID 必须以字母开头，只能包含字母、数字、“-”或“_”。"
+"An instance named '%{id}' already exists.":
+  en: "An instance named '%{id}' already exists."
+  zh: "名为 '%{id}' 的实例已存在。"
+"e.g. Work":
+  en: "e.g. Work"
+  zh: "例如：工作"
+"Label":
+  en: "Label"
+  zh: "标签"
+"Accent color":
+  en: "Accent color"
+  zh: "强调色"
+"Optional marker shown in the picker.":
+  en: "Optional marker shown in the picker."
+  zh: "选择器中显示的可选标记。"
+"Binary path":
+  en: "Binary path"
+  zh: "可执行文件路径"
+"Path to the OpenCode binary.":
+  en: "Path to the OpenCode binary."
+  zh: "OpenCode 可执行文件的路径。"
+"Path to the Pi coding agent binary.":
+  en: "Path to the Pi coding agent binary."
+  zh: "Pi 编码智能体可执行文件的路径。"
+"Path to the Claude binary used by this instance.":
+  en: "Path to the Claude binary used by this instance."
+  zh: "此实例使用的 Claude 可执行文件路径。"
+"Launch arguments":
+  en: "Launch arguments"
+  zh: "启动参数"
+"Additional CLI arguments passed to pi --mode rpc on session start.":
+  en: "Additional CLI arguments passed to pi --mode rpc on session start."
+  zh: "启动智能体会话时传给 pi --mode rpc 的额外 CLI 参数。"
+"Executable is required.":
+  en: "Executable is required."
+  zh: "请输入可执行文件。"
+"Next":
+  en: "Next"
+  zh: "下一步"
+"Back":
+  en: "Back"
+  zh: "返回"
+"Add instance":
+  en: "Add instance"
+  zh: "添加实例"
+"Adding...":
+  en: "Adding..."
+  zh: "正在添加…"
+"this device":
+  en: "this device"
+  zh: "此设备"
+"Show more":
+  en: "Show more"
+  zh: "显示更多"
+"Show less":
+  en: "Show less"
+  zh: "收起"
+"Ran %{count} command":
+  en: "Ran %{count} command"
+  zh: "运行了 %{count} 条命令"
+"Ran %{count} commands":
+  en: "Ran %{count} commands"
+  zh: "运行了 %{count} 条命令"
+"Read %{count} file":
+  en: "Read %{count} file"
+  zh: "读取了 %{count} 个文件"
+"Read %{count} files":
+  en: "Read %{count} files"
+  zh: "读取了 %{count} 个文件"
+"Changed %{count} file":
+  en: "Changed %{count} file"
+  zh: "修改了 %{count} 个文件"
+"Changed %{count} files":
+  en: "Changed %{count} files"
+  zh: "修改了 %{count} 个文件"
+"Searched code %{count} time":
+  en: "Searched code %{count} time"
+  zh: "搜索了代码 %{count} 次"
+"Searched code %{count} times":
+  en: "Searched code %{count} times"
+  zh: "搜索了代码 %{count} 次"
+"Used %{count} tool":
+  en: "Used %{count} tool"
+  zh: "使用了 %{count} 个工具"
+"Used %{count} tools":
+  en: "Used %{count} tools"
+  zh: "使用了 %{count} 个工具"
+"Performed %{count} other action":
+  en: "Performed %{count} other action"
+  zh: "还执行了 %{count} 项其他操作"
+"Performed %{count} other actions":
+  en: "Performed %{count} other actions"
+  zh: "还执行了 %{count} 项其他操作"
+"%{name} · connected":
+  en: "%{name} · connected"
+  zh: "%{name} · 已连接"
+"Demo reply — %{name} prompt failed (%{reason}).":
+  en: "Demo reply — %{name} prompt failed (%{reason})."
+  zh: "演示回复 — %{name} 提示失败（%{reason}）。"
+"Path to the Codex binary.":
+  en: "Path to the Codex binary."
+  zh: "Codex 二进制的路径。"
+"Path to the Antigravity (agy) binary.":
+  en: "Path to the Antigravity (agy) binary."
+  zh: "Antigravity (agy) 二进制的路径。"
+"Path to the fx binary.":
+  en: "Path to the fx binary."
+  zh: "fx 二进制的路径。"
+"Path to the Kiro CLI binary.":
+  en: "Path to the Kiro CLI binary."
+  zh: "Kiro CLI 二进制的路径。"
+"Optional executable override for the ACP agent.":
+  en: "Optional executable override for the ACP agent."
+  zh: "可选的 ACP 智能体可执行文件覆盖。"
+"Agent ID":
+  en: "Agent ID"
+  zh: "智能体 ID"
+"ACP Registry agent identifier, e.g. omp.":
+  en: "ACP Registry agent identifier, e.g. omp."
+  zh: "ACP Registry 智能体标识，例如 omp。"
+"Agent ID is required.":
+  en: "Agent ID is required."
+  zh: "必须填写智能体 ID。"
+"Additional CLI arguments passed on session start.":
+  en: "Additional CLI arguments passed on session start."
+  zh: "会话启动时额外传入的 CLI 参数。"

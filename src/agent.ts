@@ -258,7 +258,12 @@ export interface ProviderProbe {
 const KIND_BINS: Record<string, string> = {
   opencode: "opencode",
   claude: "claude",
+  claudeAgent: "claude",
+  codex: "codex",
   pi: "pi",
+  antigravity: "agy",
+  fx: "fx",
+  kiro: "kiro-cli",
 };
 
 /**
@@ -335,7 +340,7 @@ export async function probeProviderBinary(
   if (kind === "opencode") {
     const out = await runCli("auth list");
     if (out !== null) probe.authenticated = out.includes("stored");
-  } else if (kind === "claude") {
+  } else if (kind === "claude" || kind === "claudeAgent") {
     const out = await runCli("auth status");
     if (out) {
       try {
@@ -358,8 +363,505 @@ export async function probeProviderBinary(
       probe.authenticated = out.trim().length > 0;
       if (probe.authenticated) probe.authDetail = "pi";
     }
+  } else if (kind === "codex") {
+    const out = await runCli("login status");
+    if (out !== null) {
+      probe.authenticated = /logged in/i.test(out) && !/not logged/i.test(out);
+    }
   }
+  // antigravity/fx/kiro/acpRegistry: version-only probes (no cheap,
+  // stable auth-status command wired; status shows Enabled/Not installed).
   return probe;
+}
+
+// Pi provider transport (packages/provider-pi rpc.ts protocol): one
+// long-lived `pi --mode rpc` child per thread over a login-shell wrapper
+// (PATH + instance env), JSONL commands out, events in. Tool execution
+// is not approval-gated in this transport (deviation recorded in PLAN).
+interface PiSession {
+  child: ReturnType<typeof spawn>;
+  pending: Map<
+    string,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >;
+  listeners: Array<(ev: JsonRecord) => void>;
+  models: { provider: string; id: string }[] | null;
+  dead: boolean;
+}
+const piSessions = new Map<string, PiSession>();
+const PI_THINKING_LEVELS = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+const PI_THINKING_ORDER = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+let piRpcSeq = 0;
+
+function piSend(session: PiSession, record: JsonRecord): void {
+  try {
+    session.child.write(JSON.stringify(record) + "\n");
+  } catch {}
+}
+
+export function parsePiRpcLine(line: string): JsonRecord | null {
+  try {
+    return asRecord(JSON.parse(line.trim()));
+  } catch {
+    return null;
+  }
+}
+
+/** Port of findReportedPiModel/resolvePiModelSlug (provider-pi rpc.ts). */
+export function resolvePiModelPair(
+  slug: string,
+  models: { provider: string; id: string }[] | null,
+): { provider: string; modelId: string } | null {
+  if (models) {
+    for (const m of models) {
+      if (`${m.provider}/${m.id}` === slug)
+        return { provider: m.provider, modelId: m.id };
+    }
+  }
+  const i = slug.indexOf("/");
+  if (i <= 0 || i === slug.length - 1) return null;
+  return { provider: slug.slice(0, i), modelId: slug.slice(i + 1) };
+}
+
+/** Parse `pi --list-models` table rows (provider model context ...). */
+export function parsePiListModels(
+  text: string,
+): { provider: string; id: string }[] {
+  const out: { provider: string; id: string }[] = [];
+  for (const line of text.split("\n")) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 2 || cols[0] === "provider") continue;
+    out.push({ provider: cols[0], id: cols[1] });
+  }
+  return out;
+}
+
+function piContentText(content: unknown): string {
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((c) => {
+      const r = asRecord(c);
+      return r?.type === "text" && typeof r.text === "string" ? r.text : "";
+    })
+    .join("");
+}
+
+/** Map a pi tool_execution event to a timeline tool part. */
+export function piToolPartFromEvent(ev: JsonRecord): StreamToolPart | null {
+  const type = ev.type;
+  if (
+    type !== "tool_execution_start" &&
+    type !== "tool_execution_update" &&
+    type !== "tool_execution_end"
+  )
+    return null;
+  const id = typeof ev.toolCallId === "string" ? ev.toolCallId : null;
+  if (!id) return null;
+  const name = typeof ev.toolName === "string" ? ev.toolName : "tool";
+  const detail = toolInputDetail(ev.args);
+  const result = type === "tool_execution_end" ? ev.result : ev.partialResult;
+  const outputRaw = result ? piContentText(asRecord(result)?.content) : "";
+  const output =
+    outputRaw.length > 6000 ? outputRaw.slice(0, 6000) : outputRaw;
+  return {
+    id,
+    label: name,
+    tool: name,
+    text:
+      type === "tool_execution_end"
+        ? ev.isError === true
+          ? "failed"
+          : "completed"
+        : "running",
+    ...(detail ? { detail } : {}),
+    ...(output ? { output } : {}),
+  };
+}
+
+function piRequest(
+  session: PiSession,
+  record: JsonRecord,
+  timeoutMs = 30000,
+): Promise<unknown> {
+  const id = `ns${++piRpcSeq}-${Date.now().toString(36)}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.pending.delete(id);
+      reject(new Error(`pi rpc ${String(record.type)} timed out`));
+    }, timeoutMs);
+    session.pending.set(id, {
+      resolve: (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      reject: (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    });
+    piSend(session, { ...record, id });
+  });
+}
+
+async function ensurePiSession(
+  threadKey: string,
+  opts: StreamOptions,
+): Promise<PiSession> {
+  const existing = piSessions.get(threadKey);
+  if (existing && !existing.dead) return existing;
+  const bin = (opts.piExecutable ?? "").trim() || "pi";
+  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  const envPrefix = (opts.piEnv ?? [])
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => `export ${e.name}=${q(e.value)}; `)
+    .join("");
+  const home = safeHomedir();
+  const cwdRaw = opts.workspace ?? "";
+  const cwd = cwdRaw
+    ? cwdRaw === "~"
+      ? (home ?? undefined)
+      : cwdRaw.startsWith("~/") && home
+        ? `${home}/${cwdRaw.slice(2)}`
+        : cwdRaw
+    : undefined;
+  const launchArgs = (opts.piLaunchArgs ?? "").trim();
+  const child = spawn("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}`], {
+    stdin: "pipe",
+    lines: true,
+    ...(cwd ? { cwd } : {}),
+  });
+  const session: PiSession = {
+    child,
+    pending: new Map(),
+    listeners: [],
+    models: null,
+    dead: false,
+  };
+  piSessions.set(threadKey, session);
+  child.on("stdout", (line: string) => {
+    const ev = parsePiRpcLine(line);
+    if (!ev) return;
+    if (ev.type === "response" && typeof ev.id === "string") {
+      const p = session.pending.get(ev.id);
+      if (p) {
+        session.pending.delete(ev.id);
+        if (ev.success === false) {
+          p.reject(new Error(`pi rpc ${String(ev.command)} failed`));
+        } else {
+          p.resolve(ev.data);
+        }
+      }
+      return;
+    }
+    for (const fn of [...session.listeners]) {
+      try {
+        fn(ev);
+      } catch {}
+    }
+  });
+  child.on("exit", (r: { code?: number | null }) => {
+    session.dead = true;
+    piSessions.delete(threadKey);
+    const err = new Error(`pi exited (code ${r.code ?? "?"})`);
+    for (const p of session.pending.values()) p.reject(err);
+    session.pending.clear();
+  });
+  try {
+    const data = asRecord(
+      await piRequest(session, { type: "get_available_models" }),
+    );
+    const models = data?.models;
+    if (Array.isArray(models)) {
+      session.models = models
+        .map((m) => {
+          const r = asRecord(m);
+          return {
+            provider: typeof r?.provider === "string" ? r.provider : "",
+            id: typeof r?.id === "string" ? r.id : "",
+          };
+        })
+        .filter((m) => m.provider && m.id);
+    }
+  } catch {}
+  return session;
+}
+
+function waitPiAgentEnd(session: PiSession, ms: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const fn = (ev: JsonRecord) => {
+      if (ev.type === "agent_end") {
+        cleanup();
+        resolve();
+      }
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      session.listeners = session.listeners.filter((f) => f !== fn);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("pi agent_end timed out"));
+    }, ms);
+    session.listeners.push(fn);
+  });
+}
+
+async function piPromptStreaming(
+  threadKey: string,
+  text: string,
+  handlers: StreamHandlers,
+  opts: StreamOptions = {},
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const session = await ensurePiSession(threadKey, opts);
+  if (opts.model?.providerID === "pi" && opts.model.modelID) {
+    const pair = resolvePiModelPair(opts.model.modelID, session.models);
+    if (pair) {
+      await piRequest(session, {
+        type: "set_model",
+        provider: pair.provider,
+        modelId: pair.modelId,
+      }).catch(() => {});
+    }
+  }
+  const piEffort = opts.model?.effort;
+  if (
+    piEffort &&
+    piEffort !== "default" &&
+    PI_THINKING_LEVELS.has(piEffort)
+  ) {
+    await piRequest(session, {
+      type: "set_thinking_level",
+      level: piEffort,
+    }).catch(() => {});
+  }
+  const atts = opts.attachments ?? [];
+  const bareCmd = atts.length === 0 ? parseSlashCommand(text) : null;
+  if (bareCmd?.name === "compact") {
+    await piRequest(session, {
+      type: "compact",
+      ...(bareCmd.args ? { customInstructions: bareCmd.args } : {}),
+    }).catch(() => {});
+    await waitPiAgentEnd(session, 30000).catch(() => {});
+    return t("Conversation compacted");
+  }
+  let message = text;
+  const images: { type: string; data: string; mimeType: string }[] = [];
+  for (const a of atts) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
+      images.push({
+        type: "image",
+        data: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1),
+        mimeType: mime,
+      });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
+          : a.textContent;
+      message += `\n\n[Attached file: ${a.name}]\n${content}`;
+    }
+  }
+  const segments: string[] = [];
+  let curText = "";
+  let curThink = "";
+  let sawText = false;
+  let failure: string | null = null;
+  const emitText = () => {
+    const full = [...segments, ...(curText ? [curText] : [])].join("\n");
+    if (full) handlers.onText(full);
+  };
+  return await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const removeListener = () => {
+      session.listeners = session.listeners.filter((f) => f !== listener);
+    };
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      removeListener();
+      if (err) reject(err);
+      else resolve([...segments, ...(curText ? [curText] : [])].join("\n"));
+    };
+    const timer = setTimeout(() => {
+      piSend(session, { type: "abort" });
+      finish(new Error("pi streaming timed out waiting for the assistant reply"));
+    }, timeoutMs);
+    const listener = (ev: JsonRecord) => {
+      switch (ev.type) {
+        case "message_start": {
+          if (asRecord(ev.message)?.role === "assistant") {
+            curText = "";
+            curThink = "";
+          }
+          break;
+        }
+        case "message_update": {
+          const ame = asRecord(ev.assistantMessageEvent);
+          const d = typeof ame?.delta === "string" ? ame.delta : "";
+          if (ame?.type === "text_delta" && d) {
+            curText += d;
+            sawText = true;
+            emitText();
+          } else if (ame?.type === "thinking_delta" && d) {
+            curThink += d;
+            if (!sawText) handlers.onReasoning?.(curThink);
+          }
+          break;
+        }
+        case "message_end": {
+          const m = asRecord(ev.message);
+          if (m?.role === "assistant") {
+            const ft = piContentText(m.content);
+            if (ft) {
+              segments.push(ft);
+              curText = "";
+            }
+            if (typeof m.errorMessage === "string") failure = m.errorMessage;
+          }
+          break;
+        }
+        case "tool_execution_start":
+        case "tool_execution_update":
+        case "tool_execution_end": {
+          const part = piToolPartFromEvent(ev);
+          if (part) handlers.onTool(part);
+          break;
+        }
+        case "agent_end": {
+          finish(
+            failure && segments.length === 0 && !curText
+              ? new Error(failure)
+              : undefined,
+          );
+          break;
+        }
+      }
+    };
+    session.listeners.push(listener);
+    piRequest(session, {
+      type: "prompt",
+      message,
+      ...(images.length ? { images } : {}),
+    }).catch((e) => finish(e instanceof Error ? e : new Error(String(e))));
+  });
+}
+
+/** Pi models + thinking levels via a short-lived RPC discovery. */
+async function fetchPiModelsViaRpc(
+  path: string,
+): Promise<ProviderEntry["models"] | null> {
+  return await new Promise((resolve) => {
+    let done = false;
+    let child: ReturnType<typeof spawn> | null = null;
+    const finish = (v: ProviderEntry["models"] | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        child?.kill();
+      } catch {}
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), 20000);
+    try {
+      const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+      child = spawn("/bin/zsh", ["-ilc", `exec ${q(path)} --mode rpc`], {
+        stdin: "pipe",
+        lines: true,
+      });
+      child.on("stdout", (line: string) => {
+        const ev = parsePiRpcLine(line);
+        if (ev?.type !== "response" || ev.id !== "cat") return;
+        const models = asRecord(ev.data)?.models;
+        if (!Array.isArray(models)) {
+          finish(null);
+          return;
+        }
+        const out: ProviderEntry["models"] = [];
+        for (const m of models) {
+          const r = asRecord(m);
+          const provider = typeof r?.provider === "string" ? r.provider : "";
+          const id = typeof r?.id === "string" ? r.id : "";
+          if (!provider || !id) continue;
+          const map = asRecord(r?.thinkingLevelMap);
+          const efforts = PI_THINKING_ORDER.filter((lvl) => map?.[lvl] != null);
+          out.push({
+            id: `${provider}/${id}`,
+            label: typeof r?.name === "string" && r.name ? r.name : id,
+            ...(efforts.length ? { efforts } : {}),
+          });
+        }
+        finish(out.length ? out : null);
+      });
+      child.on("exit", () => finish(null));
+      child.write(JSON.stringify({ type: "get_available_models", id: "cat" }) + "\n");
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/** Pi catalog entry (merged into the picker): RPC discovery with a
+ * `pi --list-models` fallback (no thinking levels from the table). */
+export async function fetchPiCatalogEntry(): Promise<ProviderEntry | null> {
+  try {
+    const pr = await probeProviderBinary("pi", "", []);
+    if (!pr.path) return null;
+    const rpcModels = await fetchPiModelsViaRpc(pr.path);
+    if (rpcModels?.length) {
+      return { id: "pi", name: "Pi", models: rpcModels };
+    }
+    const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+    const out = await runQuiet(
+      "/bin/zsh",
+      ["-ilc", `exec ${q(pr.path)} --list-models`],
+      25000,
+    );
+    const models = parsePiListModels(out ?? "");
+    if (!models.length) return null;
+    return {
+      id: "pi",
+      name: "Pi",
+      models: models.map((m) => ({
+        id: `${m.provider}/${m.id}`,
+        label: m.id,
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function withPiProvider(
+  catalog: ModelCatalog,
+): Promise<ModelCatalog> {
+  const entry = await fetchPiCatalogEntry();
+  if (!entry) return catalog;
+  return {
+    ...catalog,
+    providers: [...catalog.providers.filter((p) => p.id !== "pi"), entry],
+    connected: [...catalog.connected.filter((c) => c !== "pi"), "pi"],
+  };
 }
 
 let ensureInFlight: Promise<AgentAvailability> | null = null;
@@ -499,6 +1001,1701 @@ export function errorText(e: unknown): string {
   return String(e);
 }
 
+// ---------------------------------------------------------------------------
+// Stdio transports: ACP (generic), Codex app-server, Claude stream-json.
+// Sources: packages/provider-acp (AcpSessionRuntime.ts initialize/session/
+// new/prompt shapes, clientCapabilities), provider-fx acpSupport.ts
+// (`fx acp`), provider-kiro acpSupport.ts KIRO_ACP_ARGS, provider-acp-
+// registry (agentId distributions; only locally-verified specs ship),
+// effect-codex-app-server (protocol.ts NDJSON framing, _generated schema),
+// ClaudeAdapterV2 + Agent SDK spawn args (--permission-prompt-tool=stdio
+// control protocol). Live-verified against agy 1.5.27 / omp 19.4.9 /
+// claude 2.1.337 with throwaway probes (see docs/PLAN.md).
+// ---------------------------------------------------------------------------
+
+function expandWorkspaceCwd(workspace?: string): string | undefined {
+  const raw = workspace ?? "";
+  if (!raw) return undefined;
+  const home = safeHomedir();
+  if (raw === "~") return home ?? undefined;
+  if (raw.startsWith("~/") && home) return `${home}/${raw.slice(2)}`;
+  return raw;
+}
+
+function shellEnvPrefix(env?: { name: string; value: string }[]): string {
+  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  return (env ?? [])
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => `export ${e.name}=${q(e.value)}; `)
+    .join("");
+}
+
+function spawnStdioShell(
+  bin: string,
+  args: string[],
+  inst: ProviderInstanceOptions | null | undefined,
+  workspace?: string,
+): ReturnType<typeof spawn> {
+  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  const parts = [q(bin), ...args];
+  const extra = (inst?.launchArgs ?? "").trim();
+  if (extra) parts.push(extra);
+  const cwd = expandWorkspaceCwd(workspace);
+  return spawn("/bin/zsh", ["-ilc", `${shellEnvPrefix(inst?.env)}exec ${parts.join(" ")}`], {
+    stdin: "pipe",
+    lines: true,
+    ...(cwd ? { cwd } : {}),
+  });
+}
+
+function instanceOf(opts: StreamOptions): ProviderInstanceOptions | null {
+  if (opts.providerInstance) return opts.providerInstance;
+  if (opts.piExecutable || opts.piEnv || opts.piLaunchArgs) {
+    return {
+      driver: "pi",
+      executable: opts.piExecutable ?? "",
+      env: opts.piEnv ?? [],
+      launchArgs: opts.piLaunchArgs,
+    };
+  }
+  return null;
+}
+
+/** Pending approval resolvers for the stdio transports, by permission id. */
+const acpPermPending = new Map<string, (reply: PermissionReply) => void>();
+const codexPermPending = new Map<string, (reply: PermissionReply) => void>();
+const claudePermPending = new Map<string, (reply: PermissionReply) => void>();
+
+// --- ACP transport ----------------------------------------------------------
+
+export function isAcpProviderID(providerID: string | undefined | null): boolean {
+  if (!providerID) return false;
+  return (
+    providerID === "fx" ||
+    providerID === "kiro" ||
+    providerID === "antigravity" ||
+    providerID === "custom" ||
+    providerID.startsWith("acp:")
+  );
+}
+
+interface AcpSpec {
+  bin: string;
+  args: string[];
+}
+
+/** Launch spec per ACP driver kind (sources cited at the section head). */
+export function acpSpecFor(
+  providerID: string,
+  inst: ProviderInstanceOptions | null,
+): AcpSpec | null {
+  const exe = (inst?.executable ?? "").trim();
+  switch (providerID) {
+    case "fx":
+      return { bin: exe || "fx", args: ["acp"] };
+    case "kiro":
+      return { bin: exe || "kiro-cli", args: ["acp", "--agent-engine=v3", "--auth-method=cli"] };
+    case "antigravity":
+      return { bin: exe || "agy", args: ["acp"] };
+    case "custom":
+      return exe ? { bin: exe, args: [] } : null;
+    default:
+      if (providerID.startsWith("acp:")) {
+        const agentId = providerID.slice(4) || inst?.agentId || "";
+        // Locally verified registry-agent launches only (probe-verified):
+        // omp (`omp acp`), antigravity-acp (`agy acp`). Other registry
+        // agents need their distribution download, which NSH cannot do
+        // (loopback-only network); an explicit instance executable works.
+        if (agentId === "omp") return { bin: exe || "omp", args: ["acp"] };
+        if (agentId === "antigravity" || agentId === "antigravity-acp") {
+          return { bin: exe || "agy", args: ["acp"] };
+        }
+        return exe ? { bin: exe, args: [] } : null;
+      }
+      return null;
+  }
+}
+
+/** Text of an ACP content block (or missing), for message chunks. */
+export function acpContentText(content: unknown): string {
+  const rec = asRecord(content);
+  if (!rec) return "";
+  if (rec.type === "text" && typeof rec.text === "string") return rec.text;
+  return "";
+}
+
+function acpToolDetail(rawInput: unknown): string | undefined {
+  const rec = asRecord(rawInput);
+  if (!rec) return typeof rawInput === "string" && rawInput ? rawInput.slice(0, 300) : undefined;
+  for (const key of ["command", "path", "file_path", "pattern", "query", "url"]) {
+    const v = rec[key];
+    if (typeof v === "string" && v) return v.slice(0, 300);
+  }
+  try {
+    const s = JSON.stringify(rec);
+    return s.length > 2 ? s.slice(0, 300) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Map an ACP tool_call/tool_call_update update to a timeline tool part. */
+export function acpToolPartFromUpdate(update: unknown): StreamToolPart | null {
+  const u = asRecord(update);
+  if (!u) return null;
+  const id = typeof u.toolCallId === "string" ? u.toolCallId : null;
+  if (!id) return null;
+  const kind = typeof u.kind === "string" ? u.kind : "";
+  const title =
+    typeof u.title === "string" && u.title ? u.title : kind || "tool";
+  const status = typeof u.status === "string" ? u.status : "pending";
+  const text =
+    status === "completed"
+      ? "completed"
+      : status === "failed"
+        ? "failed"
+        : "running";
+  const contentText = Array.isArray(u.content)
+    ? u.content
+        .map((c) => {
+          const rec = asRecord(c);
+          if (!rec) return "";
+          if (rec.type === "content") return acpContentText(rec.content);
+          if (rec.type === "diff" && typeof rec.path === "string") return rec.path;
+          return "";
+        })
+        .filter(Boolean)
+        .join("\n")
+    : "";
+  const detail = acpToolDetail(u.rawInput);
+  return {
+    id,
+    label: title,
+    tool: kind || undefined,
+    text,
+    ...(detail ? { detail } : {}),
+    ...(contentText ? { output: contentText.slice(0, 6000) } : {}),
+  };
+}
+
+interface AcpLearnedModel {
+  id: string;
+  label: string;
+}
+
+/** Models/config from a session/new (or load) result: models.availableModels
+ * (v1 style) or a configOptions entry with category "model" (v2 style). */
+export function parseAcpSessionModels(result: unknown): {
+  models: AcpLearnedModel[];
+  currentModelId: string | null;
+  configOptions: JsonRecord[];
+} {
+  const root = asRecord(result) ?? {};
+  const configOptions = Array.isArray(root.configOptions)
+    ? (root.configOptions.map((c) => asRecord(c)).filter(Boolean) as JsonRecord[])
+    : [];
+  const modelsBlock = asRecord(root.models);
+  const available = Array.isArray(modelsBlock?.availableModels)
+    ? modelsBlock.availableModels
+    : [];
+  const models: AcpLearnedModel[] = available
+    .map((m) => {
+      const r = asRecord(m);
+      const id =
+        typeof r?.modelId === "string" ? r.modelId : typeof r?.id === "string" ? r.id : "";
+      if (!id) return null;
+      return {
+        id,
+        label: typeof r?.name === "string" && r.name ? r.name : id,
+      };
+    })
+    .filter((x): x is AcpLearnedModel => x !== null);
+  let currentModelId =
+    typeof modelsBlock?.currentModelId === "string" ? modelsBlock.currentModelId : null;
+  const modelConfig = configOptions.find((c) => c.category === "model");
+  if (modelConfig) {
+    if (!currentModelId && typeof modelConfig.currentValue === "string") {
+      currentModelId = modelConfig.currentValue;
+    }
+    if (!models.length && Array.isArray(modelConfig.options)) {
+      for (const o of modelConfig.options) {
+        const r = asRecord(o);
+        const value = typeof r?.value === "string" ? r.value : typeof r?.id === "string" ? r.id : "";
+        if (value) {
+          models.push({
+            id: value,
+            label: typeof r?.name === "string" && r.name ? r.name : value,
+          });
+        }
+      }
+    }
+  }
+  return { models, currentModelId, configOptions };
+}
+
+const ACP_MODELS_STORAGE_KEY = "t1code-nsh.acp-models.v1";
+const acpLearnedModels = new Map<string, AcpLearnedModel[]>();
+
+function learnAcpModels(providerID: string, models: AcpLearnedModel[]): void {
+  if (!providerID || !models.length) return;
+  acpLearnedModels.set(providerID, models);
+  void (async () => {
+    try {
+      const all: Record<string, AcpLearnedModel[]> = {};
+      all[providerID] = models;
+      await Storage.setItem(ACP_MODELS_STORAGE_KEY, JSON.stringify(all));
+    } catch {}
+  })();
+}
+
+async function loadLearnedAcpModels(): Promise<Record<string, AcpLearnedModel[]>> {
+  try {
+    const raw = await Storage.getItem(ACP_MODELS_STORAGE_KEY);
+    if (!raw) return {};
+    const data = asRecord(JSON.parse(raw));
+    const out: Record<string, AcpLearnedModel[]> = {};
+    for (const [k, v] of Object.entries(data ?? {})) {
+      if (Array.isArray(v)) {
+        out[k] = v
+          .map((m) => {
+            const r = asRecord(m);
+            return typeof r?.id === "string" && r.id
+              ? { id: r.id, label: typeof r.label === "string" ? r.label : r.id }
+              : null;
+          })
+          .filter((x): x is AcpLearnedModel => x !== null);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+interface AcpPendingRequest {
+  resolve: (v: unknown) => void;
+  reject: (e: Error) => void;
+}
+
+interface AcpActiveTurn {
+  handlers: StreamHandlers;
+  mode: PermissionMode;
+  threadKey: string;
+}
+
+interface AcpSession {
+  child: ReturnType<typeof spawn>;
+  pending: Map<string | number, AcpPendingRequest>;
+  sessionId: string | null;
+  dead: boolean;
+  specKey: string;
+  providerID: string;
+  imageCapable: boolean;
+  modelConfigId: string | null;
+  modeConfigId: string | null;
+  configOptions: JsonRecord[];
+  activeTurn: AcpActiveTurn | null;
+  onUpdate: ((update: JsonRecord) => void) | null;
+}
+
+const acpSessions = new Map<string, AcpSession>();
+let acpRpcSeq = 0;
+
+function acpSend(session: AcpSession, record: JsonRecord): void {
+  try {
+    session.child.write(JSON.stringify(record) + "\n");
+  } catch {}
+}
+
+function acpRequest(
+  session: AcpSession,
+  method: string,
+  params: JsonRecord,
+  timeoutMs = 30000,
+): Promise<unknown> {
+  const id = ++acpRpcSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.pending.delete(id);
+      reject(new Error(`ACP ${method} timed out`));
+    }, timeoutMs);
+    session.pending.set(id, {
+      resolve: (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      reject: (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    });
+    acpSend(session, { jsonrpc: "2.0", id, method, params });
+  });
+}
+
+function acpRespond(session: AcpSession, id: string | number, result: unknown): void {
+  acpSend(session, { jsonrpc: "2.0", id, result });
+}
+
+function acpRespondError(
+  session: AcpSession,
+  id: string | number,
+  code: number,
+  message: string,
+): void {
+  acpSend(session, { jsonrpc: "2.0", id, error: { code, message } });
+}
+
+/** Reply choice → ACP permission optionId from the agent's offered options. */
+export function acpPermissionOptionId(
+  options: { optionId: string; kind: string }[],
+  reply: PermissionReply,
+): string | null {
+  const want =
+    reply === "once"
+      ? ["allow_once"]
+      : reply === "always"
+        ? ["allow_always", "allow_once"]
+        : ["reject_once", "reject_always"];
+  for (const kind of want) {
+    const hit = options.find((o) => o.kind === kind);
+    if (hit) return hit.optionId;
+  }
+  return null;
+}
+
+function handleAcpReverseRequest(
+  session: AcpSession,
+  threadKey: string,
+  method: string,
+  id: string | number,
+  params: JsonRecord,
+): void {
+  if (method === "session/request_permission") {
+    const toolCall = asRecord(params.toolCall) ?? {};
+    const toolCallId =
+      typeof toolCall.toolCallId === "string" && toolCall.toolCallId
+        ? toolCall.toolCallId
+        : `acp-perm-${++acpRpcSeq}`;
+    const optionsRaw = Array.isArray(params.options) ? params.options : [];
+    const options = optionsRaw
+      .map((o) => {
+        const r = asRecord(o);
+        return {
+          optionId: typeof r?.optionId === "string" ? r.optionId : "",
+          kind: typeof r?.kind === "string" ? r.kind : "",
+        };
+      })
+      .filter((o) => o.optionId);
+    const turn = session.activeTurn;
+    const replyNow = (reply: PermissionReply) => {
+      const optionId = acpPermissionOptionId(options, reply);
+      if (optionId) {
+        acpRespond(session, id, { outcome: { outcome: "selected", optionId } });
+      } else {
+        acpRespond(session, id, { outcome: { outcome: "cancelled" } });
+      }
+    };
+    const mode = turn?.mode ?? "supervised";
+    const kind = typeof toolCall.kind === "string" ? toolCall.kind : "";
+    if (mode === "full") {
+      replyNow("always");
+      return;
+    }
+    if (mode === "auto-edits" && kind !== "execute") {
+      replyNow("once");
+      return;
+    }
+    if (!turn?.handlers.onPermission) {
+      replyNow("reject");
+      return;
+    }
+    acpPermPending.set(toolCallId, replyNow);
+    const detail = acpToolDetail(toolCall.rawInput);
+    const locations = Array.isArray(toolCall.locations)
+      ? toolCall.locations
+          .map((l) => asRecord(l)?.path)
+          .filter((x): x is string => typeof x === "string")
+      : [];
+    turn.handlers.onPermission({
+      id: toolCallId,
+      sessionID: `acp:${threadKey}`,
+      permission:
+        typeof toolCall.title === "string" && toolCall.title
+          ? toolCall.title
+          : kind || "tool",
+      patterns: [...(detail ? [detail] : []), ...locations],
+    });
+    return;
+  }
+  // fs/* and terminal/* reverse requests: capabilities were declared
+  // false at initialize, so refuse like the original runtime does.
+  acpRespondError(session, id, -32601, `Method ${method} not supported by this client`);
+}
+
+async function ensureAcpSession(
+  threadKey: string,
+  providerID: string,
+  opts: StreamOptions,
+): Promise<AcpSession> {
+  const inst = instanceOf(opts);
+  const spec = acpSpecFor(providerID, inst);
+  if (!spec) {
+    throw new Error(
+      `No ACP launch spec for provider ${providerID} (set the instance executable or agentId)`,
+    );
+  }
+  const specKey = `${spec.bin} ${spec.args.join(" ")} ${inst?.agentId ?? ""}`;
+  const existing = acpSessions.get(threadKey);
+  if (existing && !existing.dead && existing.specKey === specKey && existing.sessionId) {
+    return existing;
+  }
+  if (existing && !existing.dead) {
+    try {
+      existing.child.kill();
+    } catch {}
+  }
+  const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace);
+  const session: AcpSession = {
+    child,
+    pending: new Map(),
+    sessionId: null,
+    dead: false,
+    specKey,
+    providerID,
+    imageCapable: true,
+    modelConfigId: null,
+    modeConfigId: null,
+    configOptions: [],
+    activeTurn: null,
+    onUpdate: null,
+  };
+  acpSessions.set(threadKey, session);
+  child.on("stdout", (line: string) => {
+    let msg: JsonRecord | null = null;
+    try {
+      msg = asRecord(JSON.parse(line.trim()));
+    } catch {
+      return;
+    }
+    if (!msg) return;
+    const id = msg.id as string | number | undefined;
+    const method = typeof msg.method === "string" ? msg.method : null;
+    if (method === "session/update") {
+      const params = asRecord(msg.params);
+      const update = asRecord(params?.update);
+      if (update && session.onUpdate) {
+        try {
+          session.onUpdate(update);
+        } catch {}
+      }
+      return;
+    }
+    if (method && id !== undefined) {
+      handleAcpReverseRequest(session, threadKey, method, id, asRecord(msg.params) ?? {});
+      return;
+    }
+    if (id !== undefined && session.pending.has(id)) {
+      const p = session.pending.get(id);
+      if (!p) return;
+      session.pending.delete(id);
+      const err = asRecord(msg.error);
+      if (err) {
+        const e = new Error(
+          typeof err.message === "string" ? err.message : `ACP error ${String(err.code ?? "")}`,
+        ) as Error & { code?: unknown };
+        e.code = err.code;
+        p.reject(e);
+      } else {
+        p.resolve(msg.result);
+      }
+    }
+  });
+  child.on("exit", (r: { code?: number | null }) => {
+    session.dead = true;
+    if (acpSessions.get(threadKey) === session) acpSessions.delete(threadKey);
+    const err = new Error(`ACP agent exited (code ${r.code ?? "?"})`);
+    for (const p of session.pending.values()) p.reject(err);
+    session.pending.clear();
+  });
+  const cwd = expandWorkspaceCwd(opts.workspace) ?? "";
+  const initResult = asRecord(
+    await acpRequest(session, "initialize", {
+      protocolVersion: 2,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        session: { notices: {}, compaction: {} },
+      },
+      clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+    }),
+  );
+  const promptCaps = asRecord(asRecord(initResult?.agentCapabilities)?.promptCapabilities);
+  session.imageCapable = promptCaps?.image !== false;
+  const authMethods = Array.isArray(initResult?.authMethods) ? initResult.authMethods : [];
+  const doNewSession = async (): Promise<unknown> => {
+    try {
+      return await acpRequest(session, "session/new", { cwd, mcpServers: [] });
+    } catch (e) {
+      const code = (e as Error & { code?: unknown }).code;
+      // -32000: authentication required → authenticate with the first
+      // agent-managed method, then retry once (AcpSessionRuntime policy).
+      if (code === -32000 || /auth/i.test((e as Error).message)) {
+        const method = authMethods
+          .map((m) => asRecord(m))
+          .find((m) => m && (m.type === undefined || m.type === "agent"));
+        const methodId = typeof method?.id === "string" ? method.id : null;
+        if (methodId) {
+          await acpRequest(session, "authenticate", { methodId });
+          return await acpRequest(session, "session/new", { cwd, mcpServers: [] });
+        }
+      }
+      throw e;
+    }
+  };
+  const created = asRecord(await doNewSession());
+  const sessionId = typeof created?.sessionId === "string" ? created.sessionId : null;
+  if (!sessionId) throw new Error("ACP agent did not return a sessionId");
+  session.sessionId = sessionId;
+  const learned = parseAcpSessionModels(created);
+  session.configOptions = learned.configOptions;
+  learnAcpModels(providerID, learned.models);
+  const modelConfig = learned.configOptions.find((c) => c.category === "model");
+  session.modelConfigId =
+    typeof modelConfig?.id === "string" ? modelConfig.id : null;
+  const modeConfig = learned.configOptions.find((c) => c.category === "mode");
+  session.modeConfigId = typeof modeConfig?.id === "string" ? modeConfig.id : null;
+  // Model selection: session/set_model when the agent advertises models,
+  // else the model config option (AcpSessionRuntime.setModel policy).
+  const wanted = opts.model?.modelID;
+  if (wanted && wanted !== "default" && learned.currentModelId !== wanted) {
+    try {
+      if (learned.models.length) {
+        await acpRequest(session, "session/set_model", { sessionId, modelId: wanted });
+      } else if (session.modelConfigId) {
+        await acpRequest(session, "session/set_config_option", {
+          sessionId,
+          configId: session.modelConfigId,
+          value: wanted,
+        });
+      }
+    } catch {}
+  }
+  // fx mode mapping (provider-fx fxSessionModeForPolicy): supervised runs
+  // "ask", auto-edits runs "auto", full runs "full-access" when advertised.
+  if (providerID === "fx" && session.modeConfigId) {
+    const mode =
+      opts.permissionMode === "full"
+        ? "full-access"
+        : opts.permissionMode === "auto-edits"
+          ? "auto"
+          : "ask";
+    try {
+      await acpRequest(session, "session/set_config_option", {
+        sessionId,
+        configId: session.modeConfigId,
+        value: mode,
+      });
+    } catch {}
+  }
+  return session;
+}
+
+async function acpPromptStreaming(
+  threadKey: string,
+  text: string,
+  handlers: StreamHandlers,
+  opts: StreamOptions,
+): Promise<string> {
+  const providerID = opts.model?.providerID ?? "custom";
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const session = await ensureAcpSession(threadKey, providerID, opts);
+  const sessionId = session.sessionId!;
+  const mode = opts.permissionMode ?? "supervised";
+  // Re-apply model if it changed since the session was created.
+  const wanted = opts.model?.modelID;
+  if (wanted && wanted !== "default") {
+    try {
+      if (session.modelConfigId) {
+        await acpRequest(session, "session/set_config_option", {
+          sessionId,
+          configId: session.modelConfigId,
+          value: wanted,
+        });
+      } else {
+        await acpRequest(session, "session/set_model", {
+          sessionId,
+          modelId: wanted,
+        });
+      }
+    } catch {}
+  }
+  let promptText = text;
+  const blocks: JsonRecord[] = [];
+  for (const a of opts.attachments ?? []) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl && session.imageCapable) {
+      blocks.push({
+        type: "image",
+        data: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1),
+        mimeType: a.mime,
+      });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
+          : a.textContent;
+      promptText += `\n\n[Attached file: ${a.name}]\n${content}`;
+    }
+  }
+  const segments = new Map<string, string>();
+  let thought = "";
+  const joinedText = () => [...segments.values()].join("\n");
+  const cancelled = () => stopRequested.has(threadKey);
+  session.activeTurn = { handlers, mode, threadKey };
+  session.onUpdate = (update) => {
+    const kind = typeof update.sessionUpdate === "string" ? update.sessionUpdate : "";
+    if (kind === "agent_message_chunk" || kind === "agent_message") {
+      const chunkText =
+        kind === "agent_message_chunk"
+          ? acpContentText(update.content)
+          : (Array.isArray(update.content) ? update.content : [])
+              .map((c) => acpContentText(c))
+              .join("");
+      if (chunkText) {
+        const mid =
+          typeof update.messageId === "string" && update.messageId
+            ? update.messageId
+            : "__main__";
+        segments.set(mid, (segments.get(mid) ?? "") + chunkText);
+        if (!cancelled()) handlers.onText(joinedText());
+      }
+    } else if (kind === "agent_thought_chunk" || kind === "agent_thought") {
+      const chunkText =
+        kind === "agent_thought_chunk"
+          ? acpContentText(update.content)
+          : (Array.isArray(update.content) ? update.content : [])
+              .map((c) => acpContentText(c))
+              .join("");
+      if (chunkText) {
+        thought += chunkText;
+        if (!cancelled()) handlers.onReasoning?.(thought);
+      }
+    } else if (kind === "tool_call" || kind === "tool_call_update") {
+      const part = acpToolPartFromUpdate(update);
+      if (part && !cancelled()) handlers.onTool(part);
+    }
+    // plan/usage/session_info/available_commands/config_option updates have
+    // no NSH surface yet (available commands feed no menu in this transport).
+  };
+  try {
+    const promptBlocks = [{ type: "text", text: promptText }, ...blocks];
+    const result = asRecord(
+      await acpRequest(
+        session,
+        "session/prompt",
+        { sessionId, prompt: promptBlocks },
+        timeoutMs,
+      ),
+    );
+    const stopReason = typeof result?.stopReason === "string" ? result.stopReason : "";
+    const out = joinedText();
+    if (!out && stopReason && stopReason !== "end_turn" && stopReason !== "cancelled") {
+      throw new Error(`ACP prompt ended with stopReason ${stopReason}`);
+    }
+    return out;
+  } finally {
+    session.onUpdate = null;
+    session.activeTurn = null;
+  }
+}
+
+function stopAcpSession(threadKey: string): boolean {
+  const session = acpSessions.get(threadKey);
+  if (!session || session.dead || !session.sessionId) return false;
+  acpSend(session, {
+    jsonrpc: "2.0",
+    method: "session/cancel",
+    params: { sessionId: session.sessionId },
+  });
+  return true;
+}
+
+// --- Codex app-server transport --------------------------------------------
+// One long-lived `codex app-server` child per thread (original shares one
+// per launch identity; NSH keeps it simpler per thread). NDJSON `{id,
+// method, params}` JSON-RPC: initialize → initialized → thread/start →
+// turn/start; reverse requests are the three requestApproval methods.
+
+export function codexApprovalDecision(reply: PermissionReply): string {
+  return reply === "always" ? "acceptForSession" : reply === "once" ? "accept" : "decline";
+}
+
+/** Runtime-mode defaults (CodexAdapterV2 codexRuntimeModeTurnDefaults). */
+export function codexTurnPolicy(mode: PermissionMode): {
+  approvalPolicy: unknown;
+  sandboxPolicy: unknown;
+} {
+  switch (mode) {
+    case "full":
+      return {
+        approvalPolicy: {
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        },
+        sandboxPolicy: { type: "dangerFullAccess" },
+      };
+    case "auto-edits":
+      return {
+        approvalPolicy: "on-request",
+        sandboxPolicy: { type: "workspaceWrite" },
+      };
+    default:
+      return {
+        approvalPolicy: "untrusted",
+        sandboxPolicy: { type: "readOnly" },
+      };
+  }
+}
+
+/** Parse a model/list response ({data:[{id,displayName,description,defaultReasoningEffort,supportedReasoningEfforts?}]}). */
+export function parseCodexModelList(payload: unknown): { id: string; label: string; efforts?: string[] }[] {
+  const root = asRecord(payload);
+  const data = Array.isArray(root?.data) ? root.data : [];
+  const out: { id: string; label: string; efforts?: string[] }[] = [];
+  for (const entry of data) {
+    const m = asRecord(entry);
+    const id = typeof m?.id === "string" ? m.id : typeof m?.model === "string" ? m.model : "";
+    if (!id || m?.hidden === true) continue;
+    const effortsRaw = Array.isArray(m?.supportedReasoningEfforts)
+      ? m.supportedReasoningEfforts
+      : [];
+    const efforts = effortsRaw
+      .map((e) => {
+        const r = asRecord(e);
+        return typeof r?.reasoningEffort === "string" ? r.reasoningEffort : typeof e === "string" ? e : "";
+      })
+      .filter(Boolean);
+    out.push({
+      id,
+      label: typeof m?.displayName === "string" && m.displayName ? m.displayName : id,
+      ...(efforts.length ? { efforts: ["default", ...efforts] } : {}),
+    });
+  }
+  return out;
+}
+
+/** Static Codex fallback when app-server model/list is unavailable. */
+export const CODEX_STATIC_MODELS = [
+  { id: "gpt-5-codex", label: "GPT-5 Codex" },
+  { id: "gpt-5", label: "GPT-5" },
+];
+
+interface CodexSession {
+  child: ReturnType<typeof spawn>;
+  pending: Map<string | number, AcpPendingRequest>;
+  threadId: string | null;
+  dead: boolean;
+  specKey: string;
+  activeTurn: AcpActiveTurn | null;
+  onNotification: ((method: string, params: JsonRecord) => void) | null;
+}
+
+const codexSessions = new Map<string, CodexSession>();
+let codexRpcSeq = 0;
+
+function codexSend(session: CodexSession, record: JsonRecord): void {
+  try {
+    session.child.write(JSON.stringify(record) + "\n");
+  } catch {}
+}
+
+function codexRequest(
+  session: CodexSession,
+  method: string,
+  params: JsonRecord,
+  timeoutMs = 30000,
+): Promise<unknown> {
+  const id = `nsx${++codexRpcSeq}-${Date.now().toString(36)}`;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.pending.delete(id);
+      reject(new Error(`codex ${method} timed out`));
+    }, timeoutMs);
+    session.pending.set(id, {
+      resolve: (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      reject: (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    });
+    codexSend(session, { id, method, params });
+  });
+}
+
+function handleCodexServerRequest(
+  session: CodexSession,
+  threadKey: string,
+  id: string | number,
+  method: string,
+  params: JsonRecord,
+): void {
+  const replyWith = (result: unknown) => codexSend(session, { id, result });
+  if (
+    method !== "item/commandExecution/requestApproval" &&
+    method !== "item/fileChange/requestApproval" &&
+    method !== "item/permissions/requestApproval"
+  ) {
+    codexSend(session, {
+      id,
+      error: { code: -32601, message: `Method ${method} not supported by this client` },
+    });
+    return;
+  }
+  const turn = session.activeTurn;
+  const itemId =
+    typeof params.itemId === "string" && params.itemId
+      ? params.itemId
+      : `codex-perm-${++codexRpcSeq}`;
+  const finish = (reply: PermissionReply) => {
+    if (method === "item/permissions/requestApproval") {
+      if (reply === "reject") {
+        replyWith({ permissions: {}, scope: "turn" });
+      } else {
+        replyWith({
+          permissions: asRecord(params.permissions) ?? {},
+          scope: reply === "always" ? "session" : "turn",
+        });
+      }
+      return;
+    }
+    // Command approvals accept only accept|decline in the schema union.
+    const decision =
+      method === "item/commandExecution/requestApproval"
+        ? reply === "reject"
+          ? "decline"
+          : "accept"
+        : codexApprovalDecision(reply);
+    replyWith({ decision });
+  };
+  const mode = turn?.mode ?? "supervised";
+  if (mode === "full") {
+    finish("always");
+    return;
+  }
+  if (!turn?.handlers.onPermission) {
+    finish("reject");
+    return;
+  }
+  codexPermPending.set(itemId, finish);
+  const pattern =
+    typeof params.command === "string"
+      ? params.command
+      : Array.isArray(params.changes)
+        ? params.changes
+            .map((c) => asRecord(c)?.path)
+            .filter((x): x is string => typeof x === "string")
+            .join(", ")
+        : typeof params.reason === "string"
+          ? params.reason
+          : "";
+  turn.handlers.onPermission({
+    id: itemId,
+    sessionID: `codex:${threadKey}`,
+    permission:
+      method === "item/commandExecution/requestApproval"
+        ? "bash"
+        : method === "item/fileChange/requestApproval"
+          ? "edit"
+          : "permissions",
+    patterns: pattern ? [pattern.slice(0, 300)] : [],
+  });
+}
+
+function codexToolPartFromItem(
+  item: JsonRecord,
+  phase: "started" | "completed",
+): StreamToolPart | null {
+  const type = typeof item.type === "string" ? item.type : "";
+  const id = typeof item.id === "string" ? item.id : null;
+  if (!id) return null;
+  const status = typeof item.status === "string" ? item.status : "";
+  const failed = status === "failed" || status === "declined";
+  const text =
+    phase === "completed" ? (failed ? "failed" : "completed") : "running";
+  if (type === "commandExecution") {
+    const command = typeof item.command === "string" ? item.command : "";
+    const output =
+      typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : "";
+    return {
+      id,
+      label: "Bash",
+      tool: "bash",
+      text,
+      ...(command ? { detail: command.slice(0, 300) } : {}),
+      ...(output ? { output: output.slice(0, 6000) } : {}),
+    };
+  }
+  if (type === "fileChange") {
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    const paths = changes
+      .map((c) => asRecord(c)?.path)
+      .filter((x): x is string => typeof x === "string");
+    return {
+      id,
+      label: "Edit",
+      tool: "edit",
+      text,
+      ...(paths.length ? { detail: paths.join(", ").slice(0, 300) } : {}),
+    };
+  }
+  if (type === "mcpToolCall") {
+    const server = typeof item.server === "string" ? item.server : "";
+    const tool = typeof item.tool === "string" ? item.tool : "";
+    return {
+      id,
+      label: tool || "MCP tool",
+      tool: tool || undefined,
+      text,
+      ...(server ? { detail: server } : {}),
+    };
+  }
+  if (type === "dynamicToolCall" || type === "toolCall") {
+    const name = typeof item.tool === "string" ? item.tool : "tool";
+    return { id, label: name, tool: name, text };
+  }
+  return null;
+}
+
+async function ensureCodexSession(
+  threadKey: string,
+  opts: StreamOptions,
+): Promise<CodexSession> {
+  const inst = instanceOf(opts);
+  const bin = (inst?.executable ?? "").trim() || "codex";
+  const specKey = `codex ${bin} ${inst?.launchArgs ?? ""}`;
+  const existing = codexSessions.get(threadKey);
+  if (existing && !existing.dead && existing.specKey === specKey && existing.threadId) {
+    return existing;
+  }
+  if (existing && !existing.dead) {
+    try {
+      existing.child.kill();
+    } catch {}
+  }
+  const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace);
+  const session: CodexSession = {
+    child,
+    pending: new Map(),
+    threadId: null,
+    dead: false,
+    specKey,
+    activeTurn: null,
+    onNotification: null,
+  };
+  codexSessions.set(threadKey, session);
+  child.on("stdout", (line: string) => {
+    let msg: JsonRecord | null = null;
+    try {
+      msg = asRecord(JSON.parse(line.trim()));
+    } catch {
+      return;
+    }
+    if (!msg) return;
+    const method = typeof msg.method === "string" ? msg.method : null;
+    const id = msg.id as string | number | undefined;
+    if (method && id !== undefined) {
+      handleCodexServerRequest(session, threadKey, id, method, asRecord(msg.params) ?? {});
+      return;
+    }
+    if (method) {
+      if (session.onNotification) {
+        try {
+          session.onNotification(method, asRecord(msg.params) ?? {});
+        } catch {}
+      }
+      return;
+    }
+    if (id !== undefined && session.pending.has(id)) {
+      const p = session.pending.get(id)!;
+      session.pending.delete(id);
+      const err = asRecord(msg.error);
+      if (err) {
+        p.reject(
+          new Error(
+            typeof err.message === "string" ? err.message : `codex error ${String(err.code ?? "")}`,
+          ),
+        );
+      } else {
+        p.resolve(msg.result);
+      }
+    }
+  });
+  child.on("exit", (r: { code?: number | null }) => {
+    session.dead = true;
+    if (codexSessions.get(threadKey) === session) codexSessions.delete(threadKey);
+    const err = new Error(`codex app-server exited (code ${r.code ?? "?"})`);
+    for (const p of session.pending.values()) p.reject(err);
+    session.pending.clear();
+  });
+  await codexRequest(
+    session,
+    "initialize",
+    {
+      clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+      capabilities: { experimentalApi: true, optOutNotificationMethods: ["turn/diff/updated"] },
+    },
+    30000,
+  ).catch(async (e) => {
+    if (/already initialized/i.test((e as Error).message)) return;
+    throw e;
+  });
+  codexSend(session, { method: "initialized", params: {} });
+  const cwd = expandWorkspaceCwd(opts.workspace);
+  const model = opts.model?.modelID;
+  const effort = opts.model?.effort;
+  const thread = asRecord(
+    await codexRequest(session, "thread/start", {
+      ...(cwd ? { cwd } : {}),
+      ...(model && model !== "default" ? { model } : {}),
+      ...(effort && effort !== "default"
+        ? { config: { model_reasoning_effort: effort } }
+        : {}),
+      threadSource: "user",
+    }),
+  );
+  const threadId =
+    typeof asRecord(thread?.thread)?.id === "string"
+      ? (asRecord(thread?.thread)?.id as string)
+      : null;
+  if (!threadId) throw new Error("codex thread/start did not return a thread id");
+  session.threadId = threadId;
+  return session;
+}
+
+async function codexPromptStreaming(
+  threadKey: string,
+  text: string,
+  handlers: StreamHandlers,
+  opts: StreamOptions,
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const session = await ensureCodexSession(threadKey, opts);
+  const threadId = session.threadId!;
+  const mode = opts.permissionMode ?? "supervised";
+  const cancelled = () => stopRequested.has(threadKey);
+  // Bare /compact → thread/compact/start (app-server RPC), no model turn.
+  if ((opts.attachments ?? []).length === 0 && parseSlashCommand(text)?.name === "compact") {
+    const done = new Promise<void>((resolve) => {
+      session.onNotification = (method) => {
+        if (method === "turn/completed" || method === "thread/compacted") resolve();
+      };
+    });
+    await codexRequest(session, "thread/compact/start", { threadId });
+    await Promise.race([done, delay(60000)]);
+    session.onNotification = null;
+    return t("Conversation compacted");
+  }
+  let promptText = text;
+  const input: JsonRecord[] = [];
+  for (const a of opts.attachments ?? []) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
+      input.push({ type: "image", url: a.dataUrl });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
+          : a.textContent;
+      promptText += `\n\n[Attached file: ${a.name}]\n${content}`;
+    }
+  }
+  input.unshift({ type: "text", text: promptText });
+  const segments = new Map<string, string>();
+  let thought = "";
+  const joinedText = () => [...segments.values()].join("\n");
+  session.activeTurn = { handlers, mode, threadKey };
+  const result = await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    const finish = (err: Error | null, value = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      session.onNotification = null;
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        codexRequest(session, "turn/interrupt", { threadId }).catch(() => {});
+      } catch {}
+      finish(new Error("codex turn timed out"));
+    }, timeoutMs);
+    session.onNotification = (method, params) => {
+      if (cancelled() && method !== "turn/completed") return;
+      const item = asRecord(params.item);
+      switch (method) {
+        case "item/agentMessage/delta": {
+          const delta = typeof params.delta === "string" ? params.delta : "";
+          const mid = typeof params.itemId === "string" ? params.itemId : "__main__";
+          if (delta) {
+            segments.set(mid, (segments.get(mid) ?? "") + delta);
+            handlers.onText(joinedText());
+          }
+          break;
+        }
+        case "item/reasoning/textDelta":
+        case "item/reasoning/summaryTextDelta": {
+          const delta = typeof params.delta === "string" ? params.delta : "";
+          if (delta) {
+            thought += delta;
+            handlers.onReasoning?.(thought);
+          }
+          break;
+        }
+        case "item/started": {
+          const part = item ? codexToolPartFromItem(item, "started") : null;
+          if (part) handlers.onTool(part);
+          break;
+        }
+        case "item/completed": {
+          if (!item) break;
+          const part = codexToolPartFromItem(item, "completed");
+          if (part) handlers.onTool(part);
+          if (item.type === "agentMessage" && typeof item.text === "string" && item.text) {
+            const mid = typeof item.id === "string" ? item.id : "__main__";
+            if (!segments.has(mid)) {
+              segments.set(mid, item.text);
+              handlers.onText(joinedText());
+            }
+          }
+          break;
+        }
+        case "error": {
+          const message =
+            typeof params.message === "string" ? params.message : "codex turn error";
+          finish(new Error(message));
+          break;
+        }
+        case "turn/completed": {
+          const turn = asRecord(params.turn);
+          const status = typeof turn?.status === "string" ? turn.status : "";
+          const errMsg = asRecord(turn?.error)?.message;
+          if (status === "failed" && typeof errMsg === "string") {
+            finish(new Error(errMsg));
+          } else {
+            finish(null, joinedText());
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    const policy = codexTurnPolicy(mode);
+    const model = opts.model?.modelID;
+    const effort = opts.model?.effort;
+    codexRequest(session, "turn/start", {
+      threadId,
+      input,
+      ...(expandWorkspaceCwd(opts.workspace)
+        ? { cwd: expandWorkspaceCwd(opts.workspace) }
+        : {}),
+      approvalPolicy: policy.approvalPolicy,
+      sandboxPolicy: policy.sandboxPolicy,
+      ...(model && model !== "default" ? { model } : {}),
+      ...(effort && effort !== "default" ? { effort } : {}),
+    }, timeoutMs).catch((e) => {
+      // turn/completed may still land; only fail if nothing streamed.
+      if (!settled) finish(e instanceof Error ? e : new Error(String(e)));
+    });
+  }).finally(() => {
+    session.activeTurn = null;
+  });
+  return result;
+}
+
+function stopCodexSession(threadKey: string): boolean {
+  const session = codexSessions.get(threadKey);
+  if (!session || session.dead || !session.threadId) return false;
+  void codexRequest(session, "turn/interrupt", { threadId: session.threadId }, 5000).catch(
+    () => {},
+  );
+  return true;
+}
+
+/** Best-effort live Codex catalog via a short-lived app-server model/list. */
+let codexCatalogCache: { id: string; label: string; efforts?: string[] }[] | null = null;
+async function fetchCodexModels(
+  inst: ProviderInstanceOptions | null,
+  workspace?: string,
+): Promise<{ id: string; label: string; efforts?: string[] }[]> {
+  if (codexCatalogCache) return codexCatalogCache;
+  const bin = (inst?.executable ?? "").trim() || "codex";
+  const child = spawnStdioShell(bin, ["app-server"], inst, workspace);
+  const pending = new Map<string, AcpPendingRequest>();
+  const send = (rec: JsonRecord) => {
+    try {
+      child.write(JSON.stringify(rec) + "\n");
+    } catch {}
+  };
+  child.on("exit", () => {
+    for (const p of pending.values()) p.reject(new Error("codex app-server exited"));
+    pending.clear();
+  });
+  child.on("stdout", (line: string) => {
+    let msg: JsonRecord | null = null;
+    try {
+      msg = asRecord(JSON.parse(line.trim()));
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.id !== "string") return;
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if (msg.error) p.reject(new Error("codex model/list failed"));
+    else p.resolve(msg.result);
+  });
+  const req = (id: string, method: string, params: JsonRecord) =>
+    new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`codex ${method} timed out`)), 20000);
+      pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      send({ id, method, params });
+    });
+  try {
+    await req("init", "initialize", {
+      clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+      capabilities: { experimentalApi: true },
+    });
+    send({ method: "initialized", params: {} });
+    const payload = await req("models", "model/list", { limit: 100 });
+    const models = parseCodexModelList(payload);
+    if (models.length) codexCatalogCache = models;
+    return models;
+  } catch {
+    return [];
+  } finally {
+    try {
+      child.kill();
+    } catch {}
+  }
+}
+
+// --- Claude stream-json transport -------------------------------------------
+// Long-lived `claude --input-format stream-json --output-format stream-json
+// --verbose --include-partial-messages --permission-prompt-tool=stdio` child
+// per thread (Agent SDK spawn shape). Approvals arrive as control_request
+// can_use_tool and are answered with control_response. Verified live
+// against claude 2.1.337 (stdio probe; see docs/PLAN.md).
+
+export function claudePermissionModeFor(mode: PermissionMode): string {
+  // Simplified from ClaudeAdapterV2 permissionModeForClaudeRuntimePolicy:
+  // supervised→default (can_use_tool cards), auto-edits→acceptEdits,
+  // full→bypassPermissions.
+  return mode === "full" ? "bypassPermissions" : mode === "auto-edits" ? "acceptEdits" : "default";
+}
+
+export function claudeControlResponse(
+  requestId: string,
+  reply: PermissionReply,
+  input: unknown,
+): JsonRecord {
+  if (reply === "reject") {
+    return {
+      type: "control_response",
+      response: {
+        subtype: "success",
+        request_id: requestId,
+        response: { behavior: "deny", message: "Denied by user" },
+      },
+    };
+  }
+  return {
+    type: "control_response",
+    response: {
+      subtype: "success",
+      request_id: requestId,
+      response: { behavior: "allow", updatedInput: input ?? {} },
+    },
+  };
+}
+
+interface ClaudeSession {
+  child: ReturnType<typeof spawn>;
+  sessionId: string | null;
+  dead: boolean;
+  spawnKey: string;
+  activeTurn: AcpActiveTurn | null;
+  onEvent: ((ev: JsonRecord) => void) | null;
+}
+
+const claudeSessions = new Map<string, ClaudeSession>();
+const claudeThreadSessions = new Map<string, string>();
+let claudeCtrlSeq = 0;
+
+function claudeSend(session: ClaudeSession, record: JsonRecord): void {
+  try {
+    session.child.write(JSON.stringify(record) + "\n");
+  } catch {}
+}
+
+async function ensureClaudeSession(
+  threadKey: string,
+  opts: StreamOptions,
+): Promise<ClaudeSession> {
+  const inst = instanceOf(opts);
+  const bin = (inst?.executable ?? "").trim() || "claude";
+  const mode = opts.permissionMode ?? "supervised";
+  const model = opts.model?.modelID;
+  const effort = opts.model?.effort;
+  const resumeId = claudeThreadSessions.get(threadKey) ?? null;
+  const spawnKey = [
+    bin,
+    claudePermissionModeFor(mode),
+    model && model !== "default" ? model : "",
+    effort && effort !== "default" ? effort : "",
+    inst?.launchArgs ?? "",
+  ].join("|");
+  const existing = claudeSessions.get(threadKey);
+  if (existing && !existing.dead && existing.spawnKey === spawnKey) return existing;
+  if (existing && !existing.dead) {
+    try {
+      existing.child.kill();
+    } catch {}
+  }
+  const args = [
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompt-tool=stdio",
+    "--permission-mode",
+    claudePermissionModeFor(mode),
+    ...(model && model !== "default" ? ["--model", model] : []),
+    ...(effort && effort !== "default" ? ["--effort", effort] : []),
+    ...(resumeId ? ["--resume", resumeId] : []),
+    ...(mode === "full" ? ["--allow-dangerously-skip-permissions"] : []),
+  ];
+  const child = spawnStdioShell(bin, args, inst, opts.workspace);
+  const session: ClaudeSession = {
+    child,
+    sessionId: resumeId,
+    dead: false,
+    spawnKey,
+    activeTurn: null,
+    onEvent: null,
+  };
+  claudeSessions.set(threadKey, session);
+  child.on("stdout", (line: string) => {
+    let ev: JsonRecord | null = null;
+    try {
+      ev = asRecord(JSON.parse(line.trim()));
+    } catch {
+      return;
+    }
+    if (!ev) return;
+    if (typeof ev.session_id === "string" && ev.session_id) {
+      session.sessionId = ev.session_id;
+      claudeThreadSessions.set(threadKey, ev.session_id);
+    }
+    if (ev.type === "control_request") {
+      handleClaudeControlRequest(session, threadKey, ev);
+      return;
+    }
+    if (session.onEvent) {
+      try {
+        session.onEvent(ev);
+      } catch {}
+    }
+  });
+  child.on("exit", (r: { code?: number | null }) => {
+    session.dead = true;
+    if (claudeSessions.get(threadKey) === session) claudeSessions.delete(threadKey);
+    if (session.onEvent) {
+      try {
+        session.onEvent({ type: "__exit", code: r.code ?? null });
+      } catch {}
+    }
+  });
+  return session;
+}
+
+function handleClaudeControlRequest(
+  session: ClaudeSession,
+  threadKey: string,
+  ev: JsonRecord,
+): void {
+  const request = asRecord(ev.request) ?? {};
+  const requestId =
+    typeof ev.request_id === "string" ? ev.request_id : `ctrl-${++claudeCtrlSeq}`;
+  const subtype = typeof request.subtype === "string" ? request.subtype : "";
+  if (subtype !== "can_use_tool") {
+    claudeSend(session, {
+      type: "control_response",
+      response: {
+        subtype: "error",
+        request_id: requestId,
+        error: `Unsupported control subtype ${subtype}`,
+      },
+    });
+    return;
+  }
+  const toolName = typeof request.tool_name === "string" ? request.tool_name : "tool";
+  const toolUseId =
+    typeof request.tool_use_id === "string" && request.tool_use_id
+      ? request.tool_use_id
+      : `claude-perm-${++claudeCtrlSeq}`;
+  const input = request.input;
+  const turn = session.activeTurn;
+  const mode = turn?.mode ?? "supervised";
+  const replyNow = (reply: PermissionReply) => {
+    claudeSend(session, claudeControlResponse(requestId, reply, input));
+  };
+  if (mode === "full" || mode === "auto-edits") {
+    // acceptEdits/bypassPermissions already gate most calls in the CLI;
+    // remaining control requests (e.g. Bash) auto-allow in these modes.
+    replyNow("once");
+    return;
+  }
+  if (!turn?.handlers.onPermission) {
+    replyNow("reject");
+    return;
+  }
+  claudePermPending.set(toolUseId, replyNow);
+  turn.handlers.onPermission({
+    id: toolUseId,
+    sessionID: `claude:${threadKey}`,
+    permission: toolName,
+    patterns: [toolInputDetail(input) ?? ""].filter(Boolean),
+  });
+}
+
+async function claudePromptStreaming(
+  threadKey: string,
+  text: string,
+  handlers: StreamHandlers,
+  opts: StreamOptions,
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const session = await ensureClaudeSession(threadKey, opts);
+  const mode = opts.permissionMode ?? "supervised";
+  const cancelled = () => stopRequested.has(threadKey);
+  let promptText = text;
+  const content: JsonRecord[] = [];
+  for (const a of opts.attachments ?? []) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
+      content.push({
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: a.mime,
+          data: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1),
+        },
+      });
+    } else if (a.textContent) {
+      const inner =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
+          : a.textContent;
+      promptText += `\n\n[Attached file: ${a.name}]\n${inner}`;
+    }
+  }
+  content.unshift({ type: "text", text: promptText });
+  const segments = new Map<string, string>();
+  const deltaMessages = new Set<string>();
+  const toolNames = new Map<string, string>();
+  let thought = "";
+  const joinedText = () => [...segments.values()].join("\n");
+  session.activeTurn = { handlers, mode, threadKey };
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      let settled = false;
+      let stopWatcher: ReturnType<typeof setInterval> | undefined;
+      const timer = setTimeout(() => {
+        finish(new Error("claude turn timed out"));
+      }, timeoutMs);
+      const finish = (err: Error | null, value = "") => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (stopWatcher) clearInterval(stopWatcher);
+        session.onEvent = null;
+        if (err) reject(err);
+        else resolve(value);
+      };
+      // Stop: send one interrupt control request; if the CLI does not
+      // end the turn within a grace window, kill the child (the next
+      // turn respawns with --resume) and land the partial text.
+      let stopSentAt: number | null = null;
+      stopWatcher = setInterval(() => {
+        if (settled || !stopRequested.has(threadKey)) return;
+        if (stopSentAt === null) {
+          stopSentAt = Date.now();
+          claudeSend(session, {
+            type: "control_request",
+            request_id: `interrupt-${++claudeCtrlSeq}`,
+            request: { subtype: "interrupt" },
+          });
+          return;
+        }
+        if (Date.now() - stopSentAt > 8000) {
+          try {
+            session.child.kill();
+          } catch {}
+          session.dead = true;
+          finish(null, joinedText());
+        }
+      }, 250);
+      session.onEvent = (ev) => {
+        if (ev.type === "__exit") {
+          finish(new Error(`claude exited (code ${String(ev.code ?? "?")})`));
+          return;
+        }
+        if (cancelled() && ev.type !== "result") return;
+        if (ev.type === "stream_event") {
+          const event = asRecord(ev.event);
+          const delta = asRecord(event?.delta);
+          if (!delta) return;
+          const mid =
+            typeof ev.parent_tool_use_id === "string"
+              ? ev.parent_tool_use_id
+              : typeof asRecord(event?.message)?.id === "string"
+                ? (asRecord(event?.message)?.id as string)
+                : "__main__";
+          if (delta.type === "text_delta" && typeof delta.text === "string") {
+            deltaMessages.add(mid);
+            segments.set(mid, (segments.get(mid) ?? "") + delta.text);
+            handlers.onText(joinedText());
+          } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+            thought += delta.thinking;
+            handlers.onReasoning?.(thought);
+          }
+          return;
+        }
+        if (ev.type === "assistant") {
+          const message = asRecord(ev.message);
+          const mid =
+            typeof message?.id === "string" && message.id ? message.id : "__main__";
+          const blocks = Array.isArray(message?.content) ? message.content : [];
+          for (const b of blocks) {
+            const block = asRecord(b);
+            if (!block) continue;
+            if (block.type === "tool_use" && typeof block.id === "string") {
+              const name = typeof block.name === "string" ? block.name : "tool";
+              toolNames.set(block.id, name);
+              handlers.onTool({
+                id: block.id,
+                label: name,
+                tool: name,
+                text: "running",
+                ...(toolInputDetail(block.input)
+                  ? { detail: toolInputDetail(block.input) }
+                  : {}),
+              });
+            } else if (
+              block.type === "text" &&
+              typeof block.text === "string" &&
+              block.text &&
+              !deltaMessages.has(mid)
+            ) {
+              segments.set(mid, (segments.get(mid) ?? "") + block.text);
+              handlers.onText(joinedText());
+            }
+          }
+          return;
+        }
+        if (ev.type === "user") {
+          const message = asRecord(ev.message);
+          const blocks = Array.isArray(message?.content) ? message.content : [];
+          for (const b of blocks) {
+            const block = asRecord(b);
+            if (!block || block.type !== "tool_result") continue;
+            const id = typeof block.tool_use_id === "string" ? block.tool_use_id : null;
+            if (!id) continue;
+            const outText =
+              typeof block.content === "string"
+                ? block.content
+                : Array.isArray(block.content)
+                  ? block.content
+                      .map((c) => {
+                        const r = asRecord(c);
+                        return r?.type === "text" && typeof r.text === "string" ? r.text : "";
+                      })
+                      .join("")
+                  : "";
+            const name = toolNames.get(id) ?? "tool";
+            handlers.onTool({
+              id,
+              label: name,
+              tool: name,
+              text: block.is_error === true ? "failed" : "completed",
+              ...(outText ? { output: outText.slice(0, 6000) } : {}),
+            });
+          }
+          return;
+        }
+        if (ev.type === "result") {
+          const subtype = typeof ev.subtype === "string" ? ev.subtype : "";
+          const out = joinedText();
+          if (subtype === "success" || out) {
+            finish(null, out);
+          } else {
+            const resultText = typeof ev.result === "string" ? ev.result : "";
+            finish(
+              resultText
+                ? null
+                : new Error(`claude turn failed (${subtype || "unknown"})`),
+              resultText,
+            );
+          }
+        }
+      };
+      claudeSend(session, {
+        type: "user",
+        message: { role: "user", content },
+      });
+    });
+  } finally {
+    session.activeTurn = null;
+    session.onEvent = null;
+  }
+}
+
+function stopClaudeSession(threadKey: string): boolean {
+  const session = claudeSessions.get(threadKey);
+  if (!session || session.dead) return false;
+  claudeSend(session, {
+    type: "control_request",
+    request_id: `interrupt-${++claudeCtrlSeq}`,
+    request: { subtype: "interrupt" },
+  });
+  return true;
+}
+
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
   threadKey: string,
@@ -524,6 +2721,7 @@ export async function promptOpenCode(
       ...(model
         ? { model: { providerID: model.providerID, modelID: model.modelID } }
         : {}),
+      ...(sendableEffort(model) ? { variant: sendableEffort(model) } : {}),
       parts: buildV1Parts(text, attachments),
     }),
   });
@@ -552,6 +2750,14 @@ const stopRequested = new Set<string>();
  */
 export async function stopGeneration(threadKey: string): Promise<void> {
   stopRequested.add(threadKey);
+  const pi = piSessions.get(threadKey);
+  if (pi && !pi.dead) {
+    piSend(pi, { type: "abort" });
+    return;
+  }
+  if (stopAcpSession(threadKey)) return;
+  if (stopCodexSession(threadKey)) return;
+  if (stopClaudeSession(threadKey)) return;
   const sessionId = sessionByThread.get(threadKey);
   if (!sessionId) return;
   if (sessionId.startsWith("replay-")) {
@@ -906,6 +3112,22 @@ export async function replyPermission(
     }
     return;
   }
+  const stdioPending = sessionId.startsWith("acp:")
+    ? acpPermPending
+    : sessionId.startsWith("codex:")
+      ? codexPermPending
+      : sessionId.startsWith("claude:")
+        ? claudePermPending
+        : null;
+  if (stdioPending) {
+    const resolve = stdioPending.get(permissionId);
+    if (!resolve) {
+      throw new Error(`permission ${permissionId} is no longer pending`);
+    }
+    stdioPending.delete(permissionId);
+    resolve(reply);
+    return;
+  }
   if (isServerV2()) {
     await fetchJson(`/api/session/${sessionId}/permission/${permissionId}/reply`, {
       method: "POST",
@@ -946,12 +3168,14 @@ export interface ModelSelection {
   providerID: string;
   modelID: string;
   label: string;
+  /** Reasoning effort level id ("default" = provider default). */
+  effort?: string;
 }
 
 export interface ProviderEntry {
   id: string;
   name: string;
-  models: { id: string; label: string }[];
+  models: { id: string; label: string; efforts?: string[] }[];
 }
 
 export interface ModelCatalog {
@@ -987,12 +3211,14 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
     if (!p || typeof p.id !== "string") continue;
     if (!connectedSet.has(p.id)) continue;
     const modelsObj = asRecord(p.models) ?? {};
-    const models: { id: string; label: string }[] = [];
+    const models: { id: string; label: string; efforts?: string[] }[] = [];
     for (const [modelId, modelValue] of Object.entries(modelsObj)) {
       const m = asRecord(modelValue);
+      const variantIds = variantIdsOf(m?.variants);
       models.push({
         id: typeof m?.id === "string" ? m.id : modelId,
         label: typeof m?.name === "string" && m.name ? m.name : modelId,
+        ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
       });
     }
     providers.push({
@@ -1080,8 +3306,85 @@ async function saveCatalogCache(catalog: ModelCatalog): Promise<void> {
 
 let cachedCatalog: ModelCatalog | null = null;
 
+/** Static Claude model aliases (Claude Code --model accepts familiy aliases). */
+export const CLAUDE_CATALOG_PROVIDER: ProviderEntry = {
+  id: "claudeAgent",
+  name: "Claude",
+  models: [
+    { id: "opus", label: "Opus", efforts: ["default", "low", "medium", "high", "xhigh", "max"] },
+    { id: "sonnet", label: "Sonnet", efforts: ["default", "low", "medium", "high", "xhigh", "max"] },
+    { id: "haiku", label: "Haiku", efforts: ["default", "low", "medium", "high", "xhigh", "max"] },
+  ],
+};
+
+const STDIO_PROVIDER_IDS = new Set(["claudeAgent", "codex", "fx", "kiro", "antigravity", "custom"]);
+
+/**
+ * Merge the stdio-transport providers into a catalog: Claude (static
+ * aliases), Codex (live model/list when a codex instance is configured,
+ * static fallback otherwise), and the ACP family (learned models from
+ * prior sessions, seeded with a provider-default entry so the provider
+ * is selectable before its first session).
+ */
+export async function withStdioProviders(
+  catalog: ModelCatalog,
+  instances?: ProviderInstanceOptions[],
+): Promise<ModelCatalog> {
+  const learnedStored = await loadLearnedAcpModels();
+  const learned: Record<string, AcpLearnedModel[]> = { ...learnedStored };
+  for (const [k, v] of acpLearnedModels) learned[k] = v;
+  const providers = catalog.providers.filter(
+    (pr) => !STDIO_PROVIDER_IDS.has(pr.id) && !pr.id.startsWith("acp:"),
+  );
+  const connected = new Set(
+    catalog.connected.filter((c) => !STDIO_PROVIDER_IDS.has(c) && !c.startsWith("acp:")),
+  );
+  const add = (entry: ProviderEntry) => {
+    providers.push(entry);
+    connected.add(entry.id);
+  };
+  add(CLAUDE_CATALOG_PROVIDER);
+  const codexInst = instances?.find((i) => i.driver === "codex") ?? null;
+  const liveCodex = codexInst ? await fetchCodexModels(codexInst) : [];
+  add({
+    id: "codex",
+    name: "Codex",
+    models: liveCodex.length ? liveCodex : CODEX_STATIC_MODELS,
+  });
+  const seedFor = (pid: string, name: string, fallbackLabel: string): ProviderEntry => {
+    const models = learned[pid];
+    return {
+      id: pid,
+      name,
+      models: models?.length
+        ? models
+        : [{ id: "default", label: fallbackLabel }],
+    };
+  };
+  add(seedFor("fx", "fx", "fx default"));
+  add(seedFor("kiro", "Kiro", "Kiro default"));
+  add(seedFor("antigravity", "Antigravity", "Antigravity default"));
+  const acpPids = new Set<string>();
+  for (const inst of instances ?? []) {
+    if (inst.driver === "acpRegistry" && inst.agentId) acpPids.add(`acp:${inst.agentId}`);
+    if (inst.driver === "custom") acpPids.add("custom");
+  }
+  for (const pid of Object.keys(learned)) {
+    if (pid.startsWith("acp:")) acpPids.add(pid);
+  }
+  for (const pid of acpPids) {
+    if (pid === "custom") {
+      add(seedFor("custom", "Custom (ACP)", "Provider default"));
+    } else {
+      add(seedFor(pid, pid.slice(4), "Provider default"));
+    }
+  }
+  return { ...catalog, providers, connected: [...connected] };
+}
+
 export async function fetchModelCatalog(opts?: {
   refresh?: boolean;
+  instances?: ProviderInstanceOptions[];
 }): Promise<ModelCatalog> {
   if (opts?.refresh) cachedCatalog = null;
   if (cachedCatalog) return cachedCatalog;
@@ -1124,16 +3427,27 @@ export async function fetchModelCatalog(opts?: {
     }
     cachedCatalog = withReplayProvider(catalog);
     void saveCatalogCache(catalog);
+    void withPiProvider(catalog).then(async (merged) => {
+      cachedCatalog = withReplayProvider(
+        await withStdioProviders(merged, opts?.instances),
+      );
+    });
     return cachedCatalog;
   } catch (e) {
     // Offline-capable: the replay provider needs no server at all.
-    return {
+    const offline: ModelCatalog = {
       providers: [REPLAY_PROVIDER],
       connected: ["replay"],
       defaults: {},
       offline: true,
       offlineReason: errorText(e),
     };
+    void withPiProvider(offline).then(async (merged) => {
+      cachedCatalog = withReplayProvider(
+        await withStdioProviders(merged, opts?.instances),
+      );
+    });
+    return offline;
   }
 }
 
@@ -1178,6 +3492,73 @@ export function toV2Rules(
 }
 
 /** Parse GET /api/model ({data:[{modelID/id,providerID,name}]}) grouped by provider. */
+/** Variant ids from a catalog entry's variants (records or strings). */
+function variantIdsOf(variants: unknown): string[] {
+  if (!Array.isArray(variants)) return [];
+  const ids: string[] = [];
+  for (const v of variants) {
+    if (typeof v === "string" && v) ids.push(v);
+    else {
+      const id = asRecord(v)?.id;
+      if (typeof id === "string" && id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/** Display label for an effort level (original reasoningVariantLabel). */
+export function effortLabel(level: string): string {
+  if (level === "xhigh") return "Extra High";
+  return level
+    .split(/[-_]/)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(" ");
+}
+
+const EFFORT_SPECIALS = new Set(["ultracode", "max", "default", "ultra"]);
+const EFFORT_OFF = new Set(["off", "none"]);
+
+/**
+ * Composer effort glyph (port of resolveEffortGlyph): named levels
+ * (max/default/ultra/ultracode) show their label; ordinary levels map
+ * to filled bars. Returns null when nothing should show.
+ */
+export function effortGlyphFor(
+  levels: string[] | undefined,
+  effort: string | undefined,
+): { label: string } | { bars: { count: number; filled: number } } | null {
+  if (!effort || !levels?.length) return null;
+  if (EFFORT_SPECIALS.has(effort)) return { label: effortLabel(effort) };
+  const listed = levels.filter((l) => !EFFORT_SPECIALS.has(l));
+  const ordered = EFFORT_OFF.has(listed[listed.length - 1])
+    ? [...listed].reverse()
+    : listed;
+  if (ordered.length < 2 || ordered.length > 7)
+    return { label: effortLabel(effort) };
+  const startsAtOff = EFFORT_OFF.has(ordered[0]);
+  const count = startsAtOff ? ordered.length - 1 : ordered.length;
+  const idx = ordered.indexOf(effort);
+  if (idx < 0) return { label: effortLabel(effort) };
+  return { bars: { count, filled: startsAtOff ? idx : idx + 1 } };
+}
+
+function catalogEffortsFor(
+  providerID: string,
+  modelID: string,
+): string[] | undefined {
+  return cachedCatalog?.providers
+    .find((p) => p.id === providerID)
+    ?.models.find((m) => m.id === modelID)?.efforts;
+}
+
+/** Validated effort for sending: listed for the model, non-default. */
+function sendableEffort(sel: ModelSelection | null | undefined): string | undefined {
+  const effort = sel?.effort;
+  if (!sel || !effort || effort === "default") return undefined;
+  const levels = catalogEffortsFor(sel.providerID, sel.modelID);
+  return levels && levels.includes(effort) ? effort : undefined;
+}
+
 export function parseV2ModelList(
   payload: unknown,
   providerNames?: Map<string, string>,
@@ -1204,9 +3585,11 @@ export function parseV2ModelList(
       };
       byProvider.set(providerID, provider);
     }
+    const variantIds = variantIdsOf(m?.variants);
     provider.models.push({
       id: modelId,
       label: typeof m?.name === "string" && m.name ? m.name : modelId,
+      ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
     });
   }
   return [...byProvider.values()];
@@ -1583,12 +3966,27 @@ export function thoughtPreviewLine(markdown: string): string {
  * they arrive, with the message poll as completion detector and fallback
  * (also used wholesale when the async endpoint is unavailable).
  */
+/** Instance config for the stdio transports (claude/codex/acp/pi). */
+export interface ProviderInstanceOptions {
+  driver: string;
+  executable: string;
+  env: { name: string; value: string }[];
+  launchArgs?: string;
+  agentId?: string;
+}
+
 export interface StreamOptions {
   model?: ModelSelection | null;
   permissionMode?: PermissionMode;
   timeoutMs?: number;
   workspace?: string;
   attachments?: AttachmentInput[];
+  /** Pi provider executable (instance config), defaults to "pi". */
+  piExecutable?: string;
+  piEnv?: { name: string; value: string }[];
+  piLaunchArgs?: string;
+  /** Resolved provider instance for stdio transports. */
+  providerInstance?: ProviderInstanceOptions | null;
 }
 
 /** Fold one v2 envelope event ({type,data}) into the streaming state. */
@@ -1844,6 +4242,9 @@ export async function promptOpenCodeStreaming(
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
   stopRequested.delete(threadKey);
   steerIdsByThread.delete(threadKey);
+  if (opts.model?.providerID === "pi") {
+    return piPromptStreaming(threadKey, text, handlers, opts);
+  }
   if (opts.model?.providerID === "replay") {
     const replaySessionId = `replay-${threadKey}`;
     sessionByThread.set(threadKey, replaySessionId);
@@ -1884,6 +4285,15 @@ export async function promptOpenCodeStreaming(
       wrapped,
     );
     return stopRequested.delete(threadKey) ? replayText : out;
+  }
+  if (opts.model?.providerID === "claudeAgent") {
+    return claudePromptStreaming(threadKey, text, handlers, opts);
+  }
+  if (opts.model?.providerID === "codex") {
+    return codexPromptStreaming(threadKey, text, handlers, opts);
+  }
+  if (isAcpProviderID(opts.model?.providerID)) {
+    return acpPromptStreaming(threadKey, text, handlers, opts);
   }
   const sessionId = await ensureSessionId(
     threadKey,
@@ -2100,6 +4510,9 @@ export async function promptOpenCodeStreaming(
                 model: {
                   id: opts.model.modelID,
                   providerID: opts.model.providerID,
+                  ...(sendableEffort(opts.model)
+                    ? { variant: sendableEffort(opts.model) }
+                    : {}),
                 },
               }
             : {}),
@@ -2132,6 +4545,9 @@ export async function promptOpenCodeStreaming(
                   modelID: opts.model.modelID,
                 },
               }
+            : {}),
+          ...(sendableEffort(opts.model ?? null)
+            ? { variant: sendableEffort(opts.model ?? null) }
             : {}),
           parts: buildV1Parts(text, opts.attachments ?? []),
         }),
