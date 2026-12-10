@@ -2223,3 +2223,126 @@ test("settings sweep pages persist", async () => {
     (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes("https://example.com"),
   );
 });
+
+test("snooze preset parse and resolve math", async () => {
+  const { parseThreadDefaults, DEFAULT_SNOOZE_PRESETS } = await import("./src/persistence");
+  const {
+    resolveSnoozePresets,
+    snoozeWakeLabel,
+    canSnoozeThread,
+    orderThreadsForJump,
+    INDEFINITE_SNOOZE_UNTIL,
+  } = await import("./src/agent");
+  expect(parseThreadDefaults(null).snoozePresets).toEqual(DEFAULT_SNOOZE_PRESETS);
+  const td = parseThreadDefaults(
+    JSON.stringify({
+      snoozePresets: [
+        { kind: "after", minutes: 30 },
+        { kind: "after", minutes: 0 },
+        { kind: "at", day: "monday", time: "09:00" },
+        { kind: "at", day: "funday", time: "09:00" },
+        { kind: "at", day: "today", time: "9:00" },
+      ],
+    }),
+  );
+  expect(td.snoozePresets).toEqual([
+    { kind: "after", minutes: 30 },
+    { kind: "at", day: "monday", time: "09:00" },
+    { kind: "at", day: "today", time: "9:00" },
+  ]);
+  const now = Date.parse("2026-12-10T10:00:00");
+  const resolved = resolveSnoozePresets(
+    [
+      { kind: "after", minutes: 180 },
+      { kind: "after", minutes: 60 },
+      { kind: "at", day: "today", time: "09:00" },
+      { kind: "after", minutes: 60 },
+    ],
+    now,
+  );
+  expect(resolved.map((r) => r.label)).toEqual(["In 1 hour", "In 3 hours", "Indefinitely"]);
+  expect(resolved[0].snoozedUntil).toBe(now + 60 * 60000);
+  expect(resolved[2].snoozedUntil).toBe(INDEFINITE_SNOOZE_UNTIL);
+  expect(snoozeWakeLabel(now + 30 * 60000, now)).toBe("30m");
+  expect(snoozeWakeLabel(now + 2 * 3600 * 1000, now)).toBe("2h");
+  expect(snoozeWakeLabel(INDEFINITE_SNOOZE_UNTIL, now)).toBe("\u221e");
+  expect(canSnoozeThread({ status: "running", messages: [] })).toBe(false);
+  expect(
+    canSnoozeThread({ status: "idle", messages: [{ approvalState: "pending" }] }),
+  ).toBe(false);
+  expect(canSnoozeThread({ status: "idle", messages: [] })).toBe(true);
+  const mk = (id: string, extra: any = {}): any => ({
+    id,
+    projectId: "p",
+    title: id,
+    branch: "main",
+    envMode: "local",
+    status: "idle",
+    messages: [],
+    ...extra,
+  });
+  const ordered = orderThreadsForJump(
+    [
+      mk("a"),
+      mk("b", { pinned: true }),
+      mk("c", { snoozedUntil: now + 1000 }),
+      mk("d", { settled: true }),
+      mk("e", { archived: true }),
+    ],
+    now,
+  );
+  expect(ordered.map((t: any) => t.id)).toEqual(["b", "a"]);
+});
+
+test("thread snooze: preset, shelf, wake", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((x: any) => x.id === id);
+  };
+  const { initialThreads } = await import("./src/data");
+  const targetId = initialThreads.find(
+    (x) => x.title === "Fix sidebar thread grouping",
+  )!.id;
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Snooze"));
+  await app.press("Snooze");
+  await app.waitUntil(() => app.texts().includes("In 1 hour"));
+  await app.press("In 1 hour");
+  await app.waitUntil(() => (storedThread(targetId)?.snoozedUntil ?? 0) > Date.now());
+  await app.press("Snoozed");
+  await app.waitUntil(() => app.texts().includes("Fix sidebar thread grouping"));
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Wake thread now"));
+  await app.press("Wake thread now");
+  await app.waitUntil(() => storedThread(targetId)?.snoozedUntil == null);
+});
+
+test("custom snooze dialog and presets editor persist", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((x: any) => x.id === id);
+  };
+  const { initialThreads } = await import("./src/data");
+  const targetId = initialThreads.find(
+    (x) => x.title === "Fix sidebar thread grouping",
+  )!.id;
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Snooze"));
+  await app.press("Snooze");
+  await app.waitUntil(() => app.texts().includes("Custom\u2026"));
+  await app.press("Custom\u2026");
+  await app.waitUntil(() => app.texts().includes("Custom snooze"));
+  await app.paste("label:Minutes", { text: "5" });
+  await app.press("Snooze");
+  await app.waitUntil(() => (storedThread(targetId)?.snoozedUntil ?? 0) > Date.now() + 4 * 60000);
+  await app.press("Settings");
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().includes("Snooze presets"));
+  await app.press("Add preset");
+  await app.waitUntil(() => {
+    const raw = app.storage()[THREAD_DEFAULTS_KEY] ?? "";
+    return raw.includes('"minutes":30');
+  });
+});

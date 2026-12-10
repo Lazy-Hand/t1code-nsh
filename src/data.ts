@@ -68,6 +68,10 @@ export interface Thread {
   group?: { id: string; name: string };
   /** Owning scheduled task when this thread was created/bound by a scheduled run. */
   scheduledTaskId?: string;
+  /** Snoozed until this epoch ms (original snoozedUntil); indefinite uses the 9999 sentinel. */
+  snoozedUntil?: number;
+  /** Set when a snooze elapses (original woke status) until the thread is visited. */
+  wokeAt?: number;
   updatedAt: string;
   branch: string;
   model: string;

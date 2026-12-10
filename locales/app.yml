@@ -2249,3 +2249,129 @@ _version: 2
 "Play a sound when a snapshot is captured.":
   en: "Play a sound when a snapshot is captured."
   zh: "捕获快照时播放声音。"
+"Snooze":
+  en: "Snooze"
+  zh: "休眠"
+"Snoozed":
+  en: "Snoozed"
+  zh: "已休眠"
+"Woke":
+  en: "Woke"
+  zh: "已唤醒"
+"Wake thread now":
+  en: "Wake thread now"
+  zh: "立即唤醒线程"
+"Dismiss Woke notification":
+  en: "Dismiss Woke notification"
+  zh: "忽略唤醒提示"
+"Custom…":
+  en: "Custom…"
+  zh: "自定义…"
+"Custom snooze":
+  en: "Custom snooze"
+  zh: "自定义休眠时长"
+"Minutes":
+  en: "Minutes"
+  zh: "分钟"
+"Enter a number of minutes.":
+  en: "Enter a number of minutes."
+  zh: "请输入分钟数。"
+"Indefinitely":
+  en: "Indefinitely"
+  zh: "无限期"
+"Snooze presets":
+  en: "Snooze presets"
+  zh: "休眠预设"
+"Add preset":
+  en: "Add preset"
+  zh: "添加预设"
+"Remove preset":
+  en: "Remove preset"
+  zh: "移除预设"
+"In":
+  en: "In"
+  zh: "在…内"
+"Today":
+  en: "Today"
+  zh: "今天"
+"Tomorrow":
+  en: "Tomorrow"
+  zh: "明天"
+"Monday":
+  en: "Monday"
+  zh: "周一"
+"Tuesday":
+  en: "Tuesday"
+  zh: "周二"
+"Wednesday":
+  en: "Wednesday"
+  zh: "周三"
+"Thursday":
+  en: "Thursday"
+  zh: "周四"
+"Friday":
+  en: "Friday"
+  zh: "周五"
+"Saturday":
+  en: "Saturday"
+  zh: "周六"
+"Sunday":
+  en: "Sunday"
+  zh: "周日"
+"Next week":
+  en: "Next week"
+  zh: "下周"
+"Next %{day}":
+  en: "Next %{day}"
+  zh: "下个%{day}"
+"This morning":
+  en: "This morning"
+  zh: "今天上午"
+"This afternoon":
+  en: "This afternoon"
+  zh: "今天下午"
+"This evening":
+  en: "This evening"
+  zh: "今晚"
+"In %{n} day":
+  en: "In %{n} day"
+  zh: "在 %{n} 天后"
+"In %{n} days":
+  en: "In %{n} days"
+  zh: "在 %{n} 天后"
+"In %{n} hour":
+  en: "In %{n} hour"
+  zh: "在 %{n} 小时后"
+"In %{n} hours":
+  en: "In %{n} hours"
+  zh: "在 %{n} 小时后"
+"In %{n} minute":
+  en: "In %{n} minute"
+  zh: "在 %{n} 分钟后"
+"In %{n} minutes":
+  en: "In %{n} minutes"
+  zh: "在 %{n} 分钟后"
+"%{n}m":
+  en: "%{n}m"
+  zh: "%{n}分钟"
+"%{n}h":
+  en: "%{n}h"
+  zh: "%{n}小时"
+"%{n}d":
+  en: "%{n}d"
+  zh: "%{n}天"
+"now":
+  en: "now"
+  zh: "现在"
+"minutes":
+  en: "minutes"
+  zh: "分钟"
+"hours":
+  en: "hours"
+  zh: "小时"
+"days":
+  en: "days"
+  zh: "天"
+"Wake-up options in the thread menu Snooze submenu.":
+  en: "Wake-up options in the thread menu Snooze submenu."
+  zh: "线程菜单休眠子菜单中的唤醒选项。"

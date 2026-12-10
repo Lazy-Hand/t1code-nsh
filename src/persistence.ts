@@ -580,7 +580,20 @@ export async function saveSourceControlSettings(s: SourceControlSettings): Promi
 // New projects, ProjectDefaultsSettings category "general" global
 // defaults, Usage limits, Auto-settle, Text generation + title
 // instructions, Updates, Background activity; contracts defaults).
+export type SnoozePresetSetting =
+  | { kind: "after"; minutes: number }
+  | { kind: "at"; day: string; time: string };
+
+export const DEFAULT_SNOOZE_PRESETS: SnoozePresetSetting[] = [
+  { kind: "after", minutes: 60 },
+  { kind: "after", minutes: 180 },
+  { kind: "at", day: "today", time: "18:00" },
+  { kind: "at", day: "tomorrow", time: "09:00" },
+  { kind: "at", day: "monday", time: "09:00" },
+];
+
 export interface ThreadDefaults {
+  snoozePresets: SnoozePresetSetting[];
   model: ModelSelection | null;
   fallbackModel: ModelSelection | null;
   permissionMode: PermissionMode | null;
@@ -601,6 +614,7 @@ export interface ThreadDefaults {
 }
 
 export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
+  snoozePresets: DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p })),
   model: null,
   fallbackModel: null,
   permissionMode: null,
@@ -622,6 +636,42 @@ export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
 
 export const THREAD_DEFAULTS_KEY = "t1code-nsh.thread-defaults.v1";
 
+const SNOOZE_DAYS = new Set([
+  "today",
+  "tomorrow",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+  "sunday",
+]);
+
+export function parseSnoozePresets(v: unknown): SnoozePresetSetting[] {
+  if (!Array.isArray(v)) return DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p }));
+  const out: SnoozePresetSetting[] = [];
+  for (const raw of v) {
+    const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+    if (r.kind === "after") {
+      const minutes = typeof r.minutes === "number" ? Math.floor(r.minutes) : NaN;
+      if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 43200) {
+        out.push({ kind: "after", minutes });
+      }
+    } else if (
+      r.kind === "at" &&
+      typeof r.day === "string" &&
+      SNOOZE_DAYS.has(r.day) &&
+      typeof r.time === "string" &&
+      /^([01]?\d|2[0-3]):([0-5]\d)$/.test(r.time)
+    ) {
+      out.push({ kind: "at", day: r.day, time: r.time });
+    }
+    if (out.length >= 8) break;
+  }
+  return out.length ? out : DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p }));
+}
+
 export function parseThreadDefaults(raw: string | null): ThreadDefaults {
   try {
     const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
@@ -629,6 +679,7 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
     const days = (x: unknown): number | null =>
       typeof x === "number" && Number.isFinite(x) && x >= 1 ? Math.floor(x) : null;
     return {
+      snoozePresets: parseSnoozePresets(r.snoozePresets),
       model: isModelSelection(r.model) ? r.model : null,
       fallbackModel: isModelSelection(r.fallbackModel) ? r.fallbackModel : null,
       permissionMode:

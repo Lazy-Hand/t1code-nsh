@@ -1235,3 +1235,34 @@ streaming verified by the user via nsh run.
   green; parse tests for the three new settings stores; UI
   test drives About (version visible), Labs toggle, Snap-shot
   enable and Browser homepage persistence.
+- Follow-up (snooze + jump keys): thread snooze ported from the
+  original (client-runtime threadSettled.ts + Sidebar.snooze.ts).
+  Threads gain snoozedUntil (epoch ms, 9999 sentinel for
+  Indefinitely) and wokeAt; presets live in ThreadDefaults
+  (snoozePresets, parsed/capped like the contracts schema with
+  the original defaults: 1h, 3h, today 18:00, tomorrow 09:00,
+  Monday 09:00). The thread context menu gains a Snooze submenu
+  (resolved presets soonest-first, one row per wake minute, plus
+  Indefinitely, plus Custom… opening a minutes dialog) gated by
+  canSnooze (not running, no pending approval, not settled);
+  snoozed rows show the wake label (20m/3h/2d/now/infinity) and
+  move to a Snoozed shelf above Settled with a Wake thread now
+  menu item. The 20s scheduler tick (and startup) converts
+  elapsed snoozes to woke state: a Woke badge in the row status
+  area until the thread is selected (clears on visit) or
+  Dismiss Woke notification is chosen. Jump keys: mod+1..9
+  bound via NSH keymap to the main-list order (pinned first,
+  settled/snoozed/archived out, same order as the original's
+  jumpLabel assignment) and the rendered hint (keymap.label)
+  is shown at the end of each row's meta line. Settings >
+  Threads gains a Snooze section editing the presets (In
+  <amount> <unit> rows and weekday+time rows, add via the
+  original candidate list, remove, max 8). Deviation: preset
+  rows save immediately in list order instead of the original's
+  draft-then-sort-on-blur; wake transitions only run while the
+  app is open (same limit as scheduled tasks). Verified: nsh
+  check green; parse/resolve math tests (dedupe, passed-today
+  drop, indefinite last, wake labels, canSnooze, jump order),
+  UI tests for preset snooze -> shelf -> wake, custom dialog,
+  and presets-editor persistence; jump hints visible on rows
+  in the test host (mod+1..3 rendered).

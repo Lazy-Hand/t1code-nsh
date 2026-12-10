@@ -43,6 +43,7 @@ import type {
   ProviderInstance,
   SourceControlSettings,
   ThreadDefaults,
+  SnoozePresetSetting,
   BrowserSettings,
   LabsSettings,
   ScheduledTask,
@@ -66,6 +67,7 @@ import {
   STORAGE_KEY,
   THREAD_DEFAULTS_KEY,
   WORKTREE_SETTINGS_KEY,
+  DEFAULT_SNOOZE_PRESETS,
   defaultProjectDefaults,
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -2896,6 +2898,43 @@ const deleteArmedId = signal<string | null>(null);
 const renderThreads = () => {
   const td = (): ThreadDefaults => props.threadDefaults;
   const setTd = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
+  const snoozePresetId = (preset: SnoozePresetSetting) =>
+    preset.kind === "after" ? "after:" + String(preset.minutes) : "at:" + preset.day + ":" + preset.time;
+  const setSnoozePreset = (idx: number, preset: SnoozePresetSetting) => {
+    const list = [...td().snoozePresets];
+    list[idx] = preset;
+    setTd({ snoozePresets: list });
+  };
+  const addSnoozePreset = () => {
+    const list = td().snoozePresets;
+    if (list.length >= 8) return;
+    const used = new Set(list.map(snoozePresetId));
+    const candidates: SnoozePresetSetting[] = [
+      ...DEFAULT_SNOOZE_PRESETS,
+      { kind: "after", minutes: 30 },
+      { kind: "at", day: "saturday", time: "09:00" },
+      { kind: "after", minutes: 1440 },
+    ];
+    const next = candidates.find((c) => !used.has(snoozePresetId(c))) ?? {
+      kind: "after" as const,
+      minutes: 60,
+    };
+    setTd({ snoozePresets: [...list, next] });
+  };
+  const removeSnoozePreset = (idx: number) =>
+    setTd({ snoozePresets: td().snoozePresets.filter((_, i) => i !== idx) });
+  const snoozeWhenOptions = [
+    { value: "after", label: t("In") },
+    { value: "today", label: t("Today") },
+    { value: "tomorrow", label: t("Tomorrow") },
+    { value: "monday", label: t("Monday") },
+    { value: "tuesday", label: t("Tuesday") },
+    { value: "wednesday", label: t("Wednesday") },
+    { value: "thursday", label: t("Thursday") },
+    { value: "friday", label: t("Friday") },
+    { value: "saturday", label: t("Saturday") },
+    { value: "sunday", label: t("Sunday") },
+  ];
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -3075,6 +3114,115 @@ const renderThreads = () => {
               />
             </SettingRow>
           ) : null}
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Snooze")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Snooze presets")}
+            description={t("Wake-up options in the thread menu Snooze submenu.")}
+          >
+            <View class="gap-2 w-[460px]">
+              {td().snoozePresets.map((preset, idx) => {
+                const unitFactor =
+                  preset.kind === "after"
+                    ? preset.minutes % 1440 === 0
+                      ? 1440
+                      : preset.minutes % 60 === 0
+                        ? 60
+                        : 1
+                    : 1;
+                const amount = preset.kind === "after" ? preset.minutes / unitFactor : 1;
+                return (
+                  <View class="flex-row items-center gap-2">
+                    <View class="flex-1">
+                      <MiniSelect
+                        value={preset.kind === "after" ? "after" : preset.day}
+                        options={snoozeWhenOptions}
+                        accessibilityLabel={t("Snooze presets")}
+                        onChange={(v) =>
+                          setSnoozePreset(
+                            idx,
+                            v === "after"
+                              ? { kind: "after", minutes: preset.kind === "after" ? preset.minutes : 60 }
+                              : { kind: "at", day: v, time: preset.kind === "at" ? preset.time : "09:00" },
+                          )
+                        }
+                      />
+                    </View>
+                    {preset.kind === "after" ? (
+                      <>
+                        <View class="w-[76px]">
+                          <DraftInput
+                            value={String(amount)}
+                            onChange={(v) => {
+                              const n = Number(v);
+                              if (Number.isInteger(n) && n >= 1) {
+                                setSnoozePreset(idx, {
+                                  kind: "after",
+                                  minutes: Math.min(n * unitFactor, 43200),
+                                });
+                              }
+                            }}
+                            accessibilityLabel={t("Minutes")}
+                          />
+                        </View>
+                        <View class="w-[110px]">
+                          <MiniSelect
+                            value={String(unitFactor)}
+                            options={[
+                              { value: "1", label: t("minutes") },
+                              { value: "60", label: t("hours") },
+                              { value: "1440", label: t("days") },
+                            ]}
+                            accessibilityLabel={t("Snooze presets")}
+                            onChange={(v) =>
+                              setSnoozePreset(idx, {
+                                kind: "after",
+                                minutes: Math.min(amount * Number(v), 43200),
+                              })
+                            }
+                          />
+                        </View>
+                      </>
+                    ) : (
+                      <View class="w-[110px]">
+                        <DraftInput
+                          value={preset.time}
+                          onChange={(v) => {
+                            if (/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
+                              setSnoozePreset(idx, { kind: "at", day: preset.day, time: v });
+                            }
+                          }}
+                          placeholder="09:00"
+                          accessibilityLabel={t("Snooze presets")}
+                        />
+                      </View>
+                    )}
+                    <Button
+                      class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Remove preset")}
+                      onPress={() => removeSnoozePreset(idx)}
+                    >
+                      <Icon name="x" size={14} />
+                    </Button>
+                  </View>
+                );
+              })}
+              {td().snoozePresets.length < 8 ? (
+                <Button
+                  class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent self-start"
+                  accessibilityLabel={t("Add preset")}
+                  onPress={() => addSnoozePreset()}
+                >
+                  <Icon name="plus" size={14} />
+                  <Text class="text-sm text-foreground">{t("Add preset")}</Text>
+                </Button>
+              ) : null}
+            </View>
+          </SettingRow>
         </View>
       </View>
       <View class="gap-3">

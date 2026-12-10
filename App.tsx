@@ -1,4 +1,4 @@
-import { appInfo, colorScheme, effect, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
+import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
 import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
@@ -56,6 +56,7 @@ import {
   isMissedFixedTimeRun,
   nextRunAfterRun,
   nextScheduledRunAt,
+  orderThreadsForJump,
   resetProviderSession,
 } from "./src/agent";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
@@ -380,9 +381,11 @@ function App() {
   const selectThread = (threadId: string) => {
     selectedId.set(threadId);
     const t = threads().find((x) => x.id === threadId);
-    if (t?.unread) {
+    if (t?.unread || t?.wokeAt) {
       threads.set(
-        threads().map((x) => (x.id === threadId ? { ...x, unread: false } : x)),
+        threads().map((x) =>
+          x.id === threadId ? { ...x, unread: false, wokeAt: undefined } : x,
+        ),
       );
     }
   };  const gitStatus = signal<GitStatusSummary | null>(null);
@@ -872,6 +875,7 @@ function App() {
     startTurn(finalThreadId, task.prompt, []);
   };
   const tickScheduledTasks = () => {
+    processSnoozeWakes();
     if (!scheduledLoaded()) return;
     const now = Date.now();
     for (const task of [...scheduledState().tasks]) {
@@ -924,7 +928,58 @@ function App() {
       const fallback = next.find((t) => t.pinned) ?? next[0];
       if (fallback) selectedId.set(fallback.id);
     }
-  };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  };  const snoozeThread = (threadId: string, untilMs: number) => {
+    threads.set(
+      threads().map((t) =>
+        t.id === threadId ? { ...t, snoozedUntil: untilMs, wokeAt: undefined } : t,
+      ),
+    );
+  };
+  const wakeThreadNow = (threadId: string) => {
+    threads.set(
+      threads().map((t) =>
+        t.id === threadId ? { ...t, snoozedUntil: undefined } : t,
+      ),
+    );
+  };
+  const dismissWoke = (threadId: string) => {
+    threads.set(
+      threads().map((t) => (t.id === threadId ? { ...t, wokeAt: undefined } : t)),
+    );
+  };
+  const processSnoozeWakes = () => {
+    const now = Date.now();
+    if (!threads().some((t) => t.snoozedUntil != null && t.snoozedUntil <= now)) {
+      return;
+    }
+    threads.set(
+      threads().map((t) =>
+        t.snoozedUntil != null && t.snoozedUntil <= now
+          ? { ...t, snoozedUntil: undefined, wokeAt: now }
+          : t,
+      ),
+    );
+  };
+  const snoozeDialogThread = signal<string | null>(null);
+  const snoozeDialogMinutes = signal("60");
+  const snoozeDialogError = signal("");
+  const applyCustomSnooze = () => {
+    const threadId = snoozeDialogThread();
+    if (!threadId) return;
+    const minutes = Number(snoozeDialogMinutes());
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      snoozeDialogError.set(t("Enter a number of minutes."));
+      return;
+    }
+    snoozeThread(threadId, Date.now() + Math.round(minutes) * 60000);
+    snoozeDialogThread.set(null);
+  };
+  for (let i = 1; i <= 9; i++) {
+    keymap.bind(`mod+${i}`, () => {
+      const target = orderThreadsForJump(threads(), Date.now())[i - 1];
+      if (target) selectThread(target.id);
+    });
+  }  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
@@ -1097,6 +1152,7 @@ function App() {
       }
     }
     persistenceReady = true;
+    processSnoozeWakes();
   })();
   effect(() => {
     const snapshot = currentPersisted(threads(), selectedId());
@@ -1900,6 +1956,15 @@ function App() {
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
               groupsEnabled={labsSettings().threadGroupsEnabled}
+              snoozePresets={threadDefaults().snoozePresets}
+              onSnoozeThread={snoozeThread}
+              onWakeThread={wakeThreadNow}
+              onDismissWoke={dismissWoke}
+              onCustomSnooze={(id) => {
+                snoozeDialogMinutes.set('60');
+                snoozeDialogError.set('');
+                snoozeDialogThread.set(id);
+              }}
               draftThreadIds={Object.keys(drafts()).filter((id) => drafts()[id]?.trim())}
               collapsedGroupIds={collapsedGroups()}
               onToggleGroup={toggleGroupCollapsed}
@@ -2399,6 +2464,56 @@ function App() {
                         ? t("Save")
                         : t("Add to group")}
                   </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {snoozeDialogThread() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[420px] max-w-[94%] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Icon name="history" size={15} />
+              <Text class="flex-1 text-sm font-medium text-foreground">{t("Custom snooze")}</Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => snoozeDialogThread.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <View class="px-4 py-3 gap-3">
+              <Text class="text-sm text-muted-foreground">{t("Minutes")}</Text>
+              <Input
+                value={snoozeDialogMinutes()}
+                onChange={(e) => snoozeDialogMinutes.set(e.value)}
+                onSubmit={() => applyCustomSnooze()}
+                placeholder="60"
+                accessibilityLabel={t("Minutes")}
+                class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+              {snoozeDialogError() ? (
+                <Text class="text-xs text-red-600">{snoozeDialogError()}</Text>
+              ) : null}
+              <View class="flex-row items-center gap-2 justify-end">
+                <Button
+                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Cancel")}
+                  onPress={() => snoozeDialogThread.set(null)}
+                >
+                  <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  accessibilityLabel={t("Snooze")}
+                  onPress={() => applyCustomSnooze()}
+                >
+                  <Text class="text-sm text-primary-foreground">{t("Snooze")}</Text>
                 </Button>
               </View>
             </View>

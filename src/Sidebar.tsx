@@ -1,4 +1,6 @@
-import { Clipboard, colorScheme, Scroll, signal, Text, token, View } from "nsh";
+import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View } from "nsh";
+import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
+import type { SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import type { Project, Thread } from "./data";
@@ -41,6 +43,24 @@ function renderStatusRight(thread: Thread) {
       <View class="flex-row items-center gap-1 shrink-0">
         <Icon name="shield-alert" size={14} />
         <Text class="text-xs font-medium text-warning-foreground">{t("Approval")}</Text>
+      </View>
+    );
+  }
+  if (thread.wokeAt) {
+    return (
+      <View class="flex-row items-center gap-1 shrink-0">
+        <Icon name="history" size={14} color={token("warning-foreground")} />
+        <Text class="text-xs font-medium text-warning-foreground">{t("Woke")}</Text>
+      </View>
+    );
+  }
+  if (thread.snoozedUntil != null) {
+    return (
+      <View class="flex-row items-center gap-1 shrink-0">
+        <Icon name="history" size={12} color={token("secondary-label")} />
+        <Text class="text-xs" style={{ color: token("secondary-label") }}>
+          {snoozeWakeLabel(thread.snoozedUntil, Date.now())}
+        </Text>
       </View>
     );
   }
@@ -122,6 +142,11 @@ export function Sidebar(props: {
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
   groupsEnabled: boolean;
+  snoozePresets: SnoozePresetSetting[];
+  onSnoozeThread: (id: string, untilMs: number) => void;
+  onWakeThread: (id: string) => void;
+  onDismissWoke: (id: string) => void;
+  onCustomSnooze: (id: string) => void;
   collapsedGroupIds: string[];
   onToggleGroup: (id: string) => void;
   onSetThreadGroup: (id: string, group: { id: string; name: string } | null) => void;
@@ -149,6 +174,7 @@ export function Sidebar(props: {
   const renameDraft = signal("");
   const armedDeleteId = signal<string | null>(null);
   const settledOpen = signal(false);
+  const snoozedOpen = signal(false);
   const filteredThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
     const list = props.threads.filter(
@@ -163,7 +189,13 @@ export function Sidebar(props: {
   const byPinned = (list: Thread[]): Thread[] =>
     [...list].sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
   const visibleThreads = (): Thread[] =>
-    byPinned(filteredThreads().filter((t) => !t.settled));
+    byPinned(
+      filteredThreads().filter(
+        (t) => !t.settled && !isThreadSnoozed(t, Date.now()),
+      ),
+    );
+  const snoozedThreads = (): Thread[] =>
+    byPinned(filteredThreads().filter((t) => isThreadSnoozed(t, Date.now())));
   const settledThreads = (): Thread[] =>
     byPinned(filteredThreads().filter((t) => t.settled));
   const opButton = (icon: string, label: string, color: string | undefined, onPress: () => void) => (
@@ -318,6 +350,9 @@ export function Sidebar(props: {
     const project = projectOf(thread.projectId);
     const editing = editingId() === thread.id;
     const hasDraft = props.draftThreadIds.includes(thread.id);
+    const jumpIndex = orderThreadsForJump(props.threads, Date.now()).findIndex(
+      (x) => x.id === thread.id,
+    );
     const hasCompletedRun = thread.messages.some((m) => m.role === "assistant");
     const firstUser = thread.messages.find((m) => m.role === "user");
     const otherProjects = props.projects.filter((p) => p.id !== thread.projectId);
@@ -395,6 +430,11 @@ export function Sidebar(props: {
             <Text class="flex-1" style={{ color: token("secondary-label") }}>
               {thread.branch}
             </Text>
+            {jumpIndex >= 0 && jumpIndex < 9 ? (
+              <Text class="text-[10px] text-muted-foreground">
+                {keymap.label("mod+" + String(jumpIndex + 1))}
+              </Text>
+            ) : null}
             <Icon
               name="asterisk"
               size={14}
@@ -448,6 +488,40 @@ export function Sidebar(props: {
           <Icon name="circle-check" size={14} />
           <Text>{thread.settled ? t("Un-settle thread") : t("Settle thread")}</Text>
         </MenuItem>
+        {!thread.settled && canSnoozeThread(thread) && !isThreadSnoozed(thread, Date.now()) ? (
+          <Submenu trigger={submenuTrigger(t("Snooze"), "history")} back={backRow}>
+            {resolveSnoozePresets(props.snoozePresets, Date.now()).map((preset) => (
+              <MenuItem
+                class={itemClass}
+                onSelect={() => props.onSnoozeThread(thread.id, preset.snoozedUntil)}
+              >
+                <Text>{preset.label}</Text>
+                {preset.whenLabel ? (
+                  <>
+                    <View class="flex-1" />
+                    <Text class="text-xs text-muted-foreground">{preset.whenLabel}</Text>
+                  </>
+                ) : null}
+              </MenuItem>
+            ))}
+            <MenuSeparator class="my-1 h-px bg-border" />
+            <MenuItem class={itemClass} onSelect={() => props.onCustomSnooze(thread.id)}>
+              <Text>{t("Custom…")}</Text>
+            </MenuItem>
+          </Submenu>
+        ) : null}
+        {isThreadSnoozed(thread, Date.now()) ? (
+          <MenuItem class={itemClass} onSelect={() => props.onWakeThread(thread.id)}>
+            <Icon name="play" size={14} />
+            <Text>{t("Wake thread now")}</Text>
+          </MenuItem>
+        ) : null}
+        {thread.wokeAt ? (
+          <MenuItem class={itemClass} onSelect={() => props.onDismissWoke(thread.id)}>
+            <Icon name="x" size={14} />
+            <Text>{t("Dismiss Woke notification")}</Text>
+          </MenuItem>
+        ) : null}
         <MenuItem
           class={itemClass}
           onSelect={() => {
@@ -601,6 +675,11 @@ export function Sidebar(props: {
           {buildSidebarBlocks(visibleThreads()).map((b) =>
             b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
           )}
+          {snoozedOpen()
+            ? buildSidebarBlocks(snoozedThreads()).map((b) =>
+                b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+              )
+            : []}
           {settledOpen()
             ? buildSidebarBlocks(settledThreads()).map((b) =>
               b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
@@ -615,6 +694,18 @@ export function Sidebar(props: {
           </Text>
         </View>
       ) : null}
+      <Button
+        class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
+        accessibilityLabel={t("Snoozed")}
+        onPress={() => snoozedOpen.set(!snoozedOpen())}
+      >
+        <Text class="text-xs font-medium text-muted-foreground">{t("Snoozed")}</Text>
+        <View class="flex-1" />
+        <Text class="text-xs tabular-nums text-muted-foreground">
+          {props.threads.filter((t) => isThreadSnoozed(t, Date.now())).length}
+        </Text>
+        <Icon name={snoozedOpen() ? "chevron-down" : "chevron-right"} size={12} />
+      </Button>
       <Button
         class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
         accessibilityLabel={t("Settled")}

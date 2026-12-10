@@ -3,7 +3,9 @@ import { readFile, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
 import { t, type TranslationKey } from "./i18n";
-import type { ScheduledTaskSchedule } from "./persistence";
+import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
+import type { ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
+import type { Thread } from "./data";
 import {
   cancelReplayTurn,
   clearReplayCancel,
@@ -4260,6 +4262,178 @@ export function describeSchedule(schedule: ScheduledTaskSchedule): string {
 export function resetProviderSession(threadId: string): void {
   sessionByThread.delete(threadId);
   disposeStdioThread(threadId);
+}
+// --- Snooze presets (pure; port of client-runtime threadSettled) ------------
+
+export const INDEFINITE_SNOOZE_UNTIL = Date.parse("9999-12-31T23:59:59.000Z");
+
+export function isIndefiniteSnooze(untilMs: number): boolean {
+  return untilMs >= INDEFINITE_SNOOZE_UNTIL;
+}
+
+export interface ResolvedSnoozePreset {
+  id: string;
+  label: string;
+  whenLabel: string;
+  snoozedUntil: number;
+}
+
+const SNOOZE_WEEKDAY_INDEX: Record<string, number> = {
+  sunday: 0,
+  monday: 1,
+  tuesday: 2,
+  wednesday: 3,
+  thursday: 4,
+  friday: 5,
+  saturday: 6,
+};
+
+export function snoozeDurationLabel(minutes: number): string {
+  if (minutes % (24 * 60) === 0) {
+    const days = minutes / (24 * 60);
+    return days === 1 ? t("In %{n} day", { n: String(days) }) : t("In %{n} days", { n: String(days) });
+  }
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return hours === 1 ? t("In %{n} hour", { n: String(hours) }) : t("In %{n} hours", { n: String(hours) });
+  }
+  return minutes === 1
+    ? t("In %{n} minute", { n: String(minutes) })
+    : t("In %{n} minutes", { n: String(minutes) });
+}
+
+function snoozePresetDaysAhead(
+  setting: Extract<SnoozePresetSetting, { kind: "at" }>,
+  now: Date,
+): number {
+  if (setting.day === "today") return 0;
+  if (setting.day === "tomorrow") return 1;
+  const target = SNOOZE_WEEKDAY_INDEX[setting.day] ?? 0;
+  return (target - now.getDay() + 7) % 7 || 7;
+}
+
+function snoozeTimeLabel(date: Date): string {
+  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+/** Resolve one preset against `now`; null when its wake time already passed. */
+export function resolveSnoozePreset(
+  setting: SnoozePresetSetting,
+  nowMs: number,
+): ResolvedSnoozePreset | null {
+  const now = new Date(nowMs);
+  let wake: Date;
+  let daysAhead = 0;
+  if (setting.kind === "after") {
+    wake = new Date(nowMs + setting.minutes * 60000);
+  } else {
+    daysAhead = snoozePresetDaysAhead(setting, now);
+    wake = new Date(now);
+    wake.setDate(wake.getDate() + daysAhead);
+    const [h, m] = setting.time.split(":").map(Number);
+    wake.setHours(h ?? 0, m ?? 0, 0, 0);
+    if (wake.getTime() <= nowMs) return null;
+  }
+  let label: string;
+  if (setting.kind === "after") {
+    label = snoozeDurationLabel(setting.minutes);
+  } else if (daysAhead === 0) {
+    const hour = Number(setting.time.slice(0, 2));
+    label = hour < 12 ? t("This morning") : hour < 17 ? t("This afternoon") : t("This evening");
+  } else if (daysAhead === 1) {
+    label = t("Tomorrow");
+  } else if (setting.day === "monday") {
+    label = daysAhead > 1 ? t("Next week") : t("Monday");
+  } else {
+    const dayName = wake.toLocaleDateString(undefined, { weekday: "long" });
+    label =
+      daysAhead === 7
+        ? t("Next %{day}", { day: dayName })
+        : dayName;
+  }
+  const labelNamesDay =
+    setting.kind === "at" && !(daysAhead > 1 && setting.day === "monday");
+  const time = snoozeTimeLabel(wake);
+  const sameDay = wake.toDateString() === now.toDateString();
+  return {
+    id:
+      setting.kind === "after"
+        ? `after:${setting.minutes}`
+        : `at:${setting.day}:${setting.time}`,
+    label,
+    whenLabel:
+      labelNamesDay || sameDay
+        ? time
+        : `${wake.toLocaleDateString(undefined, { weekday: "short" })} ${time}`,
+    snoozedUntil: wake.getTime(),
+  };
+}
+
+/** The snooze menu: soonest first, one row per wake minute, plus Indefinitely. */
+export function resolveSnoozePresets(
+  presets: readonly SnoozePresetSetting[] | undefined,
+  nowMs: number,
+): ResolvedSnoozePreset[] {
+  const seen = new Set<number>();
+  const resolved = (presets ?? DEFAULT_SNOOZE_PRESETS)
+    .flatMap((setting) => {
+      const r = resolveSnoozePreset(setting, nowMs);
+      return r ? [r] : [];
+    })
+    .sort((a, b) => a.snoozedUntil - b.snoozedUntil)
+    .filter((p) => {
+      const minute = Math.floor(p.snoozedUntil / 60000);
+      if (seen.has(minute)) return false;
+      seen.add(minute);
+      return true;
+    });
+  resolved.push({
+    id: "indefinite",
+    label: t("Indefinitely"),
+    whenLabel: "",
+    snoozedUntil: INDEFINITE_SNOOZE_UNTIL,
+  });
+  return resolved;
+}
+
+/** Compact wake label shown on snoozed rows ("20m" / "3h" / "2d" / "now" / ∞). */
+export function snoozeWakeLabel(untilMs: number, nowMs: number): string {
+  if (isIndefiniteSnooze(untilMs)) return "∞";
+  if (untilMs <= nowMs) return t("now");
+  const minutes = Math.max(
+    1,
+    Math.floor(untilMs / 60000) - Math.floor(nowMs / 60000),
+  );
+  if (minutes < 60) return t("%{n}m", { n: String(minutes) });
+  if (minutes < 24 * 60) return t("%{n}h", { n: String(Math.ceil(minutes / 60)) });
+  return t("%{n}d", { n: String(Math.ceil(minutes / (24 * 60))) });
+}
+
+export function canSnoozeThread(thread: {
+  status: string;
+  messages: readonly { approvalState?: string }[];
+}): boolean {
+  if (thread.status === "running") return false;
+  return !thread.messages.some((m) => m.approvalState === "pending");
+}
+
+export function isThreadSnoozed(
+  thread: { snoozedUntil?: number },
+  nowMs: number,
+): boolean {
+  return thread.snoozedUntil != null && thread.snoozedUntil > nowMs;
+}
+
+/** Main-list order for jump keys: pinned first, settled/snoozed/archived out. */
+export function orderThreadsForJump(
+  threads: readonly Thread[],
+  nowMs: number,
+): Thread[] {
+  return threads
+    .filter((t) => !t.archived && !t.settled && !isThreadSnoozed(t, nowMs))
+    .sort(
+      (a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false),
+    );
 }
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
