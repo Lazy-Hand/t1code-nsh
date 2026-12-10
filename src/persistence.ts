@@ -1428,3 +1428,257 @@ export async function saveBots(list: BotRecord[]): Promise<void> {
     await Storage.setItem(BOTS_KEY, JSON.stringify(list));
   } catch {}
 }
+
+// --- Secret providers (contracts settings.ts secretProviders + secretReference.ts) ---
+// The secret itself is never stored; a provider entry only points at an
+// external store (1Password account). NSH registers providers locally;
+// resolving references through the `op` CLI is not wired yet (see PLAN).
+
+export interface SecretProviderEntry {
+  id: string;
+  kind: string;
+  label: string;
+  config: unknown;
+}
+
+export const SECRET_PROVIDERS_KEY = "t1code-nsh.secret-providers.v1";
+
+export const SECRET_PROVIDER_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+/** Port of secretProviderIdFromName (SecretProviderDialog.logic.ts). */
+export function secretProviderIdFromName(name: string): string | null {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64)
+    .replace(/-$/, "");
+  return slug && slug.length <= 64 && SECRET_PROVIDER_ID_PATTERN.test(slug) ? slug : null;
+}
+
+/** Names with no Latin letter or digit take the first free generic id. */
+export function fallbackSecretProviderId(existingIds: ReadonlySet<string>): string {
+  for (let n = 1; ; n += 1) {
+    const id = n === 1 ? "one-password" : "one-password-" + String(n);
+    if (!existingIds.has(id)) return id;
+  }
+}
+
+export type ClassifiedSecretProvider =
+  | { kind: "one_password"; account: string }
+  | { kind: "unsupported" };
+
+const ONE_PASSWORD_ACCOUNT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** Port of classifySecretProvider: unknown kinds stay read-only but removable. */
+export function classifySecretProvider(entry: { kind: string; config: unknown }): ClassifiedSecretProvider {
+  if (entry.kind !== "one_password") return { kind: "unsupported" };
+  const config = (typeof entry.config === "object" && entry.config !== null ? entry.config : {}) as Record<string, unknown>;
+  const account = config.account;
+  if (typeof account === "string" && account.length <= 253 && ONE_PASSWORD_ACCOUNT_PATTERN.test(account)) {
+    return { kind: "one_password", account };
+  }
+  return { kind: "unsupported" };
+}
+
+export function parseSecretProviders(raw: string | null): SecretProviderEntry[] {
+  try {
+    const arr = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(arr)) return [];
+    const out: SecretProviderEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of arr) {
+      const r = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      const kind = typeof r.kind === "string" ? r.kind.trim() : "";
+      const label = typeof r.label === "string" ? r.label.trim().slice(0, 64) : "";
+      if (!id || id.length > 64 || !SECRET_PROVIDER_ID_PATTERN.test(id) || !kind || !label) continue;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, kind, label, config: r.config });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function loadSecretProviders(): Promise<SecretProviderEntry[]> {
+  try {
+    return parseSecretProviders(await Storage.getItem(SECRET_PROVIDERS_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveSecretProviders(list: SecretProviderEntry[]): Promise<void> {
+  try {
+    await Storage.setItem(SECRET_PROVIDERS_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+// --- Device hosts (contracts device.ts: ssh / eas / simlock host configs) ---
+
+export interface SshDeviceHost {
+  kind: "ssh";
+  id: string;
+  label: string;
+  target: string;
+  identityFile?: string;
+  port?: number;
+}
+
+export interface EasDeviceHost {
+  kind: "eas";
+  id: string;
+  label: string;
+  appId?: string;
+  accessToken: string;
+  maxSessionMinutes: number;
+  idleMinutes: number;
+  maxConcurrentSessions: number;
+}
+
+export interface SimlockDeviceHost {
+  kind: "simlock";
+  id: string;
+  label: string;
+  gatewayUrl: string;
+  agentToken: string;
+  maxLeases: number;
+  maxLeaseMinutes: number;
+}
+
+export type DeviceHost = SshDeviceHost | EasDeviceHost | SimlockDeviceHost;
+
+export interface DeviceHostsState {
+  ssh: SshDeviceHost[];
+  eas: EasDeviceHost[];
+  simlock: SimlockDeviceHost[];
+}
+
+export const EMPTY_DEVICE_HOSTS: DeviceHostsState = { ssh: [], eas: [], simlock: [] };
+
+export const DEVICE_HOSTS_KEY = "t1code-nsh.device-hosts.v1";
+
+export const DEVICE_HOST_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+export function isValidDeviceHostId(id: string): boolean {
+  return id.length >= 1 && id.length <= 128 && DEVICE_HOST_ID_PATTERN.test(id) && id !== "local";
+}
+
+/** Slug id from a label, collision-suffixed (the editors derive ids from labels). */
+export function deviceHostIdFromLabel(label: string, taken: ReadonlySet<string>): string {
+  let slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+  if (!slug || slug === "local") slug = "host";
+  let id = slug;
+  let n = 2;
+  while (taken.has(id)) {
+    id = slug + "-" + String(n);
+    n += 1;
+  }
+  return id;
+}
+
+function clampInt(v: unknown, min: number, max: number, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v)
+    ? Math.min(max, Math.max(min, Math.round(v)))
+    : fallback;
+}
+
+function strField(r: Record<string, unknown>, key: string): string {
+  return typeof r[key] === "string" ? (r[key] as string).trim() : "";
+}
+
+export function parseDeviceHosts(raw: string | null): DeviceHostsState {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    const r = (typeof r0 === "object" && r0 !== null ? r0 : {}) as Record<string, unknown>;
+    const taken = new Set<string>();
+    const ssh: SshDeviceHost[] = [];
+    if (Array.isArray(r.ssh)) {
+      for (const item of r.ssh) {
+        const h = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+        const id = strField(h, "id");
+        const label = strField(h, "label");
+        const target = strField(h, "target");
+        if (!isValidDeviceHostId(id) || !label || !target || /^[-\s]/.test(target) || /\s/.test(target)) continue;
+        if (taken.has(id)) continue;
+        taken.add(id);
+        const host: SshDeviceHost = { kind: "ssh", id, label, target };
+        const identityFile = strField(h, "identityFile");
+        if (identityFile) host.identityFile = identityFile;
+        if (typeof h.port === "number" && h.port >= 1 && h.port <= 65535) host.port = Math.round(h.port);
+        ssh.push(host);
+      }
+    }
+    const eas: EasDeviceHost[] = [];
+    if (Array.isArray(r.eas)) {
+      for (const item of r.eas) {
+        const h = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+        const id = strField(h, "id");
+        const label = strField(h, "label");
+        if (!isValidDeviceHostId(id) || !label) continue;
+        if (taken.has(id)) continue;
+        taken.add(id);
+        const maxSessionMinutes = clampInt(h.maxSessionMinutes, 1, 115, 30);
+        let idleMinutes = clampInt(h.idleMinutes, 1, 60, 10);
+        if (idleMinutes >= maxSessionMinutes) idleMinutes = Math.max(1, maxSessionMinutes - 1);
+        const host: EasDeviceHost = {
+          kind: "eas",
+          id,
+          label,
+          accessToken: typeof h.accessToken === "string" ? h.accessToken : "",
+          maxSessionMinutes,
+          idleMinutes,
+          maxConcurrentSessions: clampInt(h.maxConcurrentSessions, 1, 20, 2),
+        };
+        const appId = strField(h, "appId");
+        if (appId) host.appId = appId;
+        eas.push(host);
+      }
+    }
+    const simlock: SimlockDeviceHost[] = [];
+    if (Array.isArray(r.simlock)) {
+      for (const item of r.simlock) {
+        const h = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+        const id = strField(h, "id");
+        const label = strField(h, "label");
+        const gatewayUrl = strField(h, "gatewayUrl");
+        if (!isValidDeviceHostId(id) || !label || !/^https?:\/\/[^\s/]+\/?$/.test(gatewayUrl)) continue;
+        if (taken.has(id)) continue;
+        taken.add(id);
+        simlock.push({
+          kind: "simlock",
+          id,
+          label,
+          gatewayUrl,
+          agentToken: typeof h.agentToken === "string" ? h.agentToken : "",
+          maxLeases: clampInt(h.maxLeases, 1, 20, 2),
+          maxLeaseMinutes: clampInt(h.maxLeaseMinutes, 5, 240, 60),
+        });
+      }
+    }
+    return { ssh, eas, simlock };
+  } catch {
+    return { ssh: [], eas: [], simlock: [] };
+  }
+}
+
+export async function loadDeviceHosts(): Promise<DeviceHostsState> {
+  try {
+    return parseDeviceHosts(await Storage.getItem(DEVICE_HOSTS_KEY));
+  } catch {
+    return { ssh: [], eas: [], simlock: [] };
+  }
+}
+
+export async function saveDeviceHosts(state: DeviceHostsState): Promise<void> {
+  try {
+    await Storage.setItem(DEVICE_HOSTS_KEY, JSON.stringify(state));
+  } catch {}
+}

@@ -2489,3 +2489,171 @@ _version: 2
 "Runbooks, diagnostics, and recurring incident notes.":
   en: "Runbooks, diagnostics, and recurring incident notes."
   zh: "运维手册、诊断与常见事故笔记。"
+"A secret provider with this name exists.":
+  en: "A secret provider with this name exists."
+  zh: "已存在同名的密钥提供方。"
+"Access token":
+  en: "Access token"
+  zh: "访问令牌"
+"Add Expo host":
+  en: "Add Expo host"
+  zh: "添加 Expo 主机"
+"Add SSH host":
+  en: "Add SSH host"
+  zh: "添加 SSH 主机"
+"Add Simlock host":
+  en: "Add Simlock host"
+  zh: "添加 Simlock 主机"
+"Add a 1Password account, then pick it as the source of a provider variable.":
+  en: "Add a 1Password account, then pick it as the source of a provider variable."
+  zh: "添加一个 1Password 账户，然后将其选为提供方变量的来源。"
+"Add an SSH, Expo, or Simlock host to reach simulators and devices.":
+  en: "Add an SSH, Expo, or Simlock host to reach simulators and devices."
+  zh: "添加 SSH、Expo 或 Simlock 主机以访问模拟器和设备。"
+"Add host":
+  en: "Add host"
+  zh: "添加主机"
+"Agent token":
+  en: "Agent token"
+  zh: "Agent 令牌"
+"App ID":
+  en: "App ID"
+  zh: "App ID"
+"Authorized clients":
+  en: "Authorized clients"
+  zh: "已授权客户端"
+"Connect-device approvals need a T3 server, which NSH does not run.":
+  en: "Connect-device approvals need a T3 server, which NSH does not run."
+  zh: "连接设备审批需要 T3 服务器，而 NSH 不运行服务器。"
+"Device sources":
+  en: "Device sources"
+  zh: "设备源"
+"Edit host":
+  en: "Edit host"
+  zh: "编辑主机"
+"Edit provider":
+  en: "Edit provider"
+  zh: "编辑提供方"
+"Enter a gateway URL like https://gateway.example.com:4700.":
+  en: "Enter a gateway URL like https://gateway.example.com:4700."
+  zh: "请输入如 https://gateway.example.com:4700 的网关 URL。"
+"Enter a name.":
+  en: "Enter a name."
+  zh: "请输入名称。"
+"Enter a port between 1 and 65535.":
+  en: "Enter a port between 1 and 65535."
+  zh: "请输入 1 到 65535 之间的端口。"
+"Enter a target like user@host.":
+  en: "Enter a target like user@host."
+  zh: "请输入如 user@host 的目标。"
+"Enter the 1Password account.":
+  en: "Enter the 1Password account."
+  zh: "请输入 1Password 账户。"
+"Environment":
+  en: "Environment"
+  zh: "环境"
+"Expo host":
+  en: "Expo host"
+  zh: "Expo 主机"
+"Gateway URL":
+  en: "Gateway URL"
+  zh: "网关 URL"
+"Hide":
+  en: "Hide"
+  zh: "隐藏"
+"Identity file":
+  en: "Identity file"
+  zh: "身份文件"
+"Idle minutes":
+  en: "Idle minutes"
+  zh: "空闲分钟数"
+"Idle minutes must be smaller than session minutes.":
+  en: "Idle minutes must be smaller than session minutes."
+  zh: "空闲分钟数必须小于会话分钟数。"
+"Local simulators":
+  en: "Local simulators"
+  zh: "本地模拟器"
+"Loopback only. NSH agents run on this machine; nothing remote can connect.":
+  en: "Loopback only. NSH agents run on this machine; nothing remote can connect."
+  zh: "仅回环。NSH 智能体在本机运行，远程无法连接。"
+"Max concurrent sessions":
+  en: "Max concurrent sessions"
+  zh: "最大并发会话数"
+"Max lease minutes":
+  en: "Max lease minutes"
+  zh: "最大租期分钟数"
+"Max leases":
+  en: "Max leases"
+  zh: "最大租约数"
+"Max session minutes":
+  en: "Max session minutes"
+  zh: "最大会话分钟数"
+"Network exposure":
+  en: "Network exposure"
+  zh: "网络暴露"
+"No device has connected through T3 Connect yet.":
+  en: "No device has connected through T3 Connect yet."
+  zh: "还没有设备通过 T3 Connect 连接。"
+"No device hosts configured.":
+  en: "No device hosts configured."
+  zh: "尚未配置设备主机。"
+"No pairing links or client sessions.":
+  en: "No pairing links or client sessions."
+  zh: "没有配对链接或客户端会话。"
+"No secret providers configured.":
+  en: "No secret providers configured."
+  zh: "尚未配置密钥提供方。"
+"Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH.":
+  en: "Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH."
+  zh: "原版的配对、Tailscale HTTPS 与多环境控制需要服务器，NSH 中不可用。"
+"Port":
+  en: "Port"
+  zh: "端口"
+"Provider server":
+  en: "Provider server"
+  zh: "提供方服务器"
+"Reveal":
+  en: "Reveal"
+  zh: "显示"
+"SSH config default":
+  en: "SSH config default"
+  zh: "SSH 配置默认"
+"Secret providers":
+  en: "Secret providers"
+  zh: "密钥提供方"
+"Simulators and emulators installed on this environment's machine.":
+  en: "Simulators and emulators installed on this environment's machine."
+  zh: "安装在此环境机器上的模拟器和仿真器。"
+"T3 Connect devices":
+  en: "T3 Connect devices"
+  zh: "T3 Connect 设备"
+"Target":
+  en: "Target"
+  zh: "目标"
+"Test connection":
+  en: "Test connection"
+  zh: "测试连接"
+"Testing connection":
+  en: "Testing connection"
+  zh: "测试中…"
+"The secret itself is never stored. Resolving op:// references through the op CLI is not wired in NSH yet; providers are registered locally in the meantime.":
+  en: "The secret itself is never stored. Resolving op:// references through the op CLI is not wired in NSH yet; providers are registered locally in the meantime."
+  zh: "密钥本身从不存储。通过 op CLI 解析 op:// 引用在 NSH 中尚未接通；目前仅在本地登记提供方。"
+"This app":
+  en: "This app"
+  zh: "本应用"
+"This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.":
+  en: "This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password."
+  zh: "本应用没有可配对的服务器：智能体在本地运行，回环提供方服务器使用每次启动生成的密码。"
+"This machine":
+  en: "This machine"
+  zh: "本机"
+"Toggle account visibility":
+  en: "Toggle account visibility"
+  zh: "切换账户可见性"
+"Unsupported provider (%{kind})":
+  en: "Unsupported provider (%{kind})"
+  zh: "不支持的提供方（%{kind}）"
+"user@host or SSH alias":
+  en: "user@host or SSH alias"
+  zh: "user@host 或 SSH 别名"

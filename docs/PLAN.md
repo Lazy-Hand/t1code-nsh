@@ -1307,3 +1307,44 @@ streaming verified by the user via nsh run.
   green; pure tests (slug/template/context/consolidation/
   parse); UI test drives create -> SOUL edit+save -> home chat
   -> consolidate thread -> two-step delete.
+- Follow-up (secrets/devices/connections/access): the last four
+  placeholder settings pages implemented as local equivalents.
+  Secrets: local secret-provider registry (t1code-nsh.
+  secret-providers.v1) mirroring contracts SecretProviderConfig
+  (id slug rules + generic fallback ids ported from
+  SecretProviderDialog.logic; one_password account pattern
+  ported; unknown kinds round-trip read-only/removable),
+  list/add/edit/remove with account reveal toggle and
+  op:// env-reference uses. Deviation: resolving references
+  through the op CLI is not wired (transports do not inject
+  resolved secrets yet; `op` is not installed on the dev host
+  either), so registration only.
+  Devices: device-host registry (t1code-nsh.device-hosts.v1)
+  mirroring contracts device.ts ssh/eas/simlock configs with
+  their defaults and ranges (eas idle<session rule enforced,
+  simlock gateway pattern, ssh target pattern), inline editors
+  per kind, SSH connection test via /usr/bin/ssh BatchMode
+  (new process grants for ssh/xcrun), and a Local simulators
+  section probing this machine through the login shell
+  (simctl -j counts + adb devices, pure parser tested).
+  Deviation: Expo/Simlock credential checks that need their
+  cloud accounts are not probed; tokens are stored in the
+  local registry (the original keeps them in its secret
+  store). Connections: original is environment/network-access
+  management (network exposure, Tailscale HTTPS, pairing
+  revoke, WSL backends); NSH single-device renders what is
+  true locally - This machine + Local, provider server probe
+  (opencode binary/version + 127.0.0.1:14096, reusing the
+  diagnostics probe), loopback-only exposure row, This app
+  version/platform, and a note that server-backed controls
+  are unavailable. Access: AuthorizedClientsSettings +
+  ConnectDeviceApprovalSettings equivalents - authorized
+  clients and T3 Connect devices sections render their
+  verbatim empty states (No pairing links or client sessions.
+  / No device has connected through T3 Connect yet.) with
+  the NSH reason (no server to pair with; per-launch loopback
+  password). Verified: nsh check green; pure tests (provider
+  slug/classify/parse, device-host parse/defaults/unique ids,
+  ssh args, simulator output parse); UI tests for secret
+  provider creation + reveal, SSH host creation + local
+  simulators section, connections/access rendering.

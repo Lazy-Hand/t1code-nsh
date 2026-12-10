@@ -4435,6 +4435,91 @@ export function orderThreadsForJump(
       (a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false),
     );
 }
+// --- Device host probes (Settings > Devices) ---------------------------------
+
+export const SSH_BINARY = "/usr/bin/ssh";
+
+/** Pure: ssh CLI args for a BatchMode connect probe against an SSH device host. */
+export function sshProbeArgs(host: { target: string; identityFile?: string; port?: number }): string[] {
+  const args = [
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=5",
+    "-o",
+    "StrictHostKeyChecking=no",
+  ];
+  if (host.port) args.push("-p", String(host.port));
+  if (host.identityFile) args.push("-i", host.identityFile);
+  args.push(host.target, "true");
+  return args;
+}
+
+export interface SshProbeResult {
+  ok: boolean;
+  detail: string;
+}
+
+export async function probeSshDeviceHost(host: {
+  target: string;
+  identityFile?: string;
+  port?: number;
+}): Promise<SshProbeResult> {
+  try {
+    const r = await run(SSH_BINARY, sshProbeArgs(host), { timeoutMs: 10000 });
+    if (r.code === 0) return { ok: true, detail: "Connected" };
+    const stderr = (r.stderr ?? "").trim().split("\n").filter(Boolean).pop() ?? "";
+    return { ok: false, detail: stderr ? stderr.slice(0, 200) : "Connection failed" };
+  } catch (e) {
+    return { ok: false, detail: errorText(e).slice(0, 200) };
+  }
+}
+
+export interface LocalSimulatorProbe {
+  ios: { available: boolean; count: number; detail: string };
+  android: { available: boolean; count: number; detail: string };
+}
+
+const SIMULATOR_SHELL_SCRIPT =
+  "{ command -v xcrun >/dev/null 2>&1 && xcrun simctl list devices available -j; } 2>/dev/null; echo __SIMCTL_END__; { command -v adb >/dev/null 2>&1 && adb devices -l; } 2>/dev/null";
+
+/** Pure: parse the combined simctl -j + adb devices output of SIMULATOR_SHELL_SCRIPT. */
+export function parseSimulatorProbeOutput(stdout: string): LocalSimulatorProbe {
+  const marker = "__SIMCTL_END__";
+  const idx = stdout.indexOf(marker);
+  const simctlPart = (idx >= 0 ? stdout.slice(0, idx) : stdout).trim();
+  const adbPart = idx >= 0 ? stdout.slice(idx + marker.length) : "";
+  let ios: LocalSimulatorProbe["ios"] = { available: false, count: 0, detail: "Not set up on this machine." };
+  if (simctlPart) {
+    try {
+      const parsed = JSON.parse(simctlPart) as { devices?: Record<string, unknown[]> };
+      const devices = parsed.devices ?? {};
+      const count = Object.values(devices).reduce((acc, list) => acc + (Array.isArray(list) ? list.length : 0), 0);
+      ios = { available: true, count, detail: count > 0 ? count + " available" : "xcrun present, no simulators" };
+    } catch {}
+  }
+  let android: LocalSimulatorProbe["android"] = { available: false, count: 0, detail: "Not set up on this machine." };
+  const adbLines = adbPart.split("\n").map((l) => l.trim()).filter((l) => /\tdevice\b/.test(l) && !/\toffline\b/.test(l));
+  const adbPresent = /List of devices/.test(adbPart);
+  if (adbPresent) {
+    android = {
+      available: true,
+      count: adbLines.length,
+      detail: adbLines.length > 0 ? adbLines.length + " connected" : "adb present, none connected",
+    };
+  }
+  return { ios, android };
+}
+
+export async function probeLocalSimulators(): Promise<LocalSimulatorProbe> {
+  try {
+    const r = await run("/bin/zsh", ["-lc", SIMULATOR_SHELL_SCRIPT], { timeoutMs: 30000 });
+    return parseSimulatorProbeOutput(r.stdout ?? "");
+  } catch {
+    return parseSimulatorProbeOutput("");
+  }
+}
+
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
   threadKey: string,

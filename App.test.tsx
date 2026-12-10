@@ -19,6 +19,8 @@ import {
   THREAD_DEFAULTS_KEY,
   SCHEDULED_TASKS_KEY,
   BOTS_KEY,
+  SECRET_PROVIDERS_KEY,
+  DEVICE_HOSTS_KEY,
   LABS_SETTINGS_KEY,
   SNAP_SHOT_SETTINGS_KEY,
   BROWSER_SETTINGS_KEY,
@@ -2470,4 +2472,120 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   await app.waitUntil(() => app.texts().includes("Confirm delete"));
   await app.press("Confirm delete");
   await app.waitUntil(() => storedBots().length === 0);
+});
+
+test("secrets/devices pure helpers", async () => {
+  const {
+    parseSecretProviders,
+    classifySecretProvider,
+    secretProviderIdFromName,
+    fallbackSecretProviderId,
+  } = await import("./src/persistence");
+  const { parseDeviceHosts, deviceHostIdFromLabel, isValidDeviceHostId } = await import(
+    "./src/persistence"
+  );
+  const { sshProbeArgs, parseSimulatorProbeOutput } = await import("./src/agent");
+  expect(secretProviderIdFromName("Work 1Password")).toBe("work-1password");
+  expect(secretProviderIdFromName("\u4e2d\u6587\u540d")).toBe(null);
+  expect(fallbackSecretProviderId(new Set(["one-password"]))).toBe("one-password-2");
+  expect(classifySecretProvider({ kind: "one_password", config: { account: "work" } })).toEqual({
+    kind: "one_password",
+    account: "work",
+  });
+  expect(classifySecretProvider({ kind: "vault99", config: {} })).toEqual({ kind: "unsupported" });
+  expect(classifySecretProvider({ kind: "one_password", config: { account: "-bad" } })).toEqual({
+    kind: "unsupported",
+  });
+  const providers = parseSecretProviders(
+    JSON.stringify([
+      { id: "work", kind: "one_password", label: "Work", config: { account: "work" } },
+      { id: "work", kind: "one_password", label: "Dupe", config: { account: "x" } },
+      { id: "bad id!", kind: "one_password", label: "Bad" },
+      { id: "future", kind: "future_kind", label: "Future", config: { any: true } },
+    ]),
+  );
+  expect(providers.map((e) => e.id)).toEqual(["work", "future"]);
+  expect(isValidDeviceHostId("build-box")).toBe(true);
+  expect(isValidDeviceHostId("local")).toBe(false);
+  expect(deviceHostIdFromLabel("Local", new Set())).toBe("host");
+  expect(deviceHostIdFromLabel("Build Box", new Set(["build-box"]))).toBe("build-box-2");
+  const hosts = parseDeviceHosts(
+    JSON.stringify({
+      ssh: [
+        { id: "build", label: "Build", target: "user@build.local", port: 2222 },
+        { id: "bad", label: "Bad", target: "-oProxyCommand=evil" },
+        { id: "build", label: "Dupe", target: "a@b" },
+      ],
+      eas: [{ id: "expo1", label: "Expo", maxSessionMinutes: 30, idleMinutes: 45 }],
+      simlock: [
+        { id: "sim1", label: "Sim", gatewayUrl: "https://gw.example.com:4700" },
+        { id: "sim2", label: "Bad", gatewayUrl: "ftp://nope" },
+      ],
+    }),
+  );
+  expect(hosts.ssh.length).toBe(1);
+  expect(hosts.ssh[0].port).toBe(2222);
+  expect(hosts.eas[0]).toMatchObject({ maxSessionMinutes: 30, idleMinutes: 29, maxConcurrentSessions: 2 });
+  expect(hosts.simlock.length).toBe(1);
+  expect(hosts.simlock[0].maxLeaseMinutes).toBe(60);
+  const args = sshProbeArgs({ target: "user@h", identityFile: "~/.ssh/id", port: 2222 });
+  expect(args).toContain("BatchMode=yes");
+  expect(args.slice(-2)).toEqual(["user@h", "true"]);
+  const sim = parseSimulatorProbeOutput(
+    JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-17-0": [{}, {}], "com.apple.CoreSimulator.SimRuntime.watchOS": [{}] } }) +
+      "\n__SIMCTL_END__\nList of devices attached\nemulator-5554\tdevice product:sdk model:Pixel\n0a1b\toffline\n",
+  );
+  expect(sim.ios).toMatchObject({ available: true, count: 3 });
+  expect(sim.android).toMatchObject({ available: true, count: 1 });
+  const none = parseSimulatorProbeOutput("");
+  expect(none.ios.available).toBe(false);
+  expect(none.android.detail).toBe("Not set up on this machine.");
+});
+
+test("secrets page creates a provider", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Secrets");
+  await app.waitUntil(() => app.texts().includes("No secret providers configured."));
+  await app.press("Add provider");
+  await app.waitUntil(() => app.texts().includes("Account"));
+  await app.paste("label:Name", { text: "Work 1Password" });
+  await app.paste("label:Account", { text: "work-acct" });
+  await app.press("Save");
+  await app.waitUntil(() =>
+    (app.storage()[SECRET_PROVIDERS_KEY] ?? "").includes('"id":"work-1password"'),
+  );
+  await app.waitUntil(() => app.texts().includes("Work 1Password"));
+  await app.press("Reveal");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("work-acct")));
+});
+
+test("devices page adds ssh host + local simulators section", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Devices");
+  await app.waitUntil(() => app.texts().includes("No device hosts configured."));
+  await app.waitUntil(() => app.texts().includes("Local simulators"));
+  await app.press("Add SSH host");
+  await app.waitUntil(() => app.texts().includes("Target"));
+  await app.paste("label:Name", { text: "Build box" });
+  await app.paste("label:Target", { text: "user@build.local" });
+  await app.press("Save");
+  await app.waitUntil(() =>
+    (app.storage()[DEVICE_HOSTS_KEY] ?? "").includes('"target":"user@build.local"'),
+  );
+  await app.waitUntil(() => app.texts().includes("Build box"));
+});
+
+test("connections and access pages render local state", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Connections");
+  await app.waitUntil(() => app.texts().includes("This machine"));
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("127.0.0.1:14096") || x.includes("Not installed") || x.includes("Checking")),
+  );
+  await app.press("Access");
+  await app.waitUntil(() => app.texts().includes("No pairing links or client sessions."));
+  await app.waitUntil(() => app.texts().includes("No device has connected through T3 Connect yet."));
 });

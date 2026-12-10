@@ -85,7 +85,9 @@
         "/Users/lazyhand/.local/bin/opencode",
         "git",
         "/bin/zsh",
-        "/usr/bin/python3"
+        "/usr/bin/python3",
+        "/usr/bin/ssh",
+        "/usr/bin/xcrun"
       ]
     },
     "fs": {

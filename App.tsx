@@ -57,6 +57,8 @@ import {
   nextRunAfterRun,
   nextScheduledRunAt,
   orderThreadsForJump,
+  probeLocalSimulators,
+  probeSshDeviceHost,
   resetProviderSession,
 } from "./src/agent";
 import {
@@ -105,7 +107,9 @@ import {
   loadProjectSettings,
   loadBrowserSettings,
   loadBots,
+  loadDeviceHosts,
   loadLabsSettings,
+  loadSecretProviders,
   loadScheduledTasks,
   loadSnapShotSettings,
   loadSourceControlSettings,
@@ -115,7 +119,9 @@ import {
   saveProjectSettings,
   saveBrowserSettings,
   saveBots,
+  saveDeviceHosts,
   saveLabsSettings,
+  saveSecretProviders,
   saveScheduledTasks,
   saveSnapShotSettings,
   saveSourceControlSettings,
@@ -126,6 +132,9 @@ import {
   type SourceControlSettings,
   type ThreadDefaults,
   type BotRecord,
+  type DeviceHost,
+  type DeviceHostsState,
+  type SecretProviderEntry,
   type BrowserSettings,
   type LabsSettings,
   type ScheduledTask,
@@ -992,6 +1001,8 @@ function App() {
     snoozeDialogThread.set(null);
   };
   const bots = signal<BotRecord[]>([]);
+  const secretProviders = signal<SecretProviderEntry[]>([]);
+  const deviceHosts = signal<DeviceHostsState>({ ssh: [], eas: [], simlock: [] });
   const botMemoryTarget = signal<string | null>(null);
   const botEditTarget = signal<string | null>(null);
   const setBots = (next: BotRecord[]) => {
@@ -1142,6 +1153,8 @@ function App() {
         b.workspaceRoot ? b : { ...b, workspaceRoot: botWorkspaceDir(b.slug) },
       ),
     );
+    secretProviders.set(await loadSecretProviders());
+    deviceHosts.set(await loadDeviceHosts());
     snapShotSettings.set(await loadSnapShotSettings());
     browserSettings.set(await loadBrowserSettings());
     tickScheduledTasks();
@@ -2026,6 +2039,33 @@ function App() {
     if (botEditTarget() === slug) botEditTarget.set(null);
     void deleteBotFiles(bot);
   };
+  const setSecretProviders = (next: SecretProviderEntry[]) => {
+    secretProviders.set(next);
+    void saveSecretProviders(next);
+  };
+  const upsertSecretProvider = (entry: SecretProviderEntry) => {
+    const list = secretProviders();
+    const idx = list.findIndex((e) => e.id === entry.id);
+    setSecretProviders(idx >= 0 ? list.map((e, i) => (i === idx ? entry : e)) : [...list, entry]);
+  };
+  const deleteSecretProvider = (id: string) =>
+    setSecretProviders(secretProviders().filter((e) => e.id !== id));
+  const setDeviceHostsState = (next: DeviceHostsState) => {
+    deviceHosts.set(next);
+    void saveDeviceHosts(next);
+  };
+  const upsertDeviceHost = (host: DeviceHost) => {
+    const state = deviceHosts();
+    const list = state[host.kind] as DeviceHost[];
+    const idx = list.findIndex((h) => h.id === host.id);
+    const nextList = idx >= 0 ? list.map((h, i) => (i === idx ? host : h)) : [...list, host];
+    setDeviceHostsState({ ...state, [host.kind]: nextList });
+  };
+  const deleteDeviceHost = (kind: DeviceHost["kind"], id: string) => {
+    const state = deviceHosts();
+    const list = (state[kind] as DeviceHost[]).filter((h) => h.id !== id);
+    setDeviceHostsState({ ...state, [kind]: list });
+  };
   const openBotHomeChat = (slug: string) => {
     const bot = bots().find((b) => b.slug === slug);
     if (!bot) return;
@@ -2855,6 +2895,14 @@ function App() {
                       botMemoryTarget.set(null);
                       botEditTarget.set(null);
                     }}
+                    secretProviders={secretProviders()}
+                    onUpsertSecretProvider={upsertSecretProvider}
+                    onDeleteSecretProvider={deleteSecretProvider}
+                    deviceHosts={deviceHosts()}
+                    onUpsertDeviceHost={upsertDeviceHost}
+                    onDeleteDeviceHost={deleteDeviceHost}
+                    onProbeSshHost={(host) => probeSshDeviceHost(host)}
+                    onProbeLocalSimulators={() => probeLocalSimulators()}
                     initialSection={settingsSection()}
                   />
                     </View>

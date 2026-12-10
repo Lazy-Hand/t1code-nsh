@@ -13,6 +13,8 @@ import {
   listMcpSources,
   probeMcpServer,
   probeProviderBinary,
+  type LocalSimulatorProbe,
+  type SshProbeResult,
   saveMcpServer,
   splitCommandArgs,
   type McpServerEntry,
@@ -45,6 +47,10 @@ import type {
   ThreadDefaults,
   SnoozePresetSetting,
   BotRecord,
+  DeviceHost,
+  DeviceHostsState,
+  SecretProviderEntry,
+  SshDeviceHost,
   BrowserSettings,
   LabsSettings,
   ScheduledTask,
@@ -69,7 +75,12 @@ import {
   THREAD_DEFAULTS_KEY,
   WORKTREE_SETTINGS_KEY,
   DEFAULT_SNOOZE_PRESETS,
+  classifySecretProvider,
+  deviceHostIdFromLabel,
+  fallbackSecretProviderId,
   isValidBotMemoryFilePath,
+  isValidDeviceHostId,
+  secretProviderIdFromName,
   defaultProjectDefaults,
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -501,6 +512,14 @@ export function SettingsView(props: {
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
+  secretProviders: SecretProviderEntry[];
+  onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
+  onDeleteSecretProvider: (id: string) => void;
+  deviceHosts: DeviceHostsState;
+  onUpsertDeviceHost: (host: DeviceHost) => void;
+  onDeleteDeviceHost: (kind: DeviceHost["kind"], id: string) => void;
+  onProbeSshHost: (host: SshDeviceHost) => Promise<SshProbeResult>;
+  onProbeLocalSimulators: () => Promise<LocalSimulatorProbe>;
   labsSettings: LabsSettings;
   onLabsChange: (patch: Partial<LabsSettings>) => void;
   snapShotSettings: SnapShotSettings;
@@ -621,6 +640,14 @@ export function SettingsView(props: {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          secretProviders={props.secretProviders}
+          onUpsertSecretProvider={props.onUpsertSecretProvider}
+          onDeleteSecretProvider={props.onDeleteSecretProvider}
+          deviceHosts={props.deviceHosts}
+          onUpsertDeviceHost={props.onUpsertDeviceHost}
+          onDeleteDeviceHost={props.onDeleteDeviceHost}
+          onProbeSshHost={props.onProbeSshHost}
+          onProbeLocalSimulators={props.onProbeLocalSimulators}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -676,6 +703,14 @@ export function SettingsView(props: {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          secretProviders={props.secretProviders}
+          onUpsertSecretProvider={props.onUpsertSecretProvider}
+          onDeleteSecretProvider={props.onDeleteSecretProvider}
+          deviceHosts={props.deviceHosts}
+          onUpsertDeviceHost={props.onUpsertDeviceHost}
+          onDeleteDeviceHost={props.onDeleteDeviceHost}
+          onProbeSshHost={props.onProbeSshHost}
+          onProbeLocalSimulators={props.onProbeLocalSimulators}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -761,6 +796,14 @@ type SettingsContentProps = {
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
+  secretProviders: SecretProviderEntry[];
+  onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
+  onDeleteSecretProvider: (id: string) => void;
+  deviceHosts: DeviceHostsState;
+  onUpsertDeviceHost: (host: DeviceHost) => void;
+  onDeleteDeviceHost: (kind: DeviceHost["kind"], id: string) => void;
+  onProbeSshHost: (host: SshDeviceHost) => Promise<SshProbeResult>;
+  onProbeLocalSimulators: () => Promise<LocalSimulatorProbe>;
   labsSettings: LabsSettings;
   onLabsChange: (patch: Partial<LabsSettings>) => void;
   snapShotSettings: SnapShotSettings;
@@ -1247,6 +1290,38 @@ function SettingsContent(props: SettingsContentProps) {
       syncMemoryDrafts(bot);
     }
   });
+  const secretPanelOpen = signal(false);
+  const secretEditId = signal<string | null>(null);
+  const secretNameDraft = signal("");
+  const secretAccountDraft = signal("");
+  const secretError = signal("");
+  const secretDeleteArm = signal<string | null>(null);
+  const revealedSecretId = signal<string | null>(null);
+  const deviceEdit = signal<{ kind: DeviceHost["kind"]; id: string | null } | null>(null);
+  const devLabel = signal("");
+  const devTarget = signal("");
+  const devIdentityFile = signal("");
+  const devPort = signal("");
+  const devAppId = signal("");
+  const devAccessToken = signal("");
+  const devMaxSession = signal("30");
+  const devIdle = signal("10");
+  const devMaxConcurrent = signal("2");
+  const devGatewayUrl = signal("");
+  const devAgentToken = signal("");
+  const devMaxLeases = signal("2");
+  const devMaxLeaseMinutes = signal("60");
+  const deviceError = signal("");
+  const deviceDeleteArm = signal<string | null>(null);
+  const sshProbeById = signal<Record<string, { testing: boolean; ok: boolean | null; detail: string }>>({});
+  const localSimProbe = signal<LocalSimulatorProbe | null>(null);
+  const localSimLoaded = signal(false);
+  effect(() => {
+    if (section() === "devices" && !localSimLoaded()) {
+      localSimLoaded.set(true);
+      void props.onProbeLocalSimulators().then((r) => localSimProbe.set(r)).catch(() => localSimProbe.set(null));
+    }
+  });
   const kbQuery = signal("");
   // Read-only subset: only shortcuts actually wired in NSH (ThreadView
   // keymap bindings). Keystroke labels follow the Chat send-shortcut
@@ -1407,7 +1482,7 @@ const loadDiagnostics = async () => {
 };
 effect(() => {
   const sec = section();
-  if ((sec === "diagnostics" || sec === "maintenance") && !diagLoaded()) {
+  if ((sec === "diagnostics" || sec === "maintenance" || sec === "connections") && !diagLoaded()) {
     void loadDiagnostics();
   }
 });
@@ -3003,6 +3078,545 @@ const renderTools = () => {
   );
 };
 const deleteArmedId = signal<string | null>(null);
+const secretProviderUsesFor = (entry: SecretProviderEntry): string[] => {
+  const classified = classifySecretProvider(entry);
+  if (classified.kind !== "one_password") return [];
+  const uses: string[] = [];
+  for (const inst of props.providers) {
+    for (const variable of inst.env ?? []) {
+      if ((variable.value ?? "").startsWith("op://")) {
+        uses.push(inst.displayName + " · " + variable.name);
+      }
+    }
+  }
+  return uses;
+};
+const renderSecrets = () => {
+  const openSecretPanel = (entry: SecretProviderEntry | null) => {
+    secretPanelOpen.set(true);
+    secretEditId.set(entry?.id ?? null);
+    secretNameDraft.set(entry?.label ?? "");
+    const classified = entry ? classifySecretProvider(entry) : null;
+    secretAccountDraft.set(classified?.kind === "one_password" ? classified.account : "");
+    secretError.set("");
+  };
+  const saveSecretPanel = () => {
+    const name = secretNameDraft().trim();
+    const account = secretAccountDraft().trim();
+    if (!name || name.length > 64) {
+      secretError.set(t("Enter a name."));
+      return;
+    }
+    if (!account || account.length > 253 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(account)) {
+      secretError.set(t("Enter the 1Password account."));
+      return;
+    }
+    const existingIds = new Set(props.secretProviders.map((e) => e.id));
+    let id = secretEditId();
+    if (!id) {
+      id = secretProviderIdFromName(name) ?? fallbackSecretProviderId(existingIds);
+      if (existingIds.has(id)) {
+        secretError.set(t("A secret provider with this name exists."));
+        return;
+      }
+    }
+    props.onUpsertSecretProvider({ id, kind: "one_password", label: name, config: { account } });
+    secretPanelOpen.set(false);
+  };
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Secret providers")}</Text>
+          <Button
+            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Add provider")}
+            onPress={() => openSecretPanel(null)}
+          >
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add provider")}</Text>
+          </Button>
+        </View>
+        {secretPanelOpen() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <Text class="text-sm font-medium text-foreground">
+              {secretEditId() ? t("Edit provider") : t("Add provider")}
+            </Text>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput value={secretNameDraft()} onChange={(v) => secretNameDraft.set(v)} accessibilityLabel={t("Name")} />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Account")}</Text>
+              <DraftInput value={secretAccountDraft()} onChange={(v) => secretAccountDraft.set(v)} placeholder="my-account" accessibilityLabel={t("Account")} />
+            </View>
+            {secretError() ? (
+              <Text class="text-xs text-red-600">{secretError()}</Text>
+            ) : null}
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button
+                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => secretPanelOpen.set(false)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => saveSecretPanel()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        <View class="border border-border rounded-xl px-4">
+          {props.secretProviders.length ? (
+            props.secretProviders.map((entry, idx) => {
+              const classified = classifySecretProvider(entry);
+              const uses = secretProviderUsesFor(entry);
+              return (
+                <SettingRow
+                  first={idx === 0}
+                  label={entry.label}
+                  description={
+                    classified.kind === "one_password"
+                      ? "1Password · " + (revealedSecretId() === entry.id ? classified.account : "••••••••")
+                      : t("Unsupported provider (%{kind})", { kind: entry.kind })
+                  }
+                >
+                  <View class="flex-row items-center gap-1.5">
+                    {classified.kind === "one_password" ? (
+                      <Button
+                        class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Toggle account visibility")}
+                        onPress={() => revealedSecretId.set(revealedSecretId() === entry.id ? null : entry.id)}
+                      >
+                        <Text class="text-xs text-foreground">{revealedSecretId() === entry.id ? t("Hide") : t("Reveal")}</Text>
+                      </Button>
+                    ) : null}
+                    {classified.kind === "one_password" ? (
+                      <Button
+                        class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Edit")}
+                        onPress={() => openSecretPanel(entry)}
+                      >
+                        <Text class="text-xs text-foreground">{t("Edit")}</Text>
+                      </Button>
+                    ) : null}
+                    <Button
+                      class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={secretDeleteArm() === entry.id ? t("Confirm delete") : t("Remove")}
+                      onPress={() => {
+                        if (secretDeleteArm() === entry.id) {
+                          secretDeleteArm.set(null);
+                          props.onDeleteSecretProvider(entry.id);
+                        } else {
+                          secretDeleteArm.set(entry.id);
+                        }
+                      }}
+                    >
+                      <Text class={`text-xs ${secretDeleteArm() === entry.id ? "font-medium text-red-600" : "text-foreground"}`}>
+                        {secretDeleteArm() === entry.id ? t("Confirm delete") : t("Remove")}
+                      </Text>
+                    </Button>
+                  </View>
+                  {uses.length ? (
+                    <Text class="text-xs text-muted-foreground">{uses.join(", ")}</Text>
+                  ) : null}
+                </SettingRow>
+              );
+            })
+          ) : (
+            <SettingRow
+              first
+              label={t("No secret providers configured.")}
+              description={t("Add a 1Password account, then pick it as the source of a provider variable.")}
+            />
+          )}
+        </View>
+        <Text class="text-xs text-muted-foreground">
+          {t("The secret itself is never stored. Resolving op:// references through the op CLI is not wired in NSH yet; providers are registered locally in the meantime.")}
+        </Text>
+      </View>
+    </View>
+  );
+};
+const allDeviceHosts = (): DeviceHost[] => [
+  ...props.deviceHosts.ssh,
+  ...props.deviceHosts.eas,
+  ...props.deviceHosts.simlock,
+];
+const openDeviceEditor = (host: DeviceHost | null, kind: DeviceHost["kind"]) => {
+  deviceEdit.set({ kind, id: host?.id ?? null });
+  deviceError.set("");
+  devLabel.set(host?.label ?? "");
+  devTarget.set(host?.kind === "ssh" ? host.target : "");
+  devIdentityFile.set(host?.kind === "ssh" ? host.identityFile ?? "" : "");
+  devPort.set(host?.kind === "ssh" && host.port ? String(host.port) : "");
+  devAppId.set(host?.kind === "eas" ? host.appId ?? "" : "");
+  devAccessToken.set(host?.kind === "eas" ? host.accessToken : "");
+  devMaxSession.set(host?.kind === "eas" ? String(host.maxSessionMinutes) : "30");
+  devIdle.set(host?.kind === "eas" ? String(host.idleMinutes) : "10");
+  devMaxConcurrent.set(host?.kind === "eas" ? String(host.maxConcurrentSessions) : "2");
+  devGatewayUrl.set(host?.kind === "simlock" ? host.gatewayUrl : "");
+  devAgentToken.set(host?.kind === "simlock" ? host.agentToken : "");
+  devMaxLeases.set(host?.kind === "simlock" ? String(host.maxLeases) : "2");
+  devMaxLeaseMinutes.set(host?.kind === "simlock" ? String(host.maxLeaseMinutes) : "60");
+};
+const saveDeviceEditor = () => {
+  const edit = deviceEdit();
+  if (!edit) return;
+  const label = devLabel().trim();
+  if (!label) {
+    deviceError.set(t("Enter a name."));
+    return;
+  }
+  const taken = new Set(allDeviceHosts().map((h) => h.id));
+  const id = edit.id ?? deviceHostIdFromLabel(label, taken);
+  if (edit.kind === "ssh") {
+    const target = devTarget().trim();
+    if (!target || /^[-\s]/.test(target) || /\s/.test(target)) {
+      deviceError.set(t("Enter a target like user@host."));
+      return;
+    }
+    const portNum = devPort().trim() ? Number(devPort()) : undefined;
+    if (portNum !== undefined && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+      deviceError.set(t("Enter a port between 1 and 65535."));
+      return;
+    }
+    const host: DeviceHost = {
+      kind: "ssh",
+      id,
+      label,
+      target,
+      ...(devIdentityFile().trim() ? { identityFile: devIdentityFile().trim() } : {}),
+      ...(portNum !== undefined ? { port: portNum } : {}),
+    };
+    props.onUpsertDeviceHost(host);
+  } else if (edit.kind === "eas") {
+    const maxSession = Math.min(115, Math.max(1, Math.round(Number(devMaxSession()) || 30)));
+    const idle = Math.min(60, Math.max(1, Math.round(Number(devIdle()) || 10)));
+    if (idle >= maxSession) {
+      deviceError.set(t("Idle minutes must be smaller than session minutes."));
+      return;
+    }
+    props.onUpsertDeviceHost({
+      kind: "eas",
+      id,
+      label,
+      ...(devAppId().trim() ? { appId: devAppId().trim() } : {}),
+      accessToken: devAccessToken(),
+      maxSessionMinutes: maxSession,
+      idleMinutes: idle,
+      maxConcurrentSessions: Math.min(20, Math.max(1, Math.round(Number(devMaxConcurrent()) || 2))),
+    });
+  } else {
+    const gatewayUrl = devGatewayUrl().trim();
+    if (!/^https?:\/\/[^\s/]+\/?$/.test(gatewayUrl)) {
+      deviceError.set(t("Enter a gateway URL like https://gateway.example.com:4700."));
+      return;
+    }
+    props.onUpsertDeviceHost({
+      kind: "simlock",
+      id,
+      label,
+      gatewayUrl,
+      agentToken: devAgentToken(),
+      maxLeases: Math.min(20, Math.max(1, Math.round(Number(devMaxLeases()) || 2))),
+      maxLeaseMinutes: Math.min(240, Math.max(5, Math.round(Number(devMaxLeaseMinutes()) || 60))),
+    });
+  }
+  deviceEdit.set(null);
+};
+const renderDevices = () => {
+  const hosts = allDeviceHosts();
+  const sim = localSimProbe();
+  const refreshSimulators = () => {
+    localSimLoaded.set(true);
+    void props.onProbeLocalSimulators().then((r) => localSimProbe.set(r)).catch(() => {});
+  };
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Device sources")}</Text>
+        </View>
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add SSH host")} onPress={() => openDeviceEditor(null, "ssh")}>
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add SSH host")}</Text>
+          </Button>
+          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add Expo host")} onPress={() => openDeviceEditor(null, "eas")}>
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add Expo host")}</Text>
+          </Button>
+          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add Simlock host")} onPress={() => openDeviceEditor(null, "simlock")}>
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add Simlock host")}</Text>
+          </Button>
+        </View>
+        {deviceEdit() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <Text class="text-sm font-medium text-foreground">
+              {deviceEdit()!.id ? t("Edit host") : t("Add host")}
+            </Text>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput value={devLabel()} onChange={(v) => devLabel.set(v)} accessibilityLabel={t("Name")} />
+            </View>
+            {deviceEdit()!.kind === "ssh" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Target")}</Text>
+                  <DraftInput value={devTarget()} onChange={(v) => devTarget.set(v)} placeholder={t("user@host or SSH alias")} accessibilityLabel={t("Target")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Identity file")}</Text>
+                  <DraftInput value={devIdentityFile()} onChange={(v) => devIdentityFile.set(v)} placeholder={t("SSH config default")} accessibilityLabel={t("Identity file")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Port")}</Text>
+                  <DraftInput value={devPort()} onChange={(v) => devPort.set(v)} placeholder={t("Default")} accessibilityLabel={t("Port")} />
+                </View>
+              </>
+            ) : null}
+            {deviceEdit()!.kind === "eas" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("App ID")}</Text>
+                  <DraftInput value={devAppId()} onChange={(v) => devAppId.set(v)} accessibilityLabel={t("App ID")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Access token")}</Text>
+                  <DraftInput value={devAccessToken()} onChange={(v) => devAccessToken.set(v)} accessibilityLabel={t("Access token")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Max session minutes")}</Text>
+                  <DraftInput value={devMaxSession()} onChange={(v) => devMaxSession.set(v)} accessibilityLabel={t("Max session minutes")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Idle minutes")}</Text>
+                  <DraftInput value={devIdle()} onChange={(v) => devIdle.set(v)} accessibilityLabel={t("Idle minutes")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Max concurrent sessions")}</Text>
+                  <DraftInput value={devMaxConcurrent()} onChange={(v) => devMaxConcurrent.set(v)} accessibilityLabel={t("Max concurrent sessions")} />
+                </View>
+              </>
+            ) : null}
+            {deviceEdit()!.kind === "simlock" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Gateway URL")}</Text>
+                  <DraftInput value={devGatewayUrl()} onChange={(v) => devGatewayUrl.set(v)} placeholder="https://gateway.example.com:4700" accessibilityLabel={t("Gateway URL")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Agent token")}</Text>
+                  <DraftInput value={devAgentToken()} onChange={(v) => devAgentToken.set(v)} accessibilityLabel={t("Agent token")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Max leases")}</Text>
+                  <DraftInput value={devMaxLeases()} onChange={(v) => devMaxLeases.set(v)} accessibilityLabel={t("Max leases")} />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Max lease minutes")}</Text>
+                  <DraftInput value={devMaxLeaseMinutes()} onChange={(v) => devMaxLeaseMinutes.set(v)} accessibilityLabel={t("Max lease minutes")} />
+                </View>
+              </>
+            ) : null}
+            {deviceError() ? (
+              <Text class="text-xs text-red-600">{deviceError()}</Text>
+            ) : null}
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Cancel")} onPress={() => deviceEdit.set(null)}>
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button class="h-8 px-3 items-center rounded-md bg-primary" accessibilityLabel={t("Save")} onPress={() => saveDeviceEditor()}>
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        <View class="border border-border rounded-xl px-4">
+          {hosts.length ? (
+            hosts.map((host, idx) => {
+              const probe = host.kind === "ssh" ? sshProbeById()[host.id] : undefined;
+              const description =
+                host.kind === "ssh"
+                  ? host.target
+                  : host.kind === "eas"
+                    ? host.appId ?? t("Expo host")
+                    : host.gatewayUrl;
+              return (
+                <SettingRow first={idx === 0} label={host.label} description={description}>
+                  <View class="gap-1 items-end">
+                    {probe ? (
+                      <Text class="text-xs text-muted-foreground">
+                        {probe.testing ? t("Testing connection") : probe.detail}
+                      </Text>
+                    ) : null}
+                    <View class="flex-row items-center gap-1.5">
+                      {host.kind === "ssh" ? (
+                        <Button
+                          class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                          accessibilityLabel={t("Test connection")}
+                          onPress={() => {
+                            const sshHost = host as SshDeviceHost;
+                            sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: true, ok: null, detail: "" } });
+                            void props.onProbeSshHost(sshHost).then((r) =>
+                              sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: false, ok: r.ok, detail: r.detail } }),
+                            );
+                          }}
+                        >
+                          <Text class="text-xs text-foreground">{t("Test connection")}</Text>
+                        </Button>
+                      ) : null}
+                      <Button
+                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Edit host")}
+                        onPress={() => openDeviceEditor(host, host.kind)}
+                      >
+                        <Icon name="square-pen" size={14} />
+                      </Button>
+                      <Button
+                        class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                        accessibilityLabel={deviceDeleteArm() === host.id ? t("Confirm delete") : t("Remove")}
+                        onPress={() => {
+                          if (deviceDeleteArm() === host.id) {
+                            deviceDeleteArm.set(null);
+                            props.onDeleteDeviceHost(host.kind, host.id);
+                          } else {
+                            deviceDeleteArm.set(host.id);
+                          }
+                        }}
+                      >
+                        <Icon name="trash-2" size={14} color={deviceDeleteArm() === host.id ? "#dc2626" : undefined} />
+                        {deviceDeleteArm() === host.id ? (
+                          <Text class="text-xs font-medium text-red-600">{t("Confirm delete")}</Text>
+                        ) : null}
+                      </Button>
+                    </View>
+                  </View>
+                </SettingRow>
+              );
+            })
+          ) : (
+            <SettingRow
+              first
+              label={t("No device hosts configured.")}
+              description={t("Add an SSH, Expo, or Simlock host to reach simulators and devices.")}
+            />
+          )}
+        </View>
+      </View>
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Local simulators")}</Text>
+          <Button
+            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Refresh")}
+            onPress={() => refreshSimulators()}
+          >
+            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+          </Button>
+        </View>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow first label="iOS" description={sim ? sim.ios.detail : t("Checking…")}>
+            <Text class={`text-xs ${sim?.ios.available ? "text-foreground" : "text-muted-foreground"}`}>
+              {sim?.ios.available ? t("Available") : t("Not available")}
+            </Text>
+          </SettingRow>
+          <SettingRow label="Android" description={sim ? sim.android.detail : t("Checking…")}>
+            <Text class={`text-xs ${sim?.android.available ? "text-foreground" : "text-muted-foreground"}`}>
+              {sim?.android.available ? t("Available") : t("Not available")}
+            </Text>
+          </SettingRow>
+          <View class="py-2">
+            <Text class="text-xs text-muted-foreground">
+              {t("Simulators and emulators installed on this environment's machine.")}
+            </Text>
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+};
+const renderConnections = () => {
+  const opencodeProbe = diagProbes()["opencode"];
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("This machine")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow first label={t("Environment")} description={t("This machine")}>
+            <Text class="text-xs text-foreground">{t("Local")}</Text>
+          </SettingRow>
+          <SettingRow
+            label={t("Provider server")}
+            description={
+              opencodeProbe
+                ? opencodeProbe.path
+                  ? [opencodeProbe.version ? "v" + opencodeProbe.version : "", "127.0.0.1:14096"].filter(Boolean).join(" · ")
+                  : t("Not installed")
+                : t("Checking…")
+            }
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Refresh")}
+              onPress={() => {
+                diagLoaded.set(false);
+                void loadDiagnostics();
+              }}
+            >
+              <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+            </Button>
+          </SettingRow>
+          <SettingRow
+            label={t("Network exposure")}
+            description={t("Loopback only. NSH agents run on this machine; nothing remote can connect.")}
+          />
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("This app")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow first label={t("Version")} description={(appInfo().name ?? "t1code-nsh") + " " + (appInfo().version ?? "")} />
+          <SettingRow label={t("Platform")} description={platform} />
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t("Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH.")}
+      </Text>
+    </View>
+  );
+};
+const renderAccess = () => (
+  <View class="gap-6">
+    <View class="gap-3">
+      <Text class="text-base font-semibold text-foreground">{t("Authorized clients")}</Text>
+      <View class="border border-border rounded-xl px-4">
+        <SettingRow
+          first
+          label={t("No pairing links or client sessions.")}
+          description={t("This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.")}
+        />
+      </View>
+    </View>
+    <View class="gap-3">
+      <Text class="text-base font-semibold text-foreground">{t("T3 Connect devices")}</Text>
+      <View class="border border-border rounded-xl px-4">
+        <SettingRow
+          first
+          label={t("No device has connected through T3 Connect yet.")}
+          description={t("Connect-device approvals need a T3 server, which NSH does not run.")}
+        />
+      </View>
+    </View>
+  </View>
+);
 const renderBots = () => {
   const closeCreate = () => {
     createBotOpen.set(false);
@@ -5796,6 +6410,14 @@ const renderProjects = () => {
             renderSnapShot()
           ) : section() === "bots" ? (
             renderBots()
+          ) : section() === "secrets" ? (
+            renderSecrets()
+          ) : section() === "devices" ? (
+            renderDevices()
+          ) : section() === "connections" ? (
+            renderConnections()
+          ) : section() === "access" ? (
+            renderAccess()
           ) : section() === "browser" ? (
             renderBrowserSettings()
           ) : (
@@ -5858,6 +6480,14 @@ function SettingsContentZh(props: SettingsContentProps) {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          secretProviders={props.secretProviders}
+          onUpsertSecretProvider={props.onUpsertSecretProvider}
+          onDeleteSecretProvider={props.onDeleteSecretProvider}
+          deviceHosts={props.deviceHosts}
+          onUpsertDeviceHost={props.onUpsertDeviceHost}
+          onDeleteDeviceHost={props.onDeleteDeviceHost}
+          onProbeSshHost={props.onProbeSshHost}
+          onProbeLocalSimulators={props.onProbeLocalSimulators}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -5917,6 +6547,14 @@ function SettingsContentEn(props: SettingsContentProps) {
           onConsolidateBot={props.onConsolidateBot}
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
+          secretProviders={props.secretProviders}
+          onUpsertSecretProvider={props.onUpsertSecretProvider}
+          onDeleteSecretProvider={props.onDeleteSecretProvider}
+          deviceHosts={props.deviceHosts}
+          onUpsertDeviceHost={props.onUpsertDeviceHost}
+          onDeleteDeviceHost={props.onDeleteDeviceHost}
+          onProbeSshHost={props.onProbeSshHost}
+          onProbeLocalSimulators={props.onProbeLocalSimulators}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
