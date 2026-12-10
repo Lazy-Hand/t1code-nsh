@@ -851,6 +851,209 @@ export async function saveScheduledTasks(s: ScheduledTasksState): Promise<void> 
     await Storage.setItem(SCHEDULED_TASKS_KEY, JSON.stringify(s));
   } catch {}
 }
+// Labs / Snap-shot / Browser settings (original LabsSettingsPanel,
+// SnapShotSettings, contracts browser* fields). Defaults from
+// contracts settings.ts unified defaults.
+
+export interface LabsSettings {
+  threadGroupsEnabled: boolean;
+  fastWorktreeCheckout: boolean;
+  agentFeedbackMode: "off" | "on-request" | "auto";
+  workflowSkippedRunsKept: number;
+  promptSuggestionsEnabled: boolean;
+  mcpGatewayEnabled: boolean;
+}
+
+export const DEFAULT_LABS_SETTINGS: LabsSettings = {
+  // Deviation: original default is false (opt-in per machine); NSH
+  // shipped groups visible last round, so the gate defaults on here.
+  threadGroupsEnabled: true,
+  fastWorktreeCheckout: false,
+  agentFeedbackMode: "off",
+  workflowSkippedRunsKept: 500,
+  promptSuggestionsEnabled: false,
+  mcpGatewayEnabled: false,
+};
+
+export const LABS_SETTINGS_KEY = "t1code-nsh.labs.v1";
+
+export function parseLabsSettings(raw: string | null): LabsSettings {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_LABS_SETTINGS };
+    return {
+      threadGroupsEnabled: r.threadGroupsEnabled !== false,
+      fastWorktreeCheckout: r.fastWorktreeCheckout === true,
+      agentFeedbackMode:
+        r.agentFeedbackMode === "on-request" || r.agentFeedbackMode === "auto"
+          ? r.agentFeedbackMode
+          : "off",
+      workflowSkippedRunsKept:
+        typeof r.workflowSkippedRunsKept === "number" &&
+        Number.isFinite(r.workflowSkippedRunsKept) &&
+        r.workflowSkippedRunsKept >= 0
+          ? Math.min(Math.floor(r.workflowSkippedRunsKept), 10000)
+          : 500,
+      promptSuggestionsEnabled: r.promptSuggestionsEnabled === true,
+      mcpGatewayEnabled: r.mcpGatewayEnabled === true,
+    };
+  } catch {
+    return { ...DEFAULT_LABS_SETTINGS };
+  }
+}
+
+export async function loadLabsSettings(): Promise<LabsSettings> {
+  try {
+    return parseLabsSettings(await Storage.getItem(LABS_SETTINGS_KEY));
+  } catch {
+    return { ...DEFAULT_LABS_SETTINGS };
+  }
+}
+
+export async function saveLabsSettings(s: LabsSettings): Promise<void> {
+  try {
+    await Storage.setItem(LABS_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
+
+export interface SnapShotSettings {
+  enabled: boolean;
+  includeAccessibility: boolean;
+  shortcutKind: "both-shift-keys" | "modifier-pair";
+  shortcutModifier: string;
+  playSound: boolean;
+  sound: "soft-pop" | "camera-shutter";
+  flash: boolean;
+  animations: boolean;
+}
+
+export const DEFAULT_SNAP_SHOT_SETTINGS: SnapShotSettings = {
+  enabled: false,
+  includeAccessibility: true,
+  shortcutKind: "both-shift-keys",
+  shortcutModifier: "shift",
+  playSound: true,
+  sound: "soft-pop",
+  flash: true,
+  animations: true,
+};
+
+export const SNAP_SHOT_SETTINGS_KEY = "t1code-nsh.snapshot.v1";
+
+export function parseSnapShotSettings(raw: string | null): SnapShotSettings {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_SNAP_SHOT_SETTINGS };
+    return {
+      enabled: r.enabled === true,
+      includeAccessibility: r.includeAccessibility !== false,
+      shortcutKind: r.shortcutKind === "modifier-pair" ? "modifier-pair" : "both-shift-keys",
+      shortcutModifier:
+        typeof r.shortcutModifier === "string" && r.shortcutModifier
+          ? r.shortcutModifier
+          : "shift",
+      playSound: r.playSound !== false,
+      sound: r.sound === "camera-shutter" ? "camera-shutter" : "soft-pop",
+      flash: r.flash !== false,
+      animations: r.animations !== false,
+    };
+  } catch {
+    return { ...DEFAULT_SNAP_SHOT_SETTINGS };
+  }
+}
+
+export async function loadSnapShotSettings(): Promise<SnapShotSettings> {
+  try {
+    return parseSnapShotSettings(await Storage.getItem(SNAP_SHOT_SETTINGS_KEY));
+  } catch {
+    return { ...DEFAULT_SNAP_SHOT_SETTINGS };
+  }
+}
+
+export async function saveSnapShotSettings(s: SnapShotSettings): Promise<void> {
+  try {
+    await Storage.setItem(SNAP_SHOT_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
+
+export type BrowserSearchEngine = "duckduckgo" | "google" | "bing" | "custom";
+
+export interface BrowserSettings {
+  homepage: string;
+  restoreTabs: boolean;
+  searchEngine: BrowserSearchEngine;
+  customSearchUrl: string;
+  defaultZoomFactor: number;
+}
+
+export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
+  homepage: "",
+  restoreTabs: true,
+  searchEngine: "duckduckgo",
+  customSearchUrl: "https://duckduckgo.com/?q=%s",
+  defaultZoomFactor: 1,
+};
+
+export const BROWSER_SETTINGS_KEY = "t1code-nsh.browser-settings.v1";
+
+/** Resolve the search URL template for bare-text address searches. */
+export function browserSearchTemplate(s: BrowserSettings): string {
+  switch (s.searchEngine) {
+    case "google":
+      return "https://www.google.com/search?q=%s";
+    case "bing":
+      return "https://www.bing.com/search?q=%s";
+    case "custom":
+      return s.customSearchUrl.includes("%s")
+        ? s.customSearchUrl
+        : "https://duckduckgo.com/?q=%s";
+    default:
+      return "https://duckduckgo.com/?q=%s";
+  }
+}
+
+export function parseBrowserSettings(raw: string | null): BrowserSettings {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_BROWSER_SETTINGS };
+    return {
+      homepage: typeof r.homepage === "string" ? r.homepage : "",
+      restoreTabs: r.restoreTabs !== false,
+      searchEngine:
+        r.searchEngine === "google" ||
+        r.searchEngine === "bing" ||
+        r.searchEngine === "custom"
+          ? r.searchEngine
+          : "duckduckgo",
+      customSearchUrl:
+        typeof r.customSearchUrl === "string" && r.customSearchUrl.includes("%s")
+          ? r.customSearchUrl
+          : DEFAULT_BROWSER_SETTINGS.customSearchUrl,
+      defaultZoomFactor:
+        typeof r.defaultZoomFactor === "number" &&
+        Number.isFinite(r.defaultZoomFactor) &&
+        r.defaultZoomFactor > 0
+          ? r.defaultZoomFactor
+          : 1,
+    };
+  } catch {
+    return { ...DEFAULT_BROWSER_SETTINGS };
+  }
+}
+
+export async function loadBrowserSettings(): Promise<BrowserSettings> {
+  try {
+    return parseBrowserSettings(await Storage.getItem(BROWSER_SETTINGS_KEY));
+  } catch {
+    return { ...DEFAULT_BROWSER_SETTINGS };
+  }
+}
+
+export async function saveBrowserSettings(s: BrowserSettings): Promise<void> {
+  try {
+    await Storage.setItem(BROWSER_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
 // Provider instances (Settings > Providers). The original stores a
 // per-driver instance map server-side (contracts providerInstance.ts:
 // driver, displayName, environment, enabled, usageAccess); NSH keeps the

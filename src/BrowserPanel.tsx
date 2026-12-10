@@ -34,7 +34,11 @@ export const BROWSER_HISTORY_KEY = "t1code-nsh.browser-history.v1";
 
 const DEV_PORTS = [5173, 5174, 5175, 3000, 3001, 4173, 4321, 8080, 8000, 5000, 4200, 9000];
 
-export function normalizeBrowserInput(raw: string, cwdAbs: string): string | null {
+export function normalizeBrowserInput(
+  raw: string,
+  cwdAbs: string,
+  searchTemplate?: string,
+): string | null {
   const text = raw.trim();
   if (!text) return null;
   if (/^https?:\/\//i.test(text)) return text;
@@ -57,12 +61,16 @@ export function normalizeBrowserInput(raw: string, cwdAbs: string): string | nul
       return `file://${encodeURI(abs)}`;
     }
   }
-  if (/\s/.test(text)) return null;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(text)) {
     return `http://${text}`;
   }
   const hostPart = text.split("/")[0];
-  if (hostPart.includes(".") || hostPart.includes(":")) return `https://${text}`;
+  if (!/\s/.test(text) && (hostPart.includes(".") || hostPart.includes(":"))) {
+    return `https://${text}`;
+  }
+  if (searchTemplate) {
+    return searchTemplate.replace("%s", encodeURIComponent(text));
+  }
   return null;
 }
 
@@ -134,7 +142,13 @@ export function parseBrowserHistory(raw: string | null): BrowserHistoryEntry[] {
 
 let tabSeq = 0;
 
-export function BrowserPanel(props: { cwd?: string; maxWidth?: number }) {
+export function BrowserPanel(props: {
+  cwd?: string;
+  maxWidth?: number;
+  homepage?: string;
+  restoreTabs?: boolean;
+  searchTemplate?: string;
+}) {
   const tabs = signal<BrowserTab[]>([{ id: "t1", url: "", title: "" }]);
   const activeId = signal("t1");
   const urlDraft = signal("");
@@ -160,8 +174,22 @@ export function BrowserPanel(props: { cwd?: string; maxWidth?: number }) {
 
   void (async () => {
     try {
-      const restored = parseBrowserTabs(await Storage.getItem(BROWSER_TABS_KEY));
-      if (restored) {
+      const restored =
+        props.restoreTabs === false
+          ? null
+          : parseBrowserTabs(await Storage.getItem(BROWSER_TABS_KEY));
+      if (!restored && props.homepage) {
+        const u = normalizeBrowserInput(
+          props.homepage,
+          expandCwd(props.cwd ?? ""),
+          props.searchTemplate,
+        );
+        if (u) {
+          tabs.set([{ id: "t1", url: u, title: "" }]);
+          urlDraft.set(u);
+          lastSyncedUrl = u;
+        }
+      } else if (restored) {
         tabs.set(restored.tabs);
         activeId.set(restored.activeId);
         urlDraft.set(restored.tabs.find((x) => x.id === restored.activeId)?.url ?? "");
@@ -203,7 +231,7 @@ export function BrowserPanel(props: { cwd?: string; maxWidth?: number }) {
   };
   const navigate = (raw: string) => {
     const cwdAbs = expandCwd(props.cwd ?? "");
-    const url = normalizeBrowserInput(raw, cwdAbs);
+    const url = normalizeBrowserInput(raw, cwdAbs, props.searchTemplate);
     if (!url) {
       loadError.set(t("Enter a URL or file path"));
       return;

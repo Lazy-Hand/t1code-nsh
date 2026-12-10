@@ -82,15 +82,25 @@ import {
   DEFAULT_SOURCE_CONTROL_SETTINGS,
   DEFAULT_WORKTREE_SETTINGS,
   defaultProjectDefaults,
+  DEFAULT_BROWSER_SETTINGS,
+  DEFAULT_LABS_SETTINGS,
+  DEFAULT_SNAP_SHOT_SETTINGS,
   DEFAULT_THREAD_DEFAULTS,
+  browserSearchTemplate,
   loadProjectSettings,
+  loadBrowserSettings,
+  loadLabsSettings,
   loadScheduledTasks,
+  loadSnapShotSettings,
   loadSourceControlSettings,
   loadThreadDefaults,
   loadWorktreeSettings,
   saveThreadDefaults,
   saveProjectSettings,
+  saveBrowserSettings,
+  saveLabsSettings,
   saveScheduledTasks,
+  saveSnapShotSettings,
   saveSourceControlSettings,
   saveWorktreeSettings,
   type ProjectAction,
@@ -98,8 +108,11 @@ import {
   type ProjectSettingsMap,
   type SourceControlSettings,
   type ThreadDefaults,
+  type BrowserSettings,
+  type LabsSettings,
   type ScheduledTask,
   type ScheduledTasksState,
+  type SnapShotSettings,
   type WorktreeSettings,
 } from "./src/persistence";
 import { TerminalPane } from "./src/TerminalPane";
@@ -886,7 +899,32 @@ function App() {
       runScheduledTask(task.id, false);
     }
   };
-  setInterval(() => tickScheduledTasks(), 20000);  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  setInterval(() => tickScheduledTasks(), 20000);  const labsSettings = signal<LabsSettings>({ ...DEFAULT_LABS_SETTINGS });
+  const updateLabs = (patch: Partial<LabsSettings>) => {
+    const next = { ...labsSettings(), ...patch };
+    labsSettings.set(next);
+    void saveLabsSettings(next);
+  };
+  const snapShotSettings = signal<SnapShotSettings>({ ...DEFAULT_SNAP_SHOT_SETTINGS });
+  const updateSnapShot = (patch: Partial<SnapShotSettings>) => {
+    const next = { ...snapShotSettings(), ...patch };
+    snapShotSettings.set(next);
+    void saveSnapShotSettings(next);
+  };
+  const browserSettings = signal<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
+  const updateBrowserSettings = (patch: Partial<BrowserSettings>) => {
+    const next = { ...browserSettings(), ...patch };
+    browserSettings.set(next);
+    void saveBrowserSettings(next);
+  };
+  const deleteArchivedThreads = () => {
+    const next = threads().filter((t) => !t.archived);
+    threads.set(next);
+    if (!next.some((t) => t.id === selectedId())) {
+      const fallback = next.find((t) => t.pinned) ?? next[0];
+      if (fallback) selectedId.set(fallback.id);
+    }
+  };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
@@ -1005,6 +1043,9 @@ function App() {
     threadDefaults.set(await loadThreadDefaults());
     scheduledState.set(await loadScheduledTasks());
     scheduledLoaded.set(true);
+    labsSettings.set(await loadLabsSettings());
+    snapShotSettings.set(await loadSnapShotSettings());
+    browserSettings.set(await loadBrowserSettings());
     tickScheduledTasks();
     try {
       const rawCollapsed = await Storage.getItem(
@@ -1858,6 +1899,7 @@ function App() {
               onRegenerateTitle={regenerateThreadTitle}
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
+              groupsEnabled={labsSettings().threadGroupsEnabled}
               draftThreadIds={Object.keys(drafts()).filter((id) => drafts()[id]?.trim())}
               collapsedGroupIds={collapsedGroups()}
               onToggleGroup={toggleGroupCollapsed}
@@ -2077,6 +2119,9 @@ function App() {
               terminalFontFamily={resolveFonts(appearance()).terminal}
               terminalFontSize={resolveFonts(appearance()).terminalSize}
               htmlPreviewMaxWidth={HTML_PREVIEW_WIDTH_PX[appearance().htmlPreviewWidth]}
+              browserHomepage={browserSettings().homepage}
+              browserRestoreTabs={browserSettings().restoreTabs}
+              browserSearchTemplate={browserSearchTemplate(browserSettings())}
               diffColorScheme={appearance().diffColorScheme}
               diffLayout={general().diffLayout === "split" ? "split" : "unified"}
               diffIgnoreWhitespace={general().diffIgnoreWhitespace}
@@ -2449,6 +2494,17 @@ function App() {
                     onOpenThread={(id) => {
                       settingsOpen.set(false);
                       selectedId.set(id);
+                    }}
+                    labsSettings={labsSettings()}
+                    onLabsChange={updateLabs}
+                    snapShotSettings={snapShotSettings()}
+                    onSnapShotChange={updateSnapShot}
+                    browserSettings={browserSettings()}
+                    onBrowserSettingsChange={updateBrowserSettings}
+                    onDeleteArchivedThreads={deleteArchivedThreads}
+                    onOpenSection={(id) => {
+                      settingsSection.set(id);
+                      settingsOpen.set(true);
                     }}
                     initialSection={settingsSection()}
                   />

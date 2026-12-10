@@ -121,6 +121,7 @@ export function Sidebar(props: {
   onRegenerateTitle: (id: string) => void;
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
+  groupsEnabled: boolean;
   collapsedGroupIds: string[];
   onToggleGroup: (id: string) => void;
   onSetThreadGroup: (id: string, group: { id: string; name: string } | null) => void;
@@ -150,13 +151,14 @@ export function Sidebar(props: {
   const settledOpen = signal(false);
   const filteredThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
-    return props.threads.filter(
+    const list = props.threads.filter(
       (th) =>
         !q ||
         th.title.toLowerCase().includes(q) ||
         projectOf(th.projectId).name.toLowerCase().includes(q) ||
         th.messages.some((m) => m.text.toLowerCase().includes(q)),
     );
+    return props.groupsEnabled ? list : list.map((t) => ({ ...t, group: undefined }));
   };
   const byPinned = (list: Thread[]): Thread[] =>
     [...list].sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
@@ -407,7 +409,7 @@ export function Sidebar(props: {
         trigger={rowView}
         popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
       >
-        {thread.group ? (
+        {props.groupsEnabled && thread.group ? (
           <MenuItem class={itemClass} onSelect={() => props.onSetThreadGroup(thread.id, null)}>
             <Icon name="undo-2" size={14} />
             <Text>{t("Remove from group")}</Text>
@@ -480,7 +482,7 @@ export function Sidebar(props: {
             <Text>{t("New thread on %{branch}", { branch: thread.branch })}</Text>
           </MenuItem>
         ) : null}
-        {otherProjects.length ? (
+        {props.groupsEnabled && otherProjects.length ? (
           <Submenu
             disabled={thread.status === "running"}
             trigger={submenuTrigger(t("Move to project…"), "folder")}

@@ -2021,3 +2021,231 @@ _version: 2
 "Title":
   en: "Title"
   zh: "标题"
+"Version":
+  en: "Version"
+  zh: "版本"
+"Platform":
+  en: "Platform"
+  zh: "平台"
+"Open source licenses":
+  en: "Open source licenses"
+  zh: "开源许可"
+"Notices for dependencies, assets, and optional tools used by T3 Code.":
+  en: "Notices for dependencies, assets, and optional tools used by T3 Code."
+  zh: "T3 Code 使用的依赖、资源和可选工具的声明。"
+"Dependency notices are listed by name; full texts ship with each package.":
+  en: "Dependency notices are listed by name; full texts ship with each package."
+  zh: "依赖声明仅列名称；全文随各包分发。"
+"Beta":
+  en: "Beta"
+  zh: "Beta"
+"Thread groups":
+  en: "Thread groups"
+  zh: "线程分组"
+"Fast worktree checkout":
+  en: "Fast worktree checkout"
+  zh: "快速 Worktree 检出"
+"On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.":
+  en: "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache."
+  zh: "在 Mac 上，从 T3 主目录中缓存的检出克隆新的 worktree，而不是写入每个文件。无法时使用 Git 的常规检出。关闭将删除缓存。"
+"Agent feedback":
+  en: "Agent feedback"
+  zh: "智能体反馈"
+"When I ask":
+  en: "When I ask"
+  zh: "在我询问时"
+"Automatic":
+  en: "Automatic"
+  zh: "自动"
+"Agents send no feedback to the T3 team.":
+  en: "Agents send no feedback to the T3 team."
+  zh: "智能体不向 T3 团队发送反馈。"
+"When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve.":
+  en: "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve."
+  zh: "你询问时，智能体会展示一份关于 T3 Code 的简短报告，经你批准后发送给 T3 团队。"
+"Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed.":
+  en: "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed."
+  zh: "智能体还会主动报告遇到的 T3 Code 问题，例如某个 T3 工具失败。"
+"Suggest next prompt":
+  en: "Suggest next prompt"
+  zh: "建议下一条提示词"
+"Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.":
+  en: "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart."
+  zh: "在 Claude 或 Codex 回合后，在空输入框中显示预测的下一条消息。Tab 键采用。每条都是套餐上的一次额外缓存请求。需要 Codex 0.165+。Claude 线程在重启时更新。"
+"MCP gateway":
+  en: "MCP gateway"
+  zh: "MCP 网关"
+"Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.":
+  en: "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts."
+  zh: "智能体通过 T3 Code 访问 HTTP MCP 服务器，由它负责登录并把登录态排除在智能体配置之外。在别处已登录的服务器在这里要重新登录。打开的线程在智能体重启时切换。"
+"Skipped runs kept":
+  en: "Skipped runs kept"
+  zh: "保留的跳过运行数"
+"How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.":
+  en: "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept."
+  zh: "每个工作流在历史中保留多少次跳过的运行。更早的跳过运行会被删除；做过事情的运行始终保留。"
+"Labs rows without an NSH surface are stored only.":
+  en: "Labs rows without an NSH surface are stored only."
+  zh: "没有 NSH 界面的 Labs 项仅保存设置。"
+"Copy diagnostics":
+  en: "Copy diagnostics"
+  zh: "复制诊断信息"
+"Copied":
+  en: "Copied"
+  zh: "已复制"
+"Storage":
+  en: "Storage"
+  zh: "存储"
+"Total":
+  en: "Total"
+  zh: "总计"
+"Storage cleanup":
+  en: "Storage cleanup"
+  zh: "存储清理"
+"Delete archived threads":
+  en: "Delete archived threads"
+  zh: "删除已归档线程"
+"Permanently delete all archived threads.":
+  en: "Permanently delete all archived threads."
+  zh: "永久删除所有已归档线程。"
+"Clear browser history":
+  en: "Clear browser history"
+  zh: "清除浏览器历史"
+"Forget recently used browser URLs.":
+  en: "Forget recently used browser URLs."
+  zh: "忘记最近使用的浏览器 URL。"
+"Clear":
+  en: "Clear"
+  zh: "清除"
+"Reset browser tabs":
+  en: "Reset browser tabs"
+  zh: "重置浏览器标签页"
+"Close all browser tabs and start with a blank one.":
+  en: "Close all browser tabs and start with a blank one."
+  zh: "关闭所有浏览器标签页并以空白页开始。"
+"Export threads JSON":
+  en: "Export threads JSON"
+  zh: "导出线程 JSON"
+"Copy all threads (including archived) as JSON to the clipboard.":
+  en: "Copy all threads (including archived) as JSON to the clipboard."
+  zh: "将全部线程（含归档）以 JSON 复制到剪贴板。"
+"Archived threads deleted.":
+  en: "Archived threads deleted."
+  zh: "已归档线程已删除。"
+"Browser history cleared.":
+  en: "Browser history cleared."
+  zh: "浏览器历史已清除。"
+"Browser tabs reset.":
+  en: "Browser tabs reset."
+  zh: "浏览器标签页已重置。"
+"Threads JSON copied to clipboard.":
+  en: "Threads JSON copied to clipboard."
+  zh: "线程 JSON 已复制到剪贴板。"
+"Inspect provider status, storage use, and app information on this device.":
+  en: "Inspect provider status, storage use, and app information on this device."
+  zh: "查看本设备的提供方状态、存储占用和应用信息。"
+"View diagnostics":
+  en: "View diagnostics"
+  zh: "查看诊断信息"
+"SnapShots":
+  en: "SnapShots"
+  zh: "快照"
+"Enable snapshots":
+  en: "Enable snapshots"
+  zh: "启用快照"
+"Capture snapshots with the shortcut below.":
+  en: "Capture snapshots with the shortcut below."
+  zh: "使用下面的快捷键捕获快照。"
+"Include app text in snapshots":
+  en: "Include app text in snapshots"
+  zh: "在快照中包含应用文本"
+"Include app text in captured snapshots.":
+  en: "Include app text in captured snapshots."
+  zh: "在捕获的快照中包含应用文本。"
+"Snapshot shortcut":
+  en: "Snapshot shortcut"
+  zh: "快照快捷键"
+"Modifier pair that captures a snapshot.":
+  en: "Modifier pair that captures a snapshot."
+  zh: "捕获快照的修饰键组合。"
+"Both Shift keys":
+  en: "Both Shift keys"
+  zh: "双 Shift 键"
+"Modifier pair":
+  en: "Modifier pair"
+  zh: "修饰键组合"
+"Play sound":
+  en: "Play sound"
+  zh: "播放声音"
+"Sound played when a snapshot is captured.":
+  en: "Sound played when a snapshot is captured."
+  zh: "捕获快照时播放的声音。"
+"Snapshot sound":
+  en: "Snapshot sound"
+  zh: "快照声音"
+"Soft pop":
+  en: "Soft pop"
+  zh: "轻柔弹跳"
+"Camera shutter":
+  en: "Camera shutter"
+  zh: "相机快门"
+"Flash captured window":
+  en: "Flash captured window"
+  zh: "闪烁捕获窗口"
+"Flash the captured window when a snapshot is taken.":
+  en: "Flash the captured window when a snapshot is taken."
+  zh: "捕获快照时闪烁目标窗口。"
+"Animate snapshots":
+  en: "Animate snapshots"
+  zh: "动画快照"
+"Animate snapshot capture.":
+  en: "Animate snapshot capture."
+  zh: "快照捕获动画。"
+"Snapshot capture itself is not available in NSH yet; these settings are stored only.":
+  en: "Snapshot capture itself is not available in NSH yet; these settings are stored only."
+  zh: "NSH 尚不支持快照捕获本身；这些设置仅保存。"
+"Homepage":
+  en: "Homepage"
+  zh: "主页"
+"Opened in new browser tabs.":
+  en: "Opened in new browser tabs."
+  zh: "在新浏览器标签页中打开。"
+"Restore previous tabs":
+  en: "Restore previous tabs"
+  zh: "恢复之前的标签页"
+"Restore previous tabs when the browser panel opens.":
+  en: "Restore previous tabs when the browser panel opens."
+  zh: "浏览器面板打开时恢复之前的标签页。"
+"Search engine":
+  en: "Search engine"
+  zh: "搜索引擎"
+"Used when the address bar text is not a URL.":
+  en: "Used when the address bar text is not a URL."
+  zh: "地址栏文本不是 URL 时使用。"
+"Custom search URL":
+  en: "Custom search URL"
+  zh: "自定义搜索 URL"
+"Use %s where the query goes.":
+  en: "Use %s where the query goes."
+  zh: "在查询应出现的位置使用 %s。"
+"Default zoom factor":
+  en: "Default zoom factor"
+  zh: "默认缩放系数"
+"Default zoom for new browser tabs.":
+  en: "Default zoom for new browser tabs."
+  zh: "新浏览器标签页的默认缩放。"
+"Default zoom factor is stored for now — NSH WebView has no zoom API.":
+  en: "Default zoom factor is stored for now — NSH WebView has no zoom API."
+  zh: "默认缩放系数目前仅保存——NSH WebView 没有缩放 API。"
+"App":
+  en: "App"
+  zh: "应用"
+"Legal":
+  en: "Legal"
+  zh: "法律"
+"Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them.":
+  en: "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them."
+  zh: "将本机相关线程在侧边栏中归拢在一起，含来自其他项目和机器的线程。其智能体可读写分组。需逐台开启。关闭后线程仍保留分组但不显示。"
+"Play a sound when a snapshot is captured.":
+  en: "Play a sound when a snapshot is captured."
+  zh: "捕获快照时播放声音。"

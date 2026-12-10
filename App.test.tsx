@@ -18,6 +18,9 @@ import {
   SOURCE_CONTROL_SETTINGS_KEY,
   THREAD_DEFAULTS_KEY,
   SCHEDULED_TASKS_KEY,
+  LABS_SETTINGS_KEY,
+  SNAP_SHOT_SETTINGS_KEY,
+  BROWSER_SETTINGS_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import {
@@ -2168,5 +2171,55 @@ test("scheduled tasks page creates and runs a task", async () => {
   await app.waitUntil(
     () => (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"status":"failed"'),
     { timeout: 30000 },
+  );
+});
+
+test("labs/snapshot/browser settings parse", async () => {
+  const { parseLabsSettings, parseSnapShotSettings, parseBrowserSettings, browserSearchTemplate, DEFAULT_LABS_SETTINGS, DEFAULT_SNAP_SHOT_SETTINGS, DEFAULT_BROWSER_SETTINGS } =
+    await import("./src/persistence");
+  expect(parseLabsSettings(null)).toEqual(DEFAULT_LABS_SETTINGS);
+  expect(DEFAULT_LABS_SETTINGS.threadGroupsEnabled).toBe(true);
+  expect(DEFAULT_LABS_SETTINGS.workflowSkippedRunsKept).toBe(500);
+  const labs = parseLabsSettings(JSON.stringify({ threadGroupsEnabled: false, agentFeedbackMode: "auto", workflowSkippedRunsKept: 99999 }));
+  expect(labs.threadGroupsEnabled).toBe(false);
+  expect(labs.agentFeedbackMode).toBe("auto");
+  expect(labs.workflowSkippedRunsKept).toBe(10000);
+  expect(parseSnapShotSettings(null)).toEqual(DEFAULT_SNAP_SHOT_SETTINGS);
+  const snap = parseSnapShotSettings(JSON.stringify({ enabled: true, sound: "camera-shutter", shortcutKind: "modifier-pair", shortcutModifier: "alt" }));
+  expect(snap.enabled).toBe(true);
+  expect(snap.sound).toBe("camera-shutter");
+  expect(snap.shortcutModifier).toBe("alt");
+  expect(parseBrowserSettings(null)).toEqual(DEFAULT_BROWSER_SETTINGS);
+  const bs = parseBrowserSettings(JSON.stringify({ homepage: "https://example.com", searchEngine: "google", restoreTabs: false }));
+  expect(bs.homepage).toBe("https://example.com");
+  expect(bs.restoreTabs).toBe(false);
+  expect(browserSearchTemplate(bs)).toContain("google.com/search?q=");
+  expect(browserSearchTemplate({ ...bs, searchEngine: "custom", customSearchUrl: "https://s.example/?q=%s" })).toBe("https://s.example/?q=%s");
+});
+
+test("settings sweep pages persist", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("About");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("1.0.0")));
+  await app.press("Labs");
+  await app.waitUntil(() => app.texts().includes("Thread groups"));
+  await app.press("Thread groups");
+  await app.waitUntil(() =>
+    (app.storage()[LABS_SETTINGS_KEY] ?? "").includes('"threadGroupsEnabled":false'),
+  );
+  await app.press("Snap-shot");
+  await app.waitUntil(() => app.texts().includes("Enable snapshots"));
+  await app.press("Enable snapshots");
+  await app.waitUntil(() =>
+    (app.storage()[SNAP_SHOT_SETTINGS_KEY] ?? "").includes('"enabled":true'),
+  );
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("Homepage"));
+  // app.type loses characters after the first against controlled
+  // inputs in this harness; paste delivers the full text at once.
+  await app.paste("label:Homepage", { text: "https://example.com" });
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes("https://example.com"),
   );
 });

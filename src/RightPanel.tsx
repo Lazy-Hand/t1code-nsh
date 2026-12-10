@@ -165,6 +165,9 @@ export function RightColumn(props: {
   terminalFontFamily: string;
   terminalFontSize: number;
   htmlPreviewMaxWidth?: number;
+  browserHomepage?: string;
+  browserRestoreTabs?: boolean;
+  browserSearchTemplate?: string;
   diffColorScheme: string;
   cwd?: string;
   diffLayout?: "split" | "unified";
@@ -249,7 +252,13 @@ export function RightColumn(props: {
           </Tabs>
           {props.tab === "preview" ? (
             <View class="flex-1 px-3 py-3">
-              <BrowserPanel cwd={props.cwd} maxWidth={props.htmlPreviewMaxWidth} />
+              <BrowserPanel
+                cwd={props.cwd}
+                maxWidth={props.htmlPreviewMaxWidth}
+                homepage={props.browserHomepage}
+                restoreTabs={props.browserRestoreTabs}
+                searchTemplate={props.browserSearchTemplate}
+              />
             </View>
           ) : props.tab === "diff" ? (
             <View class="flex-1 px-3 py-3 gap-2">

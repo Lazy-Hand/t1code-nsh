@@ -1,8 +1,10 @@
-import { colorScheme, effect, keymap, Scroll, signal, Text, View, type JSX } from "nsh";
+import { appInfo, Clipboard, colorScheme, effect, keymap, Scroll, signal, Storage, Text, View, type JSX } from "nsh";
+import { platform } from "process";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
 import {
+  CATALOG_STORAGE_KEY,
   PERMISSION_MODE_LABELS,
   deleteMcpServer,
   describeSchedule,
@@ -41,13 +43,29 @@ import type {
   ProviderInstance,
   SourceControlSettings,
   ThreadDefaults,
+  BrowserSettings,
+  LabsSettings,
   ScheduledTask,
   ScheduledTaskRun,
+  SnapShotSettings,
   WorktreeCleanupRules,
   WorktreeSettings,
 } from "./persistence";
 import type { Thread } from "./data";
 import {
+  BROWSER_SETTINGS_KEY,
+  DEFAULT_BROWSER_SETTINGS,
+  GENERAL_STORAGE_KEY,
+  LABS_SETTINGS_KEY,
+  MODEL_PREFS_KEY,
+  PROJECT_SETTINGS_KEY,
+  PROVIDER_INSTANCES_KEY,
+  SCHEDULED_TASKS_KEY,
+  SNAP_SHOT_SETTINGS_KEY,
+  SOURCE_CONTROL_SETTINGS_KEY,
+  STORAGE_KEY,
+  THREAD_DEFAULTS_KEY,
+  WORKTREE_SETTINGS_KEY,
   defaultProjectDefaults,
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -57,6 +75,7 @@ import {
   validateInstanceId,
 } from "./persistence";
 import { TerminalPane } from "./TerminalPane";
+import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
   "w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary";
@@ -466,9 +485,21 @@ export function SettingsView(props: {
   onDeleteScheduledTask: (id: string) => void;
   onRunTaskNow: (id: string) => void;
   onOpenThread: (id: string) => void;
+  labsSettings: LabsSettings;
+  onLabsChange: (patch: Partial<LabsSettings>) => void;
+  snapShotSettings: SnapShotSettings;
+  onSnapShotChange: (patch: Partial<SnapShotSettings>) => void;
+  browserSettings: BrowserSettings;
+  onBrowserSettingsChange: (patch: Partial<BrowserSettings>) => void;
+  onDeleteArchivedThreads: () => void;
+  onOpenSection: (id: string) => void;
   initialSection?: string;
 }) {
   const section = signal(props.initialSection ?? "appearance");
+  effect(() => {
+    const s = props.initialSection;
+    if (s) section.set(s);
+  });
   const loginFor = signal<ProviderInstance | null>(null);
   const query = signal("");
   return (
@@ -563,6 +594,14 @@ export function SettingsView(props: {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          labsSettings={props.labsSettings}
+          onLabsChange={props.onLabsChange}
+          snapShotSettings={props.snapShotSettings}
+          onSnapShotChange={props.onSnapShotChange}
+          browserSettings={props.browserSettings}
+          onBrowserSettingsChange={props.onBrowserSettingsChange}
+          onDeleteArchivedThreads={props.onDeleteArchivedThreads}
+          onOpenSection={props.onOpenSection}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -599,6 +638,14 @@ export function SettingsView(props: {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          labsSettings={props.labsSettings}
+          onLabsChange={props.onLabsChange}
+          snapShotSettings={props.snapShotSettings}
+          onSnapShotChange={props.onSnapShotChange}
+          browserSettings={props.browserSettings}
+          onBrowserSettingsChange={props.onBrowserSettingsChange}
+          onDeleteArchivedThreads={props.onDeleteArchivedThreads}
+          onOpenSection={props.onOpenSection}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -665,6 +712,14 @@ type SettingsContentProps = {
   onDeleteScheduledTask: (id: string) => void;
   onRunTaskNow: (id: string) => void;
   onOpenThread: (id: string) => void;
+  labsSettings: LabsSettings;
+  onLabsChange: (patch: Partial<LabsSettings>) => void;
+  snapShotSettings: SnapShotSettings;
+  onSnapShotChange: (patch: Partial<SnapShotSettings>) => void;
+  browserSettings: BrowserSettings;
+  onBrowserSettingsChange: (patch: Partial<BrowserSettings>) => void;
+  onDeleteArchivedThreads: () => void;
+  onOpenSection: (id: string) => void;
   onLoginRequest: (inst: ProviderInstance) => void;
   section: () => string;
 };
@@ -1187,6 +1242,688 @@ function SettingsContent(props: SettingsContentProps) {
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
+const storageInfo = signal<{ key: string; bytes: number }[]>([]);
+const diagProbes = signal<Record<string, ProviderProbe>>({});
+const diagLoaded = signal(false);
+const formatBytes = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < 1024 * 1024
+      ? `${(n / 1024).toFixed(1)} KB`
+      : `${(n / 1024 / 1024).toFixed(1)} MB`;
+const loadDiagnostics = async () => {
+  diagLoaded.set(true);
+  const keys = [
+    STORAGE_KEY,
+    MODEL_PREFS_KEY,
+    GENERAL_STORAGE_KEY,
+    PROVIDER_INSTANCES_KEY,
+    CATALOG_STORAGE_KEY,
+    PROJECT_SETTINGS_KEY,
+    WORKTREE_SETTINGS_KEY,
+    SOURCE_CONTROL_SETTINGS_KEY,
+    THREAD_DEFAULTS_KEY,
+    SCHEDULED_TASKS_KEY,
+    LABS_SETTINGS_KEY,
+    SNAP_SHOT_SETTINGS_KEY,
+    BROWSER_SETTINGS_KEY,
+    BROWSER_TABS_KEY,
+    BROWSER_HISTORY_KEY,
+  ];
+  const rows: { key: string; bytes: number }[] = [];
+  for (const k of keys) {
+    try {
+      const v = await Storage.getItem(k);
+      if (v) rows.push({ key: k, bytes: v.length });
+    } catch {}
+  }
+  storageInfo.set(rows);
+  const seen = new Set<string>();
+  for (const inst of props.providers) {
+    if (!inst.enabled || seen.has(inst.driver)) continue;
+    seen.add(inst.driver);
+    const driver = inst.driver;
+    const executable =
+      driver === "acpRegistry" ? inst.executable || inst.agentId || "" : inst.executable;
+    void probeProviderBinary(driver, executable, inst.env)
+      .then((pr) => diagProbes.set({ ...diagProbes(), [driver]: pr }))
+      .catch(() =>
+        diagProbes.set({
+          ...diagProbes(),
+          [driver]: { path: null, version: null, authenticated: null, authDetail: null },
+        }),
+      );
+  }
+};
+effect(() => {
+  const sec = section();
+  if ((sec === "diagnostics" || sec === "maintenance") && !diagLoaded()) {
+    void loadDiagnostics();
+  }
+});
+const storageRows = () => (
+  <View class="border border-border rounded-xl px-4">
+    {storageInfo().map((row, idx) => (
+      <View
+        class={`flex-row items-center gap-2 py-2 ${idx === 0 ? "" : "border-t border-border/60"}`}
+      >
+        <Text class="flex-1 text-xs text-muted-foreground">{row.key}</Text>
+        <Text class="text-xs tabular-nums text-foreground">{formatBytes(row.bytes)}</Text>
+      </View>
+    ))}
+    <View class="flex-row items-center gap-2 py-2 border-t border-border/60">
+      <Text class="flex-1 text-xs font-medium text-foreground">{t("Total")}</Text>
+      <Text class="text-xs tabular-nums font-medium text-foreground">
+        {formatBytes(storageInfo().reduce((a, r) => a + r.bytes, 0))}
+      </Text>
+    </View>
+  </View>
+);
+const renderAbout = () => (
+  <View class="gap-6">
+    <View class="gap-3">
+      <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
+      <View class="border border-border rounded-xl px-4">
+        <SettingRow
+          first
+          label={t("Version")}
+          description={`${appInfo().name ?? "t1code-nsh"} ${appInfo().version ?? ""}`}
+        />
+        <SettingRow label={t("Platform")} description={platform} />
+      </View>
+    </View>
+    <View class="gap-3">
+      <Text class="text-base font-semibold text-foreground">{t("Legal")}</Text>
+      <View class="border border-border rounded-xl px-4">
+        <SettingRow
+          first
+          label={t("Open source licenses")}
+          description={t("Notices for dependencies, assets, and optional tools used by T3 Code.")}
+        />
+        <View class="border-t border-border/60 py-2 gap-1">
+          <Text class="text-xs text-muted-foreground">
+            Native Shell (nsh) · nsh-extra · nsh-core · nsh-base · t1code-nsh-native
+          </Text>
+          <Text class="text-xs text-muted-foreground">
+            {t("Dependency notices are listed by name; full texts ship with each package.")}
+          </Text>
+        </View>
+      </View>
+    </View>
+  </View>
+);
+const renderLabs = () => {
+  const labs = props.labsSettings;
+  const setLabs = (patch: Partial<LabsSettings>) => props.onLabsChange(patch);
+  const feedbackDesc =
+    labs.agentFeedbackMode === "on-request"
+      ? t(
+          "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve.",
+        )
+      : labs.agentFeedbackMode === "auto"
+        ? t(
+            "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed.",
+          )
+        : t("Agents send no feedback to the T3 team.");
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Beta")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Thread groups")}
+            description={t(
+              "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them.",
+            )}
+          >
+            <SettingsSwitch
+              checked={labs.threadGroupsEnabled}
+              label={t("Thread groups")}
+              onChange={(v) => setLabs({ threadGroupsEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Fast worktree checkout")}
+            description={t(
+              "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
+            )}
+          >
+            <SettingsSwitch
+              checked={labs.fastWorktreeCheckout}
+              label={t("Fast worktree checkout")}
+              onChange={(v) => setLabs({ fastWorktreeCheckout: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t("Agent feedback")} description={feedbackDesc}>
+            <MiniSelect
+              value={labs.agentFeedbackMode}
+              options={[
+                { value: "off", label: t("Off") },
+                { value: "on-request", label: t("When I ask") },
+                { value: "auto", label: t("Automatic") },
+              ]}
+              accessibilityLabel={t("Agent feedback")}
+              onChange={(v) =>
+                setLabs({
+                  agentFeedbackMode:
+                    v === "on-request" || v === "auto" ? v : "off",
+                })
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Suggest next prompt")}
+            description={t(
+              "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+            )}
+          >
+            <SettingsSwitch
+              checked={labs.promptSuggestionsEnabled}
+              label={t("Suggest next prompt")}
+              onChange={(v) => setLabs({ promptSuggestionsEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("MCP gateway")}
+            description={t(
+              "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
+            )}
+          >
+            <SettingsSwitch
+              checked={labs.mcpGatewayEnabled}
+              label={t("MCP gateway")}
+              onChange={(v) => setLabs({ mcpGatewayEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Skipped runs kept")}
+            description={t(
+              "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
+            )}
+          >
+            <RetentionInput
+              label={t("Skipped runs kept")}
+              value={labs.workflowSkippedRunsKept}
+              min={0}
+              onChange={(n) => setLabs({ workflowSkippedRunsKept: n ?? 500 })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t("Labs rows without an NSH surface are stored only.")}
+      </Text>
+    </View>
+  );
+};
+const renderDiagnostics = () => {
+  const copied = signal(false);
+  const providerRows = props.providers.filter((i) => i.enabled);
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">
+            {t("Providers")}
+          </Text>
+          <Button
+            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Refresh")}
+            onPress={() => {
+              diagLoaded.set(false);
+              void loadDiagnostics();
+            }}
+          >
+            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+          </Button>
+          <Button
+            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Copy diagnostics")}
+            onPress={() => {
+              void Clipboard.writeText(
+                JSON.stringify(
+                  {
+                    app: appInfo().name ?? "t1code-nsh",
+                    version: appInfo().version ?? "",
+                    platform,
+                    providers: diagProbes(),
+                    storage: storageInfo(),
+                  },
+                  null,
+                  2,
+                ),
+              )
+                .then(() => {
+                  copied.set(true);
+                  setTimeout(() => copied.set(false), 2000);
+                })
+                .catch(() => {});
+            }}
+          >
+            <Text class="text-sm text-foreground">
+              {copied() ? t("Copied") : t("Copy diagnostics")}
+            </Text>
+          </Button>
+        </View>
+        <View class="border border-border rounded-xl px-4">
+          {providerRows.map((inst, idx) => {
+            const pr = diagProbes()[inst.driver];
+            const status = !pr
+              ? ""
+              : !pr.path
+                ? t("Not installed")
+                : pr.authenticated
+                  ? t("Authenticated")
+                  : pr.authenticated === false
+                    ? t("Not signed in")
+                    : t("Enabled");
+            return (
+              <SettingRow
+                first={idx === 0}
+                label={inst.displayName}
+                description={
+                  [pr?.version ? `v${pr.version}` : "", status].filter(Boolean).join(" · ") ||
+                  t("Checking…")
+                }
+              />
+            );
+          })}
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Storage")}</Text>
+        {storageRows()}
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Version")}
+            description={`${appInfo().name ?? "t1code-nsh"} ${appInfo().version ?? ""}`}
+          />
+          <SettingRow label={t("Platform")} description={platform} />
+        </View>
+      </View>
+    </View>
+  );
+};
+const renderMaintenance = () => {
+  const archivedCount = props.threads.filter((x) => x.archived).length;
+  const armed = signal(false);
+  const note = signal("");
+  const flash = (text: string) => {
+    note.set(text);
+    setTimeout(() => note.set(""), 3000);
+  };
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Updates")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Check provider versions")}
+            description={t(
+              "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.threadDefaults.checkProviderUpdates}
+              label={t("Check provider versions")}
+              onChange={(v) => props.onThreadDefaultsChange({ checkProviderUpdates: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Continue threads after restarts")}
+            description={t(
+              "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.threadDefaults.continueAfterRestarts}
+              label={t("Continue threads after restarts")}
+              onChange={(v) => props.onThreadDefaultsChange({ continueAfterRestarts: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">
+          {t("Background activity")}
+        </Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Keep awake while agents work")}
+            description={t(
+              "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.threadDefaults.keepAwake}
+              label={t("Keep awake while agents work")}
+              onChange={(v) => props.onThreadDefaultsChange({ keepAwake: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Storage cleanup")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Delete archived threads")}
+            description={t("Permanently delete all archived threads.")}
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Delete archived threads")}
+              onPress={() => {
+                if (armed()) {
+                  armed.set(false);
+                  props.onDeleteArchivedThreads();
+                  flash(t("Archived threads deleted."));
+                } else {
+                  armed.set(true);
+                }
+              }}
+            >
+              <Text
+                class={`text-sm ${armed() ? "text-red-600 font-medium" : "text-foreground"}`}
+              >
+                {armed() ? t("Confirm delete") : `${t("Delete")} (${archivedCount})`}
+              </Text>
+            </Button>
+          </SettingRow>
+          <SettingRow
+            label={t("Clear browser history")}
+            description={t("Forget recently used browser URLs.")}
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Clear browser history")}
+              onPress={() => {
+                void Storage.setItem(BROWSER_HISTORY_KEY, "[]")
+                  .then(() => flash(t("Browser history cleared.")))
+                  .catch(() => {});
+              }}
+            >
+              <Text class="text-sm text-foreground">{t("Clear")}</Text>
+            </Button>
+          </SettingRow>
+          <SettingRow
+            label={t("Reset browser tabs")}
+            description={t("Close all browser tabs and start with a blank one.")}
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Reset browser tabs")}
+              onPress={() => {
+                void Storage.setItem(
+                  BROWSER_TABS_KEY,
+                  JSON.stringify({
+                    tabs: [{ id: "t1", url: "", title: "" }],
+                    activeId: "t1",
+                  }),
+                )
+                  .then(() => flash(t("Browser tabs reset.")))
+                  .catch(() => {});
+              }}
+            >
+              <Text class="text-sm text-foreground">{t("Clear")}</Text>
+            </Button>
+          </SettingRow>
+          <SettingRow
+            label={t("Export threads JSON")}
+            description={t("Copy all threads (including archived) as JSON to the clipboard.")}
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Export threads JSON")}
+              onPress={() => {
+                void Clipboard.writeText(JSON.stringify(props.threads, null, 2))
+                  .then(() => flash(t("Threads JSON copied to clipboard.")))
+                  .catch(() => {});
+              }}
+            >
+              <Text class="text-sm text-foreground">{t("Copy")}</Text>
+            </Button>
+          </SettingRow>
+        </View>
+        {note() ? (
+          <Text class="text-xs text-muted-foreground">{note()}</Text>
+        ) : null}
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Diagnostics")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Diagnostics")}
+            description={t(
+              "Inspect provider status, storage use, and app information on this device.",
+            )}
+          >
+            <Button
+              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("View diagnostics")}
+              onPress={() => props.onOpenSection("diagnostics")}
+            >
+              <Text class="text-sm text-foreground">{t("View diagnostics")}</Text>
+            </Button>
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Storage")}</Text>
+        {storageRows()}
+      </View>
+    </View>
+  );
+};
+const renderSnapShot = () => {
+  const snap = props.snapShotSettings;
+  const setSnap = (patch: Partial<SnapShotSettings>) => props.onSnapShotChange(patch);
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("SnapShots")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Enable snapshots")}
+            description={t("Capture snapshots with the shortcut below.")}
+          >
+            <SettingsSwitch
+              checked={snap.enabled}
+              label={t("Enable snapshots")}
+              onChange={(v) => setSnap({ enabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Include app text in snapshots")}
+            description={t("Include app text in captured snapshots.")}
+          >
+            <SettingsSwitch
+              checked={snap.includeAccessibility}
+              label={t("Include app text in snapshots")}
+              onChange={(v) => setSnap({ includeAccessibility: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Snapshot shortcut")}
+            description={t("Modifier pair that captures a snapshot.")}
+          >
+            <View class="gap-2">
+              <MiniSelect
+                value={snap.shortcutKind}
+                options={[
+                  { value: "both-shift-keys", label: t("Both Shift keys") },
+                  { value: "modifier-pair", label: t("Modifier pair") },
+                ]}
+                accessibilityLabel={t("Snapshot shortcut")}
+                onChange={(v) =>
+                  setSnap({
+                    shortcutKind: v === "modifier-pair" ? "modifier-pair" : "both-shift-keys",
+                  })
+                }
+              />
+              {snap.shortcutKind === "modifier-pair" ? (
+                <MiniSelect
+                  value={snap.shortcutModifier}
+                  options={["shift", "meta", "control", "alt"].map((m) => ({
+                    value: m,
+                    label: m.charAt(0).toUpperCase() + m.slice(1),
+                  }))}
+                  accessibilityLabel={t("Snapshot shortcut")}
+                  onChange={(v) => setSnap({ shortcutModifier: v })}
+                />
+              ) : null}
+            </View>
+          </SettingRow>
+          <SettingRow
+            label={t("Play sound")}
+            description={t("Play a sound when a snapshot is captured.")}
+          >
+            <SettingsSwitch
+              checked={snap.playSound}
+              label={t("Play sound")}
+              onChange={(v) => setSnap({ playSound: v })}
+            />
+          </SettingRow>
+          {snap.playSound ? (
+            <SettingRow
+              label={t("Snapshot sound")}
+              description={t("Sound played when a snapshot is captured.")}
+            >
+              <MiniSelect
+                value={snap.sound}
+                options={[
+                  { value: "soft-pop", label: t("Soft pop") },
+                  { value: "camera-shutter", label: t("Camera shutter") },
+                ]}
+                accessibilityLabel={t("Snapshot sound")}
+                onChange={(v) =>
+                  setSnap({ sound: v === "camera-shutter" ? "camera-shutter" : "soft-pop" })
+                }
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            label={t("Flash captured window")}
+            description={t("Flash the captured window when a snapshot is taken.")}
+          >
+            <SettingsSwitch
+              checked={snap.flash}
+              label={t("Flash captured window")}
+              onChange={(v) => setSnap({ flash: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Animate snapshots")}
+            description={t("Animate snapshot capture.")}
+          >
+            <SettingsSwitch
+              checked={snap.animations}
+              label={t("Animate snapshots")}
+              onChange={(v) => setSnap({ animations: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t("Snapshot capture itself is not available in NSH yet; these settings are stored only.")}
+      </Text>
+    </View>
+  );
+};
+const renderBrowserSettings = () => {
+  const bs = props.browserSettings;
+  const setBs = (patch: Partial<BrowserSettings>) => props.onBrowserSettingsChange(patch);
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Browser")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Homepage")}
+            description={t("Opened in new browser tabs.")}
+          >
+            <DraftInput
+              value={bs.homepage}
+              onChange={(v) => setBs({ homepage: v })}
+              placeholder="https://example.com"
+              accessibilityLabel={t("Homepage")}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Restore previous tabs")}
+            description={t("Restore previous tabs when the browser panel opens.")}
+          >
+            <SettingsSwitch
+              checked={bs.restoreTabs}
+              label={t("Restore previous tabs")}
+              onChange={(v) => setBs({ restoreTabs: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Search engine")}
+            description={t("Used when the address bar text is not a URL.")}
+          >
+            <MiniSelect
+              value={bs.searchEngine}
+              options={[
+                { value: "duckduckgo", label: "DuckDuckGo" },
+                { value: "google", label: "Google" },
+                { value: "bing", label: "Bing" },
+                { value: "custom", label: t("Custom") },
+              ]}
+              accessibilityLabel={t("Search engine")}
+              onChange={(v) =>
+                setBs({
+                  searchEngine:
+                    v === "google" || v === "bing" || v === "custom" ? v : "duckduckgo",
+                })
+              }
+            />
+          </SettingRow>
+          {bs.searchEngine === "custom" ? (
+            <SettingRow
+              label={t("Custom search URL")}
+              description={t("Use %s where the query goes.")}
+            >
+              <DraftInput
+                value={bs.customSearchUrl}
+                onChange={(v) => setBs({ customSearchUrl: v })}
+                placeholder="https://example.com/?q=%s"
+                accessibilityLabel={t("Custom search URL")}
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            label={t("Default zoom factor")}
+            description={t("Default zoom for new browser tabs.")}
+          >
+            <DraftInput
+              value={String(bs.defaultZoomFactor)}
+              onChange={(v) => {
+                const n = Number(v);
+                if (Number.isFinite(n) && n > 0) setBs({ defaultZoomFactor: n });
+              }}
+              accessibilityLabel={t("Default zoom factor")}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t("Default zoom factor is stored for now — NSH WebView has no zoom API.")}
+      </Text>
+    </View>
+  );
+};
 const taskFormOpen = signal(false);
 const editingTaskId = signal<string | null>(null);
 const fTitle = signal("");
@@ -4386,6 +5123,18 @@ const renderProjects = () => {
             renderTools()
           ) : section() === "scheduled-tasks" ? (
             renderScheduled()
+          ) : section() === "about" ? (
+            renderAbout()
+          ) : section() === "labs" ? (
+            renderLabs()
+          ) : section() === "diagnostics" ? (
+            renderDiagnostics()
+          ) : section() === "maintenance" ? (
+            renderMaintenance()
+          ) : section() === "snap-shot" ? (
+            renderSnapShot()
+          ) : section() === "browser" ? (
+            renderBrowserSettings()
           ) : (
             <View class="gap-2 py-4">
               <Text class="text-base font-semibold text-foreground">
@@ -4435,6 +5184,14 @@ function SettingsContentZh(props: SettingsContentProps) {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          labsSettings={props.labsSettings}
+          onLabsChange={props.onLabsChange}
+          snapShotSettings={props.snapShotSettings}
+          onSnapShotChange={props.onSnapShotChange}
+          browserSettings={props.browserSettings}
+          onBrowserSettingsChange={props.onBrowserSettingsChange}
+          onDeleteArchivedThreads={props.onDeleteArchivedThreads}
+          onOpenSection={props.onOpenSection}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
@@ -4475,6 +5232,14 @@ function SettingsContentEn(props: SettingsContentProps) {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          labsSettings={props.labsSettings}
+          onLabsChange={props.onLabsChange}
+          snapShotSettings={props.snapShotSettings}
+          onSnapShotChange={props.onSnapShotChange}
+          browserSettings={props.browserSettings}
+          onBrowserSettingsChange={props.onBrowserSettingsChange}
+          onDeleteArchivedThreads={props.onDeleteArchivedThreads}
+          onOpenSection={props.onOpenSection}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />

@@ -1200,3 +1200,38 @@ streaming verified by the user via nsh run.
   commit dialog's generated message, worktree creation from the
   composer, and visual Browser rendering. GUI automation via
   Orca was unavailable in this environment (CLI not installed).
+- Follow-up (cheap settings sweep): About, Labs, Diagnostics,
+  Maintenance, Snap-shot and Browser settings pages wired.
+  About: app version/platform rows (appInfo + process.platform)
+  and a Legal section listing dependency names (full license
+  texts ship with each package; NSH has no privacy-policy URL,
+  so that row is omitted). Labs ("Beta" section of the
+  original): Thread groups toggle now actually gates the
+  sidebar group rendering (default on in NSH — deviation: the
+  original defaults it off per machine), Fast worktree checkout,
+  Agent feedback (off/on-request/auto with the original
+  descriptions), Suggest next prompt, MCP gateway and workflow
+  skipped-runs-kept are stored only (no NSH surfaces); rows
+  whose surfaces do not exist in NSH (boring sidebar, pop-out
+  windows, guest links, linked environments, workflows,
+  simlock) are omitted rather than faked. Diagnostics: live
+  provider CLI probe summary (reusing probeProviderBinary),
+  per-key Storage usage with totals, app info, and a Copy
+  diagnostics JSON action. Maintenance: the Updates/Background
+  rows shared with the Threads page, plus real storage actions
+  (delete archived threads two-step, clear browser history,
+  reset browser tabs, export threads JSON to clipboard, storage
+  usage) and a View diagnostics jump (SettingsView now syncs
+  its section from the initialSection prop so deep links work
+  while open). Snap-shot: enable/include-accessibility/
+  shortcut (both-shift-keys or modifier pair)/sound/flash/
+  animations toggles stored only (no capture API in NSH).
+  Browser settings: Homepage (wired into new browser tabs),
+  Restore previous tabs (wired into BrowserPanel mount), search
+  engine select incl. custom URL template (wired into address
+  normalization for bare-text searches), default zoom factor
+  stored only (no WebView zoom API). New persisted slices:
+  labs/snapshot/browser-settings v1 keys. Verified: nsh check
+  green; parse tests for the three new settings stores; UI
+  test drives About (version visible), Labs toggle, Snap-shot
+  enable and Browser homepage persistence.
