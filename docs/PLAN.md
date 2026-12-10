@@ -541,3 +541,67 @@ streaming verified by the user via nsh run.
   NSH aborts the session on send instead; hold mode
   is pointer-only (keyboard press toggles in
   toggle/auto).
+  Follow-up (provider mainline: true v2 steer):
+  steer now delivers into the running execution
+  instead of a second concurrent stream loop.
+  Per original OpenCode2Adapter.steerTurn
+  (packages/provider-opencode/src/server/v2/
+  adapter.ts): prompt with delivery:"steer" and a
+  deterministic inbox id (msg_t3_steer_{session}:
+  {rand}); the running turn stays open while its
+  steers set is non-empty and ends on execution end
+  only once sighted (user message id in session
+  messages). NSH: steerOpenCode in src/agent.ts
+  (registry steerIdsByThread; loop holds sseState
+  .idle / session-idle returns while pending,
+  consumes sighted ids via messageIdsInPayload);
+  App appends the user row immediately and queues a
+  chip instead if the steer POST fails. Probed
+  against an isolated serve copy: POST prompt with
+  {id, delivery:"steer"} -> 200, custom id preserved
+  on the user message. Deviations: stranded steers
+  (server never starts their execution) end the turn
+  after ~40 idle polls instead of the original's
+  rollback-based cancellation; v1 transport and the
+  replay provider keep the legacy concurrent-loop
+  steer; steer sends carry no model (session model
+  continues, as in the original).
+  Follow-up (provider mainline: Providers page &
+  instances): the read-only catalog list is replaced
+  by the original's two-pane instance management
+  (ProviderSettingsPanel.tsx structure): left list
+  with enable switches, version + auth status from
+  live CLI probes (probeProviderBinary in agent.ts:
+  path via known dirs/login shell, --version, and
+  per-driver sign-in probes — opencode auth list
+  "stored", claude auth status JSON loggedIn +
+  apiProvider, pi auth print-api-key); right detail
+  always with Status switch, Display name, Usage
+  access switch (persisted only), Executable path
+  (committed on blur; the OpenCode instance drives
+  serve discovery override + enable gate via
+  applyServeConfig), Environment variables editor
+  (exported into probe/login shells), Account with
+  Provider-default select and Sign in opening a
+  terminal overlay running `<bin> auth login`
+  (TerminalPane initialInput), and two-step Delete
+  (default OpenCode instance cannot be deleted).
+  Add provider form: display name, driver kind
+  (OpenCode/Claude Code/Pi/Custom), executable.
+  Instances persist in Storage
+  (t1code-nsh.provider-instances.v1, shape mirrors
+  contracts providerInstance.ts). Deviations:
+  single-device (no environment/project scope
+  selectors, no install/update management — runtime
+  rows degrade to executable+env); other drivers
+  are detected/recorded only — chat still runs
+  solely on the OpenCode serve (Claude/Pi/Codex
+  agent transports are separate provider packages
+  not yet ported); pi auth probe uses
+  print-api-key presence (no generic check);
+  custom executable paths outside
+  capabilities.process.execute grants fail version
+  probes through run() but still spawn serve/login
+  via the granted login shell; account select has
+  only Provider default (no multi-account store);
+  delete has no server sync (local only).

@@ -125,6 +125,8 @@ export function TerminalPane(props: {
   toolbar?: boolean;
   /** Focus this pane when it becomes the active one. */
   active?: boolean;
+  /** Typed into the shell as soon as it starts (e.g. a login command). */
+  initialInput?: string;
 }) {
   let terminal: TerminalRef | null = null;
   let started = false;
@@ -132,6 +134,7 @@ export function TerminalPane(props: {
   let ptyMode = false;
   let lastSize: { cols: number; rows: number } | null = null;
   let bufferedInput: string[] = [];
+  if (props.initialInput) bufferedInput.push(props.initialInput);
   const failed = signal(false);
   const sendInput = (data: string) => {
     if (!ptyMode) terminal?.write(data);

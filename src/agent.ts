@@ -146,6 +146,19 @@ let lastDiscoveryDetail = "not run";
 
 /** Probe `opencode --version`, then spawn `serve` + health-poll. Cached. */
 async function discoverOpenCodeBinary(): Promise<string | null> {
+  if (binaryOverride) {
+    const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
+    const ok = await runQuiet(
+      "/bin/zsh",
+      ["-c", `[ -x ${q(binaryOverride)} ] && echo ${q(binaryOverride)}`],
+      4000,
+    );
+    if (ok?.includes(binaryOverride)) {
+      lastDiscoveryDetail = `override: ${binaryOverride}`;
+      return binaryOverride;
+    }
+    lastDiscoveryDetail = `override-missing: ${binaryOverride}`;
+  }
   // Fast path first: known CLI dirs only test files (no rc sourcing).
   const home = safeHomedir();
   const dirs = [
@@ -216,6 +229,139 @@ export function isServerV2(): boolean {
   return (serverMajor ?? 1) >= 2;
 }
 
+// Provider-instance serve config (Settings > Providers): the OpenCode
+// instance's executable override and enable switch. Disabling stops the
+// serve and makes ensureOpenCode report unavailable (demo/replay
+// fallbacks take over in the UI, as with any unavailable binary).
+let binaryOverride: string | null = null;
+let serveEnabled = true;
+
+export function applyServeConfig(cfg: {
+  enabled: boolean;
+  binary: string | null;
+}): void {
+  const bin = cfg.binary?.trim() ? cfg.binary.trim() : null;
+  if (bin === binaryOverride && cfg.enabled === serveEnabled) return;
+  binaryOverride = bin;
+  serveEnabled = cfg.enabled;
+  availability = null;
+  stopOpenCodeServer();
+}
+
+export interface ProviderProbe {
+  path: string | null;
+  version: string | null;
+  authenticated: boolean | null;
+  authDetail: string | null;
+}
+
+const KIND_BINS: Record<string, string> = {
+  opencode: "opencode",
+  claude: "claude",
+  pi: "pi",
+};
+
+/**
+ * Detect a provider CLI: resolve its path (known dirs, then login shell,
+ * like discoverOpenCodeBinary), read `--version`, and probe sign-in state
+ * with the driver's own CLI (opencode auth list / claude auth status /
+ * pi auth print-api-key). Instance env vars are exported in the login
+ * shell script, mirroring the serve spawn wrapper.
+ */
+export async function probeProviderBinary(
+  kind: string,
+  executable: string,
+  env: { name: string; value: string }[],
+): Promise<ProviderProbe> {
+  const probe: ProviderProbe = {
+    path: null,
+    version: null,
+    authenticated: null,
+    authDetail: null,
+  };
+  const binName = KIND_BINS[kind] ?? executable.trim();
+  if (!binName) return probe;
+  const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
+  const home = safeHomedir();
+  let path: string | null = null;
+  if (binName.includes("/")) {
+    const ok = await runQuiet(
+      "/bin/zsh",
+      ["-c", `[ -x ${q(binName)} ] && echo ${q(binName)}`],
+      4000,
+    );
+    if (ok?.includes(binName)) path = binName;
+  } else {
+    const dirs = [
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      ...(home ? [`${home}/.local/bin`, `${home}/.opencode/bin`, `${home}/.bun/bin`] : []),
+    ];
+    const script = dirs
+      .map((d) => `[ -x ${q(`${d}/${binName}`)} ] && echo ${q(`${d}/${binName}`)}`)
+      .join("; ");
+    const fromKnown = await runQuiet("/bin/zsh", ["-c", script], 4000);
+    path =
+      fromKnown
+        ?.split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`))
+        .pop() ?? null;
+    if (!path) {
+      const fromLogin = await runQuiet(
+        "/bin/zsh",
+        ["-ilc", `command -v ${binName}`],
+        10000,
+      );
+      path =
+        fromLogin
+          ?.split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`))
+          .pop() ?? null;
+    }
+  }
+  if (!path) return probe;
+  probe.path = path;
+  const envPrefix = env
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => `export ${e.name}=${q(e.value)}; `)
+    .join("");
+  const runCli = (args: string) =>
+    runQuiet("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(path!)} ${args}`], 15000);
+  const versionOut = await runCli("--version");
+  const vm = versionOut ? /\d+\.\d+\.\d+/.exec(versionOut) : null;
+  if (vm) probe.version = vm[0];
+  if (kind === "opencode") {
+    const out = await runCli("auth list");
+    if (out !== null) probe.authenticated = out.includes("stored");
+  } else if (kind === "claude") {
+    const out = await runCli("auth status");
+    if (out) {
+      try {
+        const j = JSON.parse(out) as Record<string, unknown>;
+        if (typeof j.loggedIn === "boolean") {
+          probe.authenticated = j.loggedIn;
+          if (
+            j.loggedIn &&
+            typeof j.apiProvider === "string" &&
+            j.apiProvider !== "firstParty"
+          ) {
+            probe.authDetail = j.apiProvider;
+          }
+        }
+      } catch {}
+    }
+  } else if (kind === "pi") {
+    const out = await runCli("auth print-api-key");
+    if (out !== null) {
+      probe.authenticated = out.trim().length > 0;
+      if (probe.authenticated) probe.authDetail = "pi";
+    }
+  }
+  return probe;
+}
+
 let ensureInFlight: Promise<AgentAvailability> | null = null;
 
 export function ensureOpenCode(): Promise<AgentAvailability> {
@@ -236,16 +382,34 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
   // unit-tested, but importing t1code-nsh-native from the TS bundle
   // currently breaks module loading on the macOS dev host — headless
   // works — so the bundle does not import it; see AGENTS.md.)
+  if (!serveEnabled) {
+    availability = {
+      ok: false,
+      reason: "opencode provider disabled in Settings",
+    };
+    return availability;
+  }
   const binary = (await discoverOpenCodeBinary()) ?? "opencode";
   try {
     const versionOut = await run(binary, ["--version"], { timeoutMs: 5000 });
     serverMajor = parseServerMajor(versionOut.stdout + versionOut.stderr);
   } catch (e) {
-    availability = {
-      ok: false,
-      reason: `opencode binary unavailable (${errorText(e)}; discovery: ${lastDiscoveryDetail})`,
-    };
-    return availability;
+    // A custom executable path may not be in process.execute grants;
+    // probe through the granted login shell instead.
+    const alt = await runQuiet(
+      "/bin/zsh",
+      ["-c", `"${binary.replace(/"/g, '\"')}" --version`],
+      8000,
+    );
+    if (alt) {
+      serverMajor = parseServerMajor(alt);
+    } else {
+      availability = {
+        ok: false,
+        reason: `opencode binary unavailable (${errorText(e)}; discovery: ${lastDiscoveryDetail})`,
+      };
+      return availability;
+    }
   }
   try {
     servePassword = generateServePassword();
@@ -1600,6 +1764,76 @@ export function skillMentionsOf(text: string): string[] {
   return [...new Set([...text.matchAll(SKILL_MENTION_RE)].map((m) => m[2]))];
 }
 
+/** Message ids present in a v2 messages payload (steer sighting check). */
+export function messageIdsInPayload(payload: unknown): string[] {
+  const msgs = asRecord(payload)?.data;
+  if (!Array.isArray(msgs)) return [];
+  const ids: string[] = [];
+  for (const m of msgs) {
+    const id = asRecord(m)?.id;
+    if (typeof id === "string") ids.push(id);
+  }
+  return ids;
+}
+
+/** Pending v2 steer prompts per thread (original: turn.steers inbox set). */
+const steerIdsByThread = new Map<string, Set<string>>();
+
+/**
+ * Deliver a follow-up into the running v2 execution (original
+ * OpenCode2Adapter.steerTurn: prompt with delivery "steer" and a
+ * deterministic inbox id). The running stream loop keeps the turn open
+ * until this id is sighted in session messages. Returns false when the
+ * server is not v2 or the prompt was not accepted (caller falls back).
+ */
+export async function steerOpenCode(
+  threadKey: string,
+  title: string,
+  text: string,
+  opts: { attachments?: AttachmentInput[] } = {},
+): Promise<boolean> {
+  if (!isServerV2()) return false;
+  try {
+    const sessionId = await ensureSessionId(threadKey, title, "supervised");
+    let skillIds: string[] = [];
+    const mentions = skillMentionsOf(text);
+    if (mentions.length) {
+      try {
+        const known = new Set((await fetchSlashData()).skills.map((s) => s.id));
+        skillIds = mentions.filter((m) => known.has(m));
+      } catch {}
+    }
+    const id = `msg_t3_steer_${sessionId}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const res = await fetch(`${serveBaseUrl}/api/session/${sessionId}/prompt`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(servePassword
+          ? { authorization: basicAuthHeader(servePassword) }
+          : {}),
+      },
+      body: JSON.stringify({
+        ...buildV2Prompt(text, opts.attachments ?? []),
+        id,
+        delivery: "steer",
+        ...(skillIds.length ? { skills: skillIds.map((sid) => ({ id: sid })) } : {}),
+      }),
+    });
+    if (!res.ok) return false;
+    const body = await res.text();
+    if (body.trimStart().startsWith("<")) return false;
+    let set = steerIdsByThread.get(threadKey);
+    if (!set) {
+      set = new Set();
+      steerIdsByThread.set(threadKey, set);
+    }
+    set.add(id);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function promptOpenCodeStreaming(
   threadKey: string,
   title: string,
@@ -1609,6 +1843,7 @@ export async function promptOpenCodeStreaming(
 ): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
   stopRequested.delete(threadKey);
+  steerIdsByThread.delete(threadKey);
   if (opts.model?.providerID === "replay") {
     const replaySessionId = `replay-${threadKey}`;
     sessionByThread.set(threadKey, replaySessionId);
@@ -1933,9 +2168,18 @@ export async function promptOpenCodeStreaming(
   }
   let lastText = "";
   const deadline = Date.now() + timeoutMs;
+  const pendingSteerCount = () =>
+    steerIdsByThread.get(threadKey)?.size ?? 0;
+  const consumeSteerIds = (payload: unknown) => {
+    const set = steerIdsByThread.get(threadKey);
+    if (!set?.size) return;
+    for (const mid of messageIdsInPayload(payload)) set.delete(mid);
+  };
+  let steerIdlePolls = 0;
   const finalSnapshotText = async (): Promise<string> => {
     try {
       const payload = await fetchJson(messagesPath);
+      consumeSteerIds(payload);
       const snap = isServerV2()
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
@@ -2006,9 +2250,15 @@ export async function promptOpenCodeStreaming(
       if (sseNow) emitReal(sseNow);
       else emitReasoning();
       if (sseState.idle) {
-        return (await finalSnapshotText()) || lastRealText || lastText;
+        if (pendingSteerCount() === 0) {
+          return (await finalSnapshotText()) || lastRealText || lastText;
+        }
+        // A steer is still undelivered: the next execution belongs to
+        // this turn (original: steers.size > 0 holds the end open).
+        sseState.idle = false;
       }
       const payload = await fetchJson(messagesPath);
+      consumeSteerIds(payload);
       const snap = isServerV2()
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
@@ -2038,17 +2288,30 @@ export async function promptOpenCodeStreaming(
             idle = null;
           }
           if (idle === true) {
-            return lastText || lastRealText;
+            if (pendingSteerCount() > 0) {
+              steerIdlePolls += 1;
+              if (steerIdlePolls > 40) {
+                // Stranded steer: server never started its execution
+                // within ~24s of going idle. End the turn (deviation:
+                // original cancels stranded steers via rollback APIs).
+                steerIdsByThread.delete(threadKey);
+                return lastText || lastRealText;
+              }
+            } else {
+              return lastText || lastRealText;
+            }
           }
           if (idle === null) return lastText || lastRealText;
         }
       }
-      if (sseState.idle) {
+      if (sseState.idle && pendingSteerCount() === 0) {
         return (await finalSnapshotText()) || lastRealText || lastText;
       }
+      if (pendingSteerCount() === 0) steerIdlePolls = 0;
       await delay(600);
     }
   } finally {
+    steerIdsByThread.delete(threadKey);
     controller?.abort();
   }
   throw new Error("streaming timed out waiting for the assistant reply");

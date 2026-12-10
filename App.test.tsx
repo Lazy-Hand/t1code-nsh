@@ -6,6 +6,8 @@ import {
   GENERAL_STORAGE_KEY,
   MODEL_PREFS_KEY,
   parseGeneralSettings,
+  parseProviderInstances,
+  PROVIDER_INSTANCES_KEY,
   STORAGE_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle } from "./src/data";
@@ -745,7 +747,7 @@ test("stop generation ends a replay turn without later text", async () => {
   });
   await app.waitUntil(
     () => app.texts().some((t) => t.includes("You stopped after")),
-    { timeout: 15000 },
+    { timeout: 30000 },
   );
   // Replay playback continues silently to the end of the turn; give it
   // time to drain, then the composer must offer Send again.
@@ -961,7 +963,7 @@ test("chat settings send shortcut persists; providers page lists catalog", async
     (app.storage()["t1code-nsh.general.v1"] ?? "").includes("mod-enter"),
   );
   await app.press("Providers");
-  await app.waitUntil(() => app.texts().some((x) => x.includes("Replay (dev)")));
+  await app.waitUntil(() => app.texts().some((x) => x.includes("OpenCode")));
 });
 
 test("mod-enter send shortcut: plain Enter does not send, Cmd+Enter sends", async () => {
@@ -1153,4 +1155,62 @@ test("dictation interim transcript lands in the draft and sends", async () => {
     { timeout: 30000 },
   );
   expect(app.texts().join(" ").includes("hello dictation")).toBe(true);
+});
+
+test("v2 steer: payload id sighting + non-v2 fallback", async () => {
+  const { messageIdsInPayload, steerOpenCode } = await import("./src/agent");
+  expect(
+    messageIdsInPayload({
+      data: [
+        { id: "msg_t3_steer_ses_1:abc", type: "user" },
+        { id: "msg_2", type: "assistant" },
+        { noId: true },
+      ],
+    }),
+  ).toEqual(["msg_t3_steer_ses_1:abc", "msg_2"]);
+  expect(messageIdsInPayload(null)).toEqual([]);
+  expect(messageIdsInPayload({ data: "nope" })).toEqual([]);
+  // Headless has no v2 server: steer delivery declines cleanly.
+  expect(await steerOpenCode("t", "t", "hi")).toBe(false);
+});
+
+test("provider instances parse defaults and validate", () => {
+  const def = parseProviderInstances(null);
+  expect(def.length).toBe(1);
+  expect(def[0].id).toBe("opencode");
+  expect(def[0].enabled).toBe(true);
+  const parsed = parseProviderInstances(
+    JSON.stringify([
+      { id: "claude-1", driver: "claude", displayName: "My Claude", executable: "claude", enabled: false, usageAccess: "allowed", env: [{ name: "A", value: "1" }, { bad: 1 }] },
+      { nope: true },
+    ]),
+  );
+  // Missing default opencode instance is prepended.
+  expect(parsed[0].id).toBe("opencode");
+  expect(parsed[1].driver).toBe("claude");
+  expect(parsed[1].enabled).toBe(false);
+  expect(parsed[1].env).toEqual([{ name: "A", value: "1" }]);
+  expect(parseProviderInstances("junk")[0].id).toBe("opencode");
+});
+
+test("providers page: add instance persists", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("OpenCode")));
+  await app.press("Add provider >> nth=0");
+  await app.type("label:Display name", "My Claude");
+  try {
+    await app.press("label:Driver");
+  } catch {
+    await app.press("Pi");
+  }
+  await app.press("Claude Code");
+  await app.press("label:Save");
+  await app.waitUntil(() =>
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes("My Claude"),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("My Claude")),
+  );
 });

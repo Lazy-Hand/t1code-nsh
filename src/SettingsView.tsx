@@ -2,7 +2,7 @@ import { effect, keymap, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { Icon } from "./Icon";
-import { fetchModelCatalog, type ModelCatalog } from "./agent";
+import { probeProviderBinary, type ProviderProbe } from "./agent";
 import { Speech } from "nsh-extra";
 import {
   ACCENTS,
@@ -15,12 +15,32 @@ import {
   t,
   type TranslationKey,
 } from "./i18n";
-import type { GeneralSettings, NotificationMode } from "./persistence";
+import type { GeneralSettings, NotificationMode, ProviderDriverKind, ProviderInstance } from "./persistence";
+import { TerminalPane } from "./TerminalPane";
 
 const SWITCH_TRACK =
   "w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary";
 const SWITCH_THUMB =
   "size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform";
+
+const KIND_BIN_NAMES: Record<string, string> = {
+  opencode: "opencode",
+  claude: "claude",
+  pi: "pi",
+};
+
+/** Shell line that signs in to a provider instance (env exported first). */
+function loginCommandFor(inst: ProviderInstance): string {
+  const bin = inst.executable.trim() || KIND_BIN_NAMES[inst.driver] || "";
+  if (!bin) return "";
+  const sq = (s: string) => `'${s.replace(/'/g, `'\''`)}'`;
+  const prefix = inst.env
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => `${e.name}=${sq(e.value)} `)
+    .join("");
+  return `${prefix}${sq(bin)} auth login\n`;
+}
+
 
 interface NavEntry {
   id: string;
@@ -173,11 +193,14 @@ export function SettingsView(props: {
   onLanguageChange: (value: string) => void;
   general: GeneralSettings;
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
+  providers: ProviderInstance[];
+  onProvidersChange: (list: ProviderInstance[]) => void;
 }) {
   const section = signal("appearance");
+  const loginFor = signal<ProviderInstance | null>(null);
   const query = signal("");
   return (
-    <View class="flex-1 bg-background flex-row">
+    <View class="flex-1 bg-background flex-row" style={{ position: "relative" }}>
       <View class="w-[256px] shrink-0 border-r border-border bg-sidebar">
         <View class="flex-row items-center gap-2 px-3 pt-3 pb-2">
           <View class="flex-1 flex-row items-center gap-2 border border-border rounded-md bg-background px-2">
@@ -245,6 +268,9 @@ export function SettingsView(props: {
           onLanguageChange={props.onLanguageChange}
           general={props.general}
           onGeneralChange={props.onGeneralChange}
+          providers={props.providers}
+          onProvidersChange={props.onProvidersChange}
+          onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
       ) : (
@@ -257,9 +283,38 @@ export function SettingsView(props: {
           onLanguageChange={props.onLanguageChange}
           general={props.general}
           onGeneralChange={props.onGeneralChange}
+          providers={props.providers}
+          onProvidersChange={props.onProvidersChange}
+          onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
       )}
+      {loginFor() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[720px] h-[460px] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {t("Sign in to %{name}", { name: loginFor()!.displayName })}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => loginFor.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <TerminalPane
+              note=""
+              toolbar={false}
+              initialInput={loginCommandFor(loginFor()!)}
+            />
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -273,6 +328,9 @@ type SettingsContentProps = {
   onLanguageChange: (value: string) => void;
   general: GeneralSettings;
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
+  providers: ProviderInstance[];
+  onProvidersChange: (list: ProviderInstance[]) => void;
+  onLoginRequest: (inst: ProviderInstance) => void;
   section: () => string;
 };
 
@@ -352,20 +410,63 @@ function SettingsContent(props: SettingsContentProps) {
       : props.general.voiceShortcutMode === "toggle"
         ? t("Tap to start, tap to stop.")
         : t("Tap to toggle, hold to talk.");
-  const providersCat = signal<ModelCatalog | null>(null);
-  effect(() => {
-    if (section() === "providers" && !providersCat()) {
-      void fetchModelCatalog()
-        .then((c) => providersCat.set(c))
-        .catch(() => {});
+  // Providers page: instance selection, CLI probes, add form.
+  const selectedProvider = signal("opencode");
+  const addingProvider = signal(false);
+  const addName = signal("");
+  const addKind = signal<string>("claude");
+  const addExe = signal("");
+  const deleteArmed = signal(false);
+  const exeDraft = signal("");
+  const probes = signal<Record<string, ProviderProbe>>({});
+  const probeKey = (i: ProviderInstance) => `${i.id}|${i.executable}`;
+  const runProbes = () => {
+    for (const inst of props.providers) {
+      const k = probeKey(inst);
+      if (probes()[k]) continue;
+      void probeProviderBinary(inst.driver, inst.executable, inst.env)
+        .then((pr) => probes.set({ ...probes(), [k]: pr }))
+        .catch(() =>
+          probes.set({
+            ...probes(),
+            [k]: { path: null, version: null, authenticated: null, authDetail: null },
+          }),
+        );
     }
+  };
+  effect(() => {
+    if (section() === "providers") runProbes();
   });
+  effect(() => {
+    deleteArmed.set(false);
+    const inst = props.providers.find((i) => i.id === selectedProvider());
+    exeDraft.set(inst?.executable ?? "");
+  });
+  const selectedInstance = () =>
+    props.providers.find((i) => i.id === selectedProvider()) ?? props.providers[0];
+  const updateInstance = (id: string, patch: Partial<ProviderInstance>) =>
+    props.onProvidersChange(
+      props.providers.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+    );
+  const probeOf = (inst: ProviderInstance) => probes()[probeKey(inst)];
+  const providerStatus = (inst: ProviderInstance): string => {
+    if (!inst.enabled) return t("Disabled");
+    const pr = probeOf(inst);
+    if (!pr) return "";
+    if (!pr.path) return t("Not installed");
+    if (pr.authenticated === true)
+      return pr.authDetail
+        ? `${t("Authenticated")} · ${pr.authDetail}`
+        : t("Authenticated");
+    if (pr.authenticated === false) return t("Not signed in");
+    return t("Enabled");
+  };
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
   return (
       <Scroll class="flex-1">
-        <View class="w-full max-w-[720px] self-center px-6 py-4 gap-6">
+        <View class="w-full max-w-[960px] self-center px-6 py-4 gap-6">
           <View class="flex-row items-center gap-2">
             <Text class="text-sm text-muted-foreground">{t("Settings")}</Text>
             <Text class="text-sm text-muted-foreground">/</Text>
@@ -809,7 +910,7 @@ function SettingsContent(props: SettingsContentProps) {
                 </View>
               </SettingRow>
             </View>
-          ) : section() === "providers" ? (
+           ) : section() === "providers" ? (
             <View class="gap-3">
               <View class="flex-row items-center gap-2">
                 <Text class="flex-1 text-base font-semibold text-foreground">
@@ -819,58 +920,338 @@ function SettingsContent(props: SettingsContentProps) {
                   class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
                   accessibilityLabel={t("Refresh")}
                   onPress={() => {
-                    providersCat.set(null);
-                    void fetchModelCatalog({ refresh: true })
-                      .then((c) => providersCat.set(c))
-                      .catch(() => {});
+                    probes.set({});
+                    runProbes();
                   }}
                 >
                   <Icon name="rotate-cw" size={13} />
                   <Text class="text-xs text-foreground">{t("Refresh")}</Text>
                 </Button>
               </View>
-              {providersCat() ? (
-                <View class="border border-border rounded-xl px-4">
-                  {providersCat()!.providers.map((p, i) => (
-                    <View
-                      class={`flex-row items-center gap-2.5 py-3 ${i > 0 ? "border-t border-border/60" : ""}`}
-                    >
-                      <View class="size-6 items-center justify-center rounded-md bg-muted shrink-0">
-                        <Text class="text-[11px] font-bold text-muted-foreground">
-                          {p.name.slice(0, 1)}
-                        </Text>
-                      </View>
-                      <Text class="flex-1 text-sm font-medium text-foreground">
-                        {p.name}
-                      </Text>
-                      {providersCat()!.defaults[p.id] ? (
-                        <Text class="text-xs text-muted-foreground">
-                          {providersCat()!.defaults[p.id]}
-                        </Text>
-                      ) : null}
-                      <Text class="text-xs text-muted-foreground tabular-nums">
-                        {t("%{count} models", { count: p.models.length })}
-                      </Text>
+              <View class="flex-row gap-3 items-start">
+                <View class="w-[240px] shrink-0 border border-border rounded-xl p-1 gap-0.5 bg-card">
+                  {props.providers.map((inst) => (
+                    <View class="flex-row items-center gap-1">
+                      <Button
+                        class={`flex-1 flex-row items-center gap-2.5 rounded-lg px-2 py-2 ${selectedProvider() === inst.id ? "bg-muted" : "hover:bg-accent/60"}`}
+                        onPress={() => {
+                          selectedProvider.set(inst.id);
+                          addingProvider.set(false);
+                        }}
+                      >
+                        <View class="size-7 items-center justify-center rounded-md bg-muted shrink-0">
+                          <Text class="text-[11px] font-bold text-muted-foreground">
+                            {inst.displayName.slice(0, 1).toUpperCase()}
+                          </Text>
+                        </View>
+                        <View class="flex-1 gap-0.5 min-w-0">
+                          <View class="flex-row items-baseline gap-1.5">
+                            <Text class="text-sm font-medium text-foreground">
+                              {inst.displayName}
+                            </Text>
+                            {probeOf(inst)?.version ? (
+                              <Text class="text-[11px] text-muted-foreground">
+                                v{probeOf(inst)!.version}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <Text class="text-[11px] text-muted-foreground">
+                            {providerStatus(inst)}
+                          </Text>
+                        </View>
+                      </Button>
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={inst.enabled}
+                        accessibilityLabel={inst.displayName}
+                        onChange={(e) =>
+                          updateInstance(inst.id, { enabled: e.checked })
+                        }
+                      />
                     </View>
                   ))}
+                  <Button
+                    class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent/60"
+                    accessibilityLabel={t("Add provider")}
+                    onPress={() => {
+                      addingProvider.set(true);
+                      deleteArmed.set(false);
+                    }}
+                  >
+                    <Icon name="plus" size={14} />
+                    <Text class="text-sm text-muted-foreground">
+                      {t("Add provider")}
+                    </Text>
+                  </Button>
                 </View>
-              ) : (
-                <Text class="text-sm text-muted-foreground">
-                  {t("Loading models…")}
-                </Text>
-              )}
-              {providersCat()?.offline ? (
-                <Text class="text-xs text-muted-foreground">
-                  {t(
-                    "Server unavailable — replay models work offline.%{reasonSuffix}",
-                    {
-                      reasonSuffix: providersCat()!.offlineReason
-                        ? ` (${providersCat()!.offlineReason})`
-                        : "",
-                    },
-                  )}
-                </Text>
-              ) : null}
+                <View class="flex-1 min-w-0 gap-3">
+                  {addingProvider() ? (
+                    <View class="border border-border rounded-xl px-4 gap-0">
+                      <SettingRow first label={t("Display name")} description="">
+                        <Input
+                          value={addName()}
+                          onChange={(e) => addName.set(e.value)}
+                          placeholder={t("Name")}
+                          accessibilityLabel={t("Display name")}
+                          class="w-full text-sm"
+                        />
+                      </SettingRow>
+                      <SettingRow label={t("Driver")} description="">
+                        <Select
+                          class="w-full"
+                          placement="bottom"
+                          align="end"
+                          cover={false}
+                          popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                          listClass="max-h-[320px]"
+                          itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                          trigger={
+                            <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                              <Text class="flex-1 text-sm text-foreground">
+                                {addKind() === "opencode"
+                                  ? "OpenCode"
+                                  : addKind() === "claude"
+                                    ? "Claude Code"
+                                    : addKind() === "pi"
+                                      ? "Pi"
+                                      : t("Custom")}
+                              </Text>
+                              <Icon name="chevron-down" size={14} />
+                            </View>
+                          }
+                          value={addKind()}
+                          onChange={(e) => {
+                            if (e.value) addKind.set(e.value);
+                          }}
+                          items={[
+                            { value: "opencode", title: "OpenCode" },
+                            { value: "claude", title: "Claude Code" },
+                            { value: "pi", title: "Pi" },
+                            { value: "custom", title: t("Custom") },
+                          ]}
+                          accessibilityLabel={t("Driver")}
+                        />
+                      </SettingRow>
+                      <SettingRow label={t("Executable path")} description={t("The executable this instance uses.")}>
+                        <Input
+                          value={addExe()}
+                          onChange={(e) => addExe.set(e.value)}
+                          placeholder={KIND_BIN_NAMES[addKind()] ?? ""}
+                          accessibilityLabel={t("Executable path")}
+                          class="w-full text-sm"
+                        />
+                      </SettingRow>
+                      <View class="flex-row gap-2 py-3">
+                        <Button
+                          class="h-8 items-center justify-center rounded-md bg-primary px-4"
+                          accessibilityLabel={t("Save")}
+                          onPress={() => {
+                            const kind = addKind() as ProviderDriverKind;
+                            const id = `${kind}-${Date.now().toString(36)}`;
+                            const fallbackName =
+                              kind === "opencode"
+                                ? "OpenCode"
+                                : kind === "claude"
+                                  ? "Claude Code"
+                                  : kind === "pi"
+                                    ? "Pi"
+                                    : kind;
+                            props.onProvidersChange([
+                              ...props.providers,
+                              {
+                                id,
+                                driver: kind,
+                                displayName: addName().trim() || fallbackName,
+                                executable: addExe().trim(),
+                                enabled: true,
+                                usageAccess: null,
+                                env: [],
+                              },
+                            ]);
+                            selectedProvider.set(id);
+                            addingProvider.set(false);
+                            addName.set("");
+                            addExe.set("");
+                          }}
+                        >
+                          <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+                        </Button>
+                        <Button
+                          class="h-8 items-center justify-center rounded-md border border-border px-4 hover:bg-accent"
+                          accessibilityLabel={t("Cancel")}
+                          onPress={() => addingProvider.set(false)}
+                        >
+                          <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                        </Button>
+                      </View>
+                    </View>
+                  ) : selectedInstance() ? (
+                    <View class="gap-3">
+                      <View class="border border-border rounded-xl px-4">
+                        <SettingRow first label={t("Status")} description={providerStatus(selectedInstance()!)}>
+                          <Switch
+                            trackClass={SWITCH_TRACK}
+                            thumbClass={SWITCH_THUMB}
+                            checked={selectedInstance()!.enabled}
+                            accessibilityLabel={t("Status")}
+                            onChange={(e) =>
+                              updateInstance(selectedInstance()!.id, { enabled: e.checked })
+                            }
+                          />
+                        </SettingRow>
+                        <SettingRow label={t("Display name")} description="">
+                          <Input
+                            value={selectedInstance()!.displayName}
+                            onChange={(e) =>
+                              updateInstance(selectedInstance()!.id, { displayName: e.value })
+                            }
+                            accessibilityLabel={t("Display name")}
+                            class="w-full text-sm"
+                          />
+                        </SettingRow>
+                        <SettingRow label={t("Usage access")} description={t("Read its conversation history.")}>
+                          <Switch
+                            trackClass={SWITCH_TRACK}
+                            thumbClass={SWITCH_THUMB}
+                            checked={selectedInstance()!.usageAccess === "allowed"}
+                            accessibilityLabel={t("Usage access")}
+                            onChange={(e) =>
+                              updateInstance(selectedInstance()!.id, {
+                                usageAccess: e.checked ? "allowed" : "denied",
+                              })
+                            }
+                          />
+                        </SettingRow>
+                      </View>
+                      <Text class="text-base font-semibold text-foreground">
+                        {t("Settings")}
+                      </Text>
+                      <View class="border border-border rounded-xl px-4">
+                        <SettingRow first label={t("Executable path")} description={probeOf(selectedInstance()!)?.path ?? t("The executable this instance uses.")}>
+                          <Input
+                            value={exeDraft()}
+                            onChange={(e) => exeDraft.set(e.value)}
+                            onBlur={() =>
+                              updateInstance(selectedInstance()!.id, { executable: exeDraft().trim() })
+                            }
+                            placeholder={KIND_BIN_NAMES[selectedInstance()!.driver] ?? ""}
+                            accessibilityLabel={t("Executable path")}
+                            class="w-full text-sm"
+                          />
+                        </SettingRow>
+                        <SettingRow label={t("Environment variables")} description="">
+                          <View class="gap-2 w-full">
+                            {selectedInstance()!.env.map((ev, idx) => (
+                              <View class="flex-row items-center gap-2">
+                                <Input
+                                  value={ev.name}
+                                  onChange={(e) =>
+                                    updateInstance(selectedInstance()!.id, {
+                                      env: selectedInstance()!.env.map((x, xi) => xi === idx ? { ...x, name: e.value } : x),
+                                    })
+                                  }
+                                  placeholder="NAME"
+                                  accessibilityLabel={t("Environment variables")}
+                                  class="w-[140px] text-sm"
+                                />
+                                <Input
+                                  value={ev.value}
+                                  onChange={(e) =>
+                                    updateInstance(selectedInstance()!.id, {
+                                      env: selectedInstance()!.env.map((x, xi) => xi === idx ? { ...x, value: e.value } : x),
+                                    })
+                                  }
+                                  accessibilityLabel={t("Environment variables")}
+                                  class="flex-1 text-sm"
+                                />
+                                <Button
+                                  class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                                  accessibilityLabel={t("Delete provider")}
+                                  onPress={() =>
+                                    updateInstance(selectedInstance()!.id, {
+                                      env: selectedInstance()!.env.filter((_, xi) => xi !== idx),
+                                    })
+                                  }
+                                >
+                                  <Icon name="x" size={14} />
+                                </Button>
+                              </View>
+                            ))}
+                            <Button
+                              class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
+                              accessibilityLabel={t("Add variable")}
+                              onPress={() =>
+                                updateInstance(selectedInstance()!.id, {
+                                  env: [...selectedInstance()!.env, { name: "", value: "" }],
+                                })
+                              }
+                            >
+                              <Icon name="plus" size={13} />
+                              <Text class="text-xs text-foreground">{t("Add variable")}</Text>
+                            </Button>
+                          </View>
+                        </SettingRow>
+                      </View>
+                      <View class="border border-border rounded-xl px-4">
+                        <SettingRow first label={t("Account")} description={t("Sign in on this device.")}>
+                          <View class="flex-row items-center gap-2">
+                            <Select
+                              class="w-[180px]"
+                              placement="bottom"
+                              align="end"
+                              cover={false}
+                              popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                              listClass="max-h-[320px]"
+                              itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                              trigger={
+                                <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                                  <Text class="flex-1 text-sm text-foreground">
+                                    {t("Provider default")}
+                                  </Text>
+                                  <Icon name="chevron-down" size={14} />
+                                </View>
+                              }
+                              value="default"
+                              items={[{ value: "default", title: t("Provider default") }]}
+                              accessibilityLabel={t("Account")}
+                            />
+                            {selectedInstance()!.driver !== "custom" ? (
+                              <Button
+                                class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+                                accessibilityLabel={t("Sign in")}
+                                onPress={() => props.onLoginRequest(selectedInstance()!)}
+                              >
+                                <Text class="text-sm text-foreground">{t("Sign in")}</Text>
+                              </Button>
+                            ) : null}
+                          </View>
+                        </SettingRow>
+                      </View>
+                      {selectedInstance()!.id !== "opencode" ? (
+                        <Button
+                          class="self-start rounded-md px-2 py-1 hover:bg-accent"
+                          accessibilityLabel={deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                          onPress={() => {
+                            if (!deleteArmed()) {
+                              deleteArmed.set(true);
+                              return;
+                            }
+                            const sid = selectedInstance()!.id;
+                            props.onProvidersChange(props.providers.filter((i) => i.id !== sid));
+                            selectedProvider.set("opencode");
+                            deleteArmed.set(false);
+                          }}
+                        >
+                          <Text class="text-sm" style={{ color: "#dc2626" }}>
+                            {deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                          </Text>
+                        </Button>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
             </View>
           ) : section() === "keybindings" ? (
             <View class="gap-3">
@@ -1323,6 +1704,9 @@ function SettingsContentZh(props: SettingsContentProps) {
       onLanguageChange={props.onLanguageChange}
       general={props.general}
       onGeneralChange={props.onGeneralChange}
+      providers={props.providers}
+      onProvidersChange={props.onProvidersChange}
+      onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
   );
@@ -1339,6 +1723,9 @@ function SettingsContentEn(props: SettingsContentProps) {
       onLanguageChange={props.onLanguageChange}
       general={props.general}
       onGeneralChange={props.onGeneralChange}
+      providers={props.providers}
+      onProvidersChange={props.onProvidersChange}
+      onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
   );

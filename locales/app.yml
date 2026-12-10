@@ -860,3 +860,81 @@ _version: 2
 "Microphone selection, cloud transcription, and read aloud are not available in this app yet.":
   en: "Microphone selection, cloud transcription, and read aloud are not available in this app yet."
   zh: "麦克风选择、云端转写和朗读功能在本应用中尚不可用。"
+"Status":
+  en: "Status"
+  zh: "状态"
+"Display name":
+  en: "Display name"
+  zh: "显示名称"
+"Usage access":
+  en: "Usage access"
+  zh: "用量访问"
+"Read its conversation history.":
+  en: "Read its conversation history."
+  zh: "读取其会话历史。"
+"Executable path":
+  en: "Executable path"
+  zh: "可执行文件路径"
+"The executable this instance uses.":
+  en: "The executable this instance uses."
+  zh: "此实例使用的可执行文件路径。"
+"Environment variables":
+  en: "Environment variables"
+  zh: "环境变量"
+"Account":
+  en: "Account"
+  zh: "账户"
+"Sign in":
+  en: "Sign in"
+  zh: "登录"
+"Provider default":
+  en: "Provider default"
+  zh: "提供方默认"
+"Sign in on this device.":
+  en: "Sign in on this device."
+  zh: "在当前设备上登录。"
+"Enabled":
+  en: "Enabled"
+  zh: "已启用"
+"Disabled":
+  en: "Disabled"
+  zh: "已停用"
+"Authenticated":
+  en: "Authenticated"
+  zh: "已认证"
+"Not signed in":
+  en: "Not signed in"
+  zh: "未登录"
+"Not installed":
+  en: "Not installed"
+  zh: "未安装。"
+"Delete provider":
+  en: "Delete provider"
+  zh: "删除提供方"
+"Confirm delete":
+  en: "Confirm delete"
+  zh: "确认删除"
+"Driver":
+  en: "Driver"
+  zh: "驱动"
+"Custom":
+  en: "Custom"
+  zh: "自定义"
+"Add variable":
+  en: "Add variable"
+  zh: "添加环境变量"
+"Sign in to %{name}":
+  en: "Sign in to %{name}"
+  zh: "登录到 %{name}"
+"Close":
+  en: "Close"
+  zh: "关闭"
+"Save":
+  en: "Save"
+  zh: "保存"
+"Cancel":
+  en: "Cancel"
+  zh: "取消"
+"Name":
+  en: "Name"
+  zh: "名称"

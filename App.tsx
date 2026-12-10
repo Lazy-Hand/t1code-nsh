@@ -7,6 +7,9 @@ import {
   fetchModelCatalog,
   errorText,
   promptOpenCodeStreaming,
+  applyServeConfig,
+  isServerV2,
+  steerOpenCode,
   replyPermission,
   setPermissionMode,
   stopGeneration,
@@ -29,6 +32,10 @@ import {
   DEFAULT_MODEL_PREFS,
   loadGeneralSettings,
   saveGeneralSettings,
+  loadProviderInstances,
+  saveProviderInstances,
+  DEFAULT_PROVIDER_INSTANCES,
+  type ProviderInstance,
   loadModelPrefs,
   loadPersisted,
   saveModelPrefs,
@@ -111,6 +118,21 @@ function App() {
   const updateGeneral = (patch: Partial<GeneralSettings>) => {
     general.set({ ...general(), ...patch });
     void saveGeneralSettings(general());
+  };
+  const providerInstances = signal<ProviderInstance[]>([
+    ...DEFAULT_PROVIDER_INSTANCES,
+  ]);
+  const applyProviderServe = (list: ProviderInstance[]) => {
+    const oc = list.find((i) => i.id === "opencode");
+    applyServeConfig({
+      enabled: oc?.enabled ?? true,
+      binary: oc?.executable || null,
+    });
+  };
+  const updateProviders = (list: ProviderInstance[]) => {
+    providerInstances.set(list);
+    void saveProviderInstances(list);
+    applyProviderServe(list);
   };
   const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
   let toastTimer: number | undefined;
@@ -204,6 +226,9 @@ function App() {
     languageSetting.set(lang);
     applyLanguageSetting(lang);
     general.set(await loadGeneralSettings());
+    const loadedProviders = await loadProviderInstances();
+    providerInstances.set(loadedProviders);
+    applyProviderServe(loadedProviders);
     try {
       Notifications.on("press", ({ id }) => {
         const tid = id.startsWith("thread-") ? id.slice("thread-".length) : null;
@@ -771,7 +796,42 @@ function App() {
       patchMessage(threadId, m.id, { approvalState: "reject" });
     }
     clearAtts();
-    startTurn(threadId, text, atts);
+    const steerModel = modelPrefs().models[threadId] ?? null;
+    if (steerModel?.providerID === "replay" || !isServerV2()) {
+      // Legacy concurrent-loop steer (replay provider / v1 transport).
+      startTurn(threadId, text, atts);
+      return;
+    }
+    // True steer (v2): the user row lands now and the running stream
+    // loop stays open until the server sights the steer prompt. If the
+    // steer POST fails, the row is replaced by a queued chip.
+    const steerMsgId = appendToThread(threadId, "user", text, "running");
+    const steerTitle =
+      threads().find((x) => x.id === threadId)?.title ?? "";
+    void steerOpenCode(threadId, steerTitle, text, { attachments: atts }).then(
+      (ok) => {
+        if (ok) return;
+        threads.set(
+          threads().map((x) =>
+            x.id !== threadId
+              ? x
+              : {
+                  ...x,
+                  messages: x.messages.filter((m) => m.id !== steerMsgId),
+                },
+          ),
+        );
+        const item: QueuedMessage = {
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          text,
+          attachments: atts,
+        };
+        queuedByThread.set({
+          ...queuedByThread(),
+          [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+        });
+      },
+    );
   };
 
   /** Fork: clone the thread up to (and including) the given message. */
@@ -1087,6 +1147,8 @@ function App() {
                     onLanguageChange={setLanguageSetting}
                     general={general()}
                     onGeneralChange={updateGeneral}
+                    providers={providerInstances()}
+                    onProvidersChange={updateProviders}
                   />
                     </View>
                   </View>

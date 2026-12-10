@@ -246,3 +246,119 @@ export async function saveGeneralSettings(s: GeneralSettings): Promise<void> {
     // best-effort
   }
 }
+
+// Provider instances (Settings > Providers). The original stores a
+// per-driver instance map server-side (contracts providerInstance.ts:
+// driver, displayName, environment, enabled, usageAccess); NSH keeps the
+// same shape in Storage. Only the OpenCode instance drives the serve;
+// other kinds record detected CLIs for status/login surfaces.
+export type ProviderDriverKind = "opencode" | "claude" | "pi" | "custom";
+
+export interface ProviderEnvVar {
+  name: string;
+  value: string;
+}
+
+export interface ProviderInstance {
+  id: string;
+  driver: ProviderDriverKind;
+  displayName: string;
+  executable: string;
+  enabled: boolean;
+  usageAccess: "allowed" | "denied" | null;
+  env: ProviderEnvVar[];
+}
+
+export const PROVIDER_INSTANCES_KEY = "t1code-nsh.provider-instances.v1";
+
+export const DEFAULT_PROVIDER_INSTANCES: ProviderInstance[] = [
+  {
+    id: "opencode",
+    driver: "opencode",
+    displayName: "OpenCode",
+    executable: "",
+    enabled: true,
+    usageAccess: null,
+    env: [],
+  },
+];
+
+const PROVIDER_DRIVERS: ProviderDriverKind[] = [
+  "opencode",
+  "claude",
+  "pi",
+  "custom",
+];
+
+function parseProviderInstance(value: unknown): ProviderInstance | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.id !== "string" || !v.id) return null;
+  const driver = PROVIDER_DRIVERS.includes(v.driver as ProviderDriverKind)
+    ? (v.driver as ProviderDriverKind)
+    : "custom";
+  const env: ProviderEnvVar[] = [];
+  if (Array.isArray(v.env)) {
+    for (const e of v.env) {
+      const r = e as Record<string, unknown>;
+      if (typeof r?.name === "string" && r.name) {
+        env.push({
+          name: r.name,
+          value: typeof r.value === "string" ? r.value : "",
+        });
+      }
+    }
+  }
+  return {
+    id: v.id,
+    driver,
+    displayName:
+      typeof v.displayName === "string" && v.displayName
+        ? v.displayName
+        : v.id,
+    executable: typeof v.executable === "string" ? v.executable : "",
+    enabled: v.enabled !== false,
+    usageAccess:
+      v.usageAccess === "allowed" || v.usageAccess === "denied"
+        ? v.usageAccess
+        : null,
+    env,
+  };
+}
+
+export function parseProviderInstances(raw: string | null): ProviderInstance[] {
+  try {
+    const data = raw ? (JSON.parse(raw) as unknown) : null;
+    const list = Array.isArray(data)
+      ? data
+          .map(parseProviderInstance)
+          .filter((x): x is ProviderInstance => x !== null)
+      : [];
+    if (!list.some((i) => i.id === "opencode")) {
+      return [...DEFAULT_PROVIDER_INSTANCES, ...list];
+    }
+    return list;
+  } catch {
+    return [...DEFAULT_PROVIDER_INSTANCES];
+  }
+}
+
+export async function loadProviderInstances(): Promise<ProviderInstance[]> {
+  try {
+    return parseProviderInstances(
+      await Storage.getItem(PROVIDER_INSTANCES_KEY),
+    );
+  } catch {
+    return [...DEFAULT_PROVIDER_INSTANCES];
+  }
+}
+
+export async function saveProviderInstances(
+  list: ProviderInstance[],
+): Promise<void> {
+  try {
+    await Storage.setItem(PROVIDER_INSTANCES_KEY, JSON.stringify(list));
+  } catch {
+    // best-effort
+  }
+}
