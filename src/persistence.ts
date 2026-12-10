@@ -1327,3 +1327,104 @@ export async function saveProviderInstances(
     // best-effort
   }
 }
+
+// --- Bots (contracts bot.ts BotSummary/BotDetail, file-backed folders) ----
+
+export type BotTemplateId = "general" | "architect" | "reviewer" | "researcher" | "ops";
+
+export interface BotMemoryFile {
+  relativePath: string;
+  content: string;
+}
+
+export interface BotRecord {
+  slug: string;
+  title: string;
+  purpose: string;
+  template: BotTemplateId;
+  workspaceRoot: string;
+  homeThreadId: string | null;
+  soul: string;
+  memory: string;
+  memoryFiles: BotMemoryFile[];
+  model: ModelSelection | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const BOTS_KEY = "t1code-nsh.bots.v1";
+
+const BOT_TEMPLATE_IDS = new Set(["general", "architect", "reviewer", "researcher", "ops"]);
+
+/** Port of BotMemoryFilePath validation (contracts bot.ts). */
+export function isValidBotMemoryFilePath(path: string): boolean {
+  return (
+    path.length >= 1 &&
+    path.length <= 240 &&
+    /^[^/\\\0].*\.md$/.test(path) &&
+    !path.includes("..") &&
+    !path.includes("//") &&
+    !path.includes("\\")
+  );
+}
+
+export function parseBots(raw: string | null): BotRecord[] {
+  try {
+    const arr = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(arr)) return [];
+    const out: BotRecord[] = [];
+    for (const item of arr) {
+      const r = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      const slug = typeof r.slug === "string" ? r.slug.trim() : "";
+      const title = typeof r.title === "string" ? r.title.trim().slice(0, 128) : "";
+      if (!slug || !title) continue;
+      const files: BotMemoryFile[] = [];
+      if (Array.isArray(r.memoryFiles)) {
+        for (const f of r.memoryFiles) {
+          const fr = (typeof f === "object" && f !== null ? f : {}) as Record<string, unknown>;
+          const rel = typeof fr.relativePath === "string" ? fr.relativePath : "";
+          if (isValidBotMemoryFilePath(rel)) {
+            files.push({
+              relativePath: rel,
+              content: typeof fr.content === "string" ? fr.content : "",
+            });
+          }
+          if (files.length >= 200) break;
+        }
+      }
+      out.push({
+        slug,
+        title,
+        purpose: typeof r.purpose === "string" ? r.purpose : "",
+        template: BOT_TEMPLATE_IDS.has(r.template as string)
+          ? (r.template as BotTemplateId)
+          : "general",
+        workspaceRoot: typeof r.workspaceRoot === "string" && r.workspaceRoot ? r.workspaceRoot : "",
+        homeThreadId: typeof r.homeThreadId === "string" && r.homeThreadId ? r.homeThreadId : null,
+        soul: typeof r.soul === "string" ? r.soul : "",
+        memory: typeof r.memory === "string" ? r.memory : "",
+        memoryFiles: files,
+        model: isModelSelection(r.model) ? r.model : null,
+        createdAt: typeof r.createdAt === "number" && Number.isFinite(r.createdAt) ? r.createdAt : 0,
+        updatedAt: typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function loadBots(): Promise<BotRecord[]> {
+  try {
+    return parseBots(await Storage.getItem(BOTS_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveBots(list: BotRecord[]): Promise<void> {
+  try {
+    await Storage.setItem(BOTS_KEY, JSON.stringify(list));
+  } catch {}
+}

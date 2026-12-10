@@ -4430,7 +4430,7 @@ export function orderThreadsForJump(
   nowMs: number,
 ): Thread[] {
   return threads
-    .filter((t) => !t.archived && !t.settled && !isThreadSnoozed(t, nowMs))
+    .filter((t) => !t.archived && !t.settled && !t.botSlug && !isThreadSnoozed(t, nowMs))
     .sort(
       (a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false),
     );

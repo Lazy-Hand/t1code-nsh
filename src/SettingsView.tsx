@@ -44,6 +44,7 @@ import type {
   SourceControlSettings,
   ThreadDefaults,
   SnoozePresetSetting,
+  BotRecord,
   BrowserSettings,
   LabsSettings,
   ScheduledTask,
@@ -68,6 +69,7 @@ import {
   THREAD_DEFAULTS_KEY,
   WORKTREE_SETTINGS_KEY,
   DEFAULT_SNOOZE_PRESETS,
+  isValidBotMemoryFilePath,
   defaultProjectDefaults,
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -77,6 +79,7 @@ import {
   validateInstanceId,
 } from "./persistence";
 import { TerminalPane } from "./TerminalPane";
+import { BOT_TEMPLATES, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, formatByteCount, utf8ByteLength, type BotTemplateId } from "./bots";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
@@ -487,6 +490,17 @@ export function SettingsView(props: {
   onDeleteScheduledTask: (id: string) => void;
   onRunTaskNow: (id: string) => void;
   onOpenThread: (id: string) => void;
+  bots: BotRecord[];
+  botMemoryTarget: string | null;
+  botEditTarget: string | null;
+  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
+  onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
+  onDeleteBot: (slug: string) => void;
+  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => void;
+  onOpenBotHomeChat: (slug: string) => void;
+  onConsolidateBot: (slug: string) => void;
+  onOpenBotMemory: (slug: string) => void;
+  onConsumeBotTargets: () => void;
   labsSettings: LabsSettings;
   onLabsChange: (patch: Partial<LabsSettings>) => void;
   snapShotSettings: SnapShotSettings;
@@ -596,6 +610,17 @@ export function SettingsView(props: {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          bots={props.bots}
+          botMemoryTarget={props.botMemoryTarget}
+          botEditTarget={props.botEditTarget}
+          onCreateBot={props.onCreateBot}
+          onUpdateBot={props.onUpdateBot}
+          onDeleteBot={props.onDeleteBot}
+          onSaveBotFiles={props.onSaveBotFiles}
+          onOpenBotHomeChat={props.onOpenBotHomeChat}
+          onConsolidateBot={props.onConsolidateBot}
+          onOpenBotMemory={props.onOpenBotMemory}
+          onConsumeBotTargets={props.onConsumeBotTargets}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -640,6 +665,17 @@ export function SettingsView(props: {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          bots={props.bots}
+          botMemoryTarget={props.botMemoryTarget}
+          botEditTarget={props.botEditTarget}
+          onCreateBot={props.onCreateBot}
+          onUpdateBot={props.onUpdateBot}
+          onDeleteBot={props.onDeleteBot}
+          onSaveBotFiles={props.onSaveBotFiles}
+          onOpenBotHomeChat={props.onOpenBotHomeChat}
+          onConsolidateBot={props.onConsolidateBot}
+          onOpenBotMemory={props.onOpenBotMemory}
+          onConsumeBotTargets={props.onConsumeBotTargets}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -714,6 +750,17 @@ type SettingsContentProps = {
   onDeleteScheduledTask: (id: string) => void;
   onRunTaskNow: (id: string) => void;
   onOpenThread: (id: string) => void;
+  bots: BotRecord[];
+  botMemoryTarget: string | null;
+  botEditTarget: string | null;
+  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
+  onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
+  onDeleteBot: (slug: string) => void;
+  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => void;
+  onOpenBotHomeChat: (slug: string) => void;
+  onConsolidateBot: (slug: string) => void;
+  onOpenBotMemory: (slug: string) => void;
+  onConsumeBotTargets: () => void;
   labsSettings: LabsSettings;
   onLabsChange: (patch: Partial<LabsSettings>) => void;
   snapShotSettings: SnapShotSettings;
@@ -1139,6 +1186,67 @@ function SettingsContent(props: SettingsContentProps) {
             "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message.",
             { modifier: "⌘" },
           );
+  const createBotOpen = signal(false);
+  const createBotName = signal("");
+  const createBotPurpose = signal("");
+  const createBotTemplate = signal<BotTemplateId>("general");
+  const createBotModel = signal<ModelSelection | null>(null);
+  const editBotSlug = signal<string | null>(null);
+  const editBotName = signal("");
+  const editBotPurpose = signal("");
+  const editBotModel = signal<ModelSelection | null>(null);
+  const deleteBotArm = signal<string | null>(null);
+  const memorySlug = signal<string | null>(null);
+  const soulDraft = signal("");
+  const memoryDraft = signal("");
+  const archiveDrafts = signal<Record<string, string>>({});
+  const selectedArchive = signal<string | null>(null);
+  const newArchiveName = signal("");
+  const memoryError = signal("");
+  const memoryDirty = signal(false);
+  const memorySyncedFor = signal("");
+  const syncMemoryDrafts = (bot: BotRecord) => {
+    soulDraft.set(bot.soul);
+    memoryDraft.set(bot.memory);
+    const map: Record<string, string> = {};
+    for (const f of bot.memoryFiles) map[f.relativePath] = f.content;
+    archiveDrafts.set(map);
+    selectedArchive.set(bot.memoryFiles[0]?.relativePath ?? null);
+    newArchiveName.set("");
+    memoryError.set("");
+    memorySyncedFor.set(bot.slug + "@" + String(bot.updatedAt));
+    memoryDirty.set(false);
+  };
+  effect(() => {
+    const target = props.botMemoryTarget;
+    if (target) {
+      const bot = props.bots.find((b) => b.slug === target);
+      if (bot) {
+        memorySlug.set(target);
+        syncMemoryDrafts(bot);
+      }
+      props.onConsumeBotTargets();
+    }
+    const editTarget = props.botEditTarget;
+    if (editTarget) {
+      const bot = props.bots.find((b) => b.slug === editTarget);
+      if (bot) {
+        editBotSlug.set(editTarget);
+        editBotName.set(bot.title);
+        editBotPurpose.set(bot.purpose);
+        editBotModel.set(bot.model);
+      }
+      props.onConsumeBotTargets();
+    }
+  });
+  effect(() => {
+    const slug = memorySlug();
+    if (!slug || memoryDirty()) return;
+    const bot = props.bots.find((b) => b.slug === slug);
+    if (bot && memorySyncedFor() !== bot.slug + "@" + String(bot.updatedAt)) {
+      syncMemoryDrafts(bot);
+    }
+  });
   const kbQuery = signal("");
   // Read-only subset: only shortcuts actually wired in NSH (ThreadView
   // keymap bindings). Keystroke labels follow the Chat send-shortcut
@@ -2895,6 +3003,411 @@ const renderTools = () => {
   );
 };
 const deleteArmedId = signal<string | null>(null);
+const renderBots = () => {
+  const closeCreate = () => {
+    createBotOpen.set(false);
+    createBotName.set("");
+    createBotPurpose.set("");
+    createBotTemplate.set("general");
+    createBotModel.set(null);
+  };
+  const openMemoryEditor = (slug: string) => {
+    props.onOpenBotMemory(slug);
+    const bot = props.bots.find((b) => b.slug === slug);
+    if (bot) {
+      memorySlug.set(slug);
+      syncMemoryDrafts(bot);
+    }
+  };
+  const saveMemoryEditor = () => {
+    const slug = memorySlug();
+    if (!slug) return;
+    if (utf8ByteLength(soulDraft()) > DEFAULT_BOT_MAX_SOUL_BYTES) {
+      memoryError.set(t("SOUL.md is over the %{limit}-byte limit.", { limit: String(DEFAULT_BOT_MAX_SOUL_BYTES) }));
+      return;
+    }
+    if (utf8ByteLength(memoryDraft()) > DEFAULT_BOT_MAX_MEMORY_BYTES) {
+      memoryError.set(t("MEMORY.md is over the %{limit}-byte limit.", { limit: String(DEFAULT_BOT_MAX_MEMORY_BYTES) }));
+      return;
+    }
+    const memoryFiles = Object.keys(archiveDrafts())
+      .sort()
+      .map((relativePath) => ({ relativePath, content: archiveDrafts()[relativePath] ?? "" }));
+    props.onSaveBotFiles(slug, { soul: soulDraft(), memory: memoryDraft(), memoryFiles });
+    memorySlug.set(null);
+    memoryDirty.set(false);
+  };
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Bots")}</Text>
+          <Button
+            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("New bot")}
+            onPress={() => createBotOpen.set(true)}
+          >
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("New bot")}</Text>
+          </Button>
+        </View>
+        <Text class="text-sm text-muted-foreground">
+          {t("Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.")}
+        </Text>
+        {createBotOpen() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <Text class="text-sm font-medium text-foreground">{t("New bot")}</Text>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={createBotName()}
+                onChange={(v) => createBotName.set(v)}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Purpose")}</Text>
+              <DraftInput
+                value={createBotPurpose()}
+                onChange={(v) => createBotPurpose.set(v)}
+                accessibilityLabel={t("Purpose")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Template")}</Text>
+              <MiniSelect
+                value={createBotTemplate()}
+                options={BOT_TEMPLATES.map((tpl) => ({ value: tpl.id, label: t(tpl.label) }))}
+                accessibilityLabel={t("Template")}
+                onChange={(v) => createBotTemplate.set(v as BotTemplateId)}
+              />
+              <Text class="text-xs text-muted-foreground">
+                {t(BOT_TEMPLATES.find((tpl) => tpl.id === createBotTemplate())?.hint ?? BOT_TEMPLATES[0].hint)}
+              </Text>
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Default model")}</Text>
+              <ModelSelect
+                catalog={props.catalog}
+                value={createBotModel()}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Default model")}
+                onChange={(sel) => createBotModel.set(sel)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button
+                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => closeCreate()}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center rounded-md bg-primary"
+                accessibilityLabel={t("Create bot")}
+                onPress={() => {
+                  if (!createBotName().trim()) return;
+                  props.onCreateBot({
+                    name: createBotName().trim(),
+                    purpose: createBotPurpose(),
+                    template: createBotTemplate(),
+                    model: createBotModel(),
+                  });
+                  closeCreate();
+                }}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Create bot")}</Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        {props.bots.length ? (
+          <View class="border border-border rounded-xl px-4">
+            {props.bots.map((bot, idx) => {
+              const archiveCount = bot.memoryFiles.length;
+              return (
+                <SettingRow
+                  first={idx === 0}
+                  label={bot.title}
+                  description={bot.purpose || t("No purpose description set.")}
+                >
+                  <View class="gap-1 items-end">
+                    <Text class="text-xs text-muted-foreground">
+                      {"SOUL " + formatByteCount(utf8ByteLength(bot.soul)) + " · MEMORY " + formatByteCount(utf8ByteLength(bot.memory)) + " · " + (archiveCount === 1 ? t("%{n} archive note", { n: String(archiveCount) }) : t("%{n} archive notes", { n: String(archiveCount) }))}
+                    </Text>
+                    <View class="flex-row items-center gap-1.5">
+                      <Button
+                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Home chat")}
+                        onPress={() => props.onOpenBotHomeChat(bot.slug)}
+                      >
+                        <Icon name="message-square" size={13} />
+                        <Text class="text-xs text-foreground">{t("Home chat")}</Text>
+                      </Button>
+                      <Button
+                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Persona & memory")}
+                        onPress={() => openMemoryEditor(bot.slug)}
+                      >
+                        <Icon name="brain" size={13} />
+                        <Text class="text-xs text-foreground">{t("Persona & memory")}</Text>
+                      </Button>
+                      <Button
+                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Consolidate memory")}
+                        onPress={() => props.onConsolidateBot(bot.slug)}
+                      >
+                        <Icon name="archive" size={13} />
+                        <Text class="text-xs text-foreground">{t("Consolidate")}</Text>
+                      </Button>
+                      <Button
+                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Edit bot")}
+                        onPress={() => {
+                          editBotSlug.set(bot.slug);
+                          editBotName.set(bot.title);
+                          editBotPurpose.set(bot.purpose);
+                          editBotModel.set(bot.model);
+                        }}
+                      >
+                        <Icon name="square-pen" size={14} />
+                      </Button>
+                      <Button
+                        class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                        accessibilityLabel={deleteBotArm() === bot.slug ? t("Confirm delete") : t("Delete bot")}
+                        onPress={() => {
+                          if (deleteBotArm() === bot.slug) {
+                            deleteBotArm.set(null);
+                            props.onDeleteBot(bot.slug);
+                          } else {
+                            deleteBotArm.set(bot.slug);
+                          }
+                        }}
+                      >
+                        <Icon name="trash-2" size={14} color={deleteBotArm() === bot.slug ? "#dc2626" : undefined} />
+                        {deleteBotArm() === bot.slug ? (
+                          <Text class="text-xs font-medium text-red-600">{t("Confirm delete")}</Text>
+                        ) : null}
+                      </Button>
+                    </View>
+                  </View>
+                </SettingRow>
+              );
+            })}
+          </View>
+        ) : (
+          <View class="border border-border rounded-xl px-4 py-8 items-center gap-1">
+            <Icon name="bot" size={24} color={"#71717a"} />
+            <Text class="text-sm font-medium text-foreground">{t("No bots yet")}</Text>
+            <Text class="text-sm text-muted-foreground text-center">{t("Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat.")}</Text>
+          </View>
+        )}
+        {editBotSlug() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <Text class="text-sm font-medium text-foreground">{t("Edit bot")}</Text>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={editBotName()}
+                onChange={(v) => editBotName.set(v)}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Purpose")}</Text>
+              <DraftInput
+                value={editBotPurpose()}
+                onChange={(v) => editBotPurpose.set(v)}
+                accessibilityLabel={t("Purpose")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Default model")}</Text>
+              <ModelSelect
+                catalog={props.catalog}
+                value={editBotModel()}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Default model")}
+                onChange={(sel) => editBotModel.set(sel)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button
+                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => editBotSlug.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => {
+                  const slug = editBotSlug();
+                  if (!slug || !editBotName().trim()) return;
+                  props.onUpdateBot(slug, {
+                    title: editBotName().trim(),
+                    purpose: editBotPurpose(),
+                    model: editBotModel(),
+                  });
+                  editBotSlug.set(null);
+                }}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+        {memorySlug() ? (
+          <View class="border border-border rounded-xl px-4 py-3 gap-3">
+            <View class="flex-row items-center gap-2">
+              <Icon name="brain" size={15} />
+              <Text class="flex-1 text-sm font-medium text-foreground">{t("Persona & memory")}</Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => memorySlug.set(null)}
+              >
+                <Icon name="x" size={15} />
+              </Button>
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">SOUL.md</Text>
+              <Input
+                multiline
+                value={soulDraft()}
+                onChange={(e) => {
+                  soulDraft.set(e.value);
+                  memoryDirty.set(true);
+                }}
+                accessibilityLabel={"SOUL.md content"}
+                class="w-full h-[180px] text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">MEMORY.md</Text>
+              <Input
+                multiline
+                value={memoryDraft()}
+                onChange={(e) => {
+                  memoryDraft.set(e.value);
+                  memoryDirty.set(true);
+                }}
+                accessibilityLabel={"MEMORY.md content"}
+                class="w-full h-[180px] text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="gap-2">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Archive notes")}</Text>
+              {Object.keys(archiveDrafts()).length ? (
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  {Object.keys(archiveDrafts()).sort().map((path) => (
+                    <Button
+                      class={`h-7 px-2 items-center justify-center rounded-md ${selectedArchive() === path ? "bg-accent" : "border border-border"}`}
+                      accessibilityLabel={path}
+                      onPress={() => selectedArchive.set(path)}
+                    >
+                      <Text class="text-xs text-foreground">{path}</Text>
+                    </Button>
+                  ))}
+                </View>
+              ) : (
+                <Text class="text-xs text-muted-foreground">{t("No archive notes yet. Add a note or run memory consolidation.")}</Text>
+              )}
+              {selectedArchive() ? (
+                <View class="gap-2">
+                  <Input
+                    multiline
+                    value={archiveDrafts()[selectedArchive()!] ?? ""}
+                    onChange={(e) => {
+                      const path = selectedArchive();
+                      if (!path) return;
+                      archiveDrafts.set({ ...archiveDrafts(), [path]: e.value });
+                      memoryDirty.set(true);
+                    }}
+                    accessibilityLabel={t("Archive note content")}
+                    class="w-full h-[140px] text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent self-start"
+                    accessibilityLabel={t("Delete note")}
+                    onPress={() => {
+                      const path = selectedArchive();
+                      if (!path) return;
+                      const next = { ...archiveDrafts() };
+                      delete next[path];
+                      archiveDrafts.set(next);
+                      selectedArchive.set(Object.keys(next).sort()[0] ?? null);
+                      memoryDirty.set(true);
+                    }}
+                  >
+                    <Icon name="trash-2" size={14} />
+                    <Text class="text-sm text-foreground">{t("Delete note")}</Text>
+                  </Button>
+                </View>
+              ) : null}
+              <View class="flex-row items-center gap-2">
+                <View class="flex-1">
+                  <DraftInput
+                    value={newArchiveName()}
+                    onChange={(v) => newArchiveName.set(v)}
+                    placeholder="notes.md"
+                    accessibilityLabel={t("Archive note name")}
+                  />
+                </View>
+                <Button
+                  class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Add note")}
+                  onPress={() => {
+                    const name = newArchiveName().trim();
+                    if (!isValidBotMemoryFilePath(name)) {
+                      memoryError.set(t("Invalid archive note name."));
+                      return;
+                    }
+                    if (archiveDrafts()[name] !== undefined) {
+                      memoryError.set(t("An archive note with that name already exists."));
+                      return;
+                    }
+                    archiveDrafts.set({ ...archiveDrafts(), [name]: "" });
+                    selectedArchive.set(name);
+                    newArchiveName.set("");
+                    memoryError.set("");
+                    memoryDirty.set(true);
+                  }}
+                >
+                  <Text class="text-sm text-foreground">{t("Add note")}</Text>
+                </Button>
+              </View>
+            </View>
+            {memoryError() ? (
+              <Text class="text-xs text-red-600">{memoryError()}</Text>
+            ) : null}
+            <Text class="text-xs text-muted-foreground">
+              {t("Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder.")}
+            </Text>
+            <View class="flex-row items-center gap-2 justify-end">
+              <Button
+                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => memorySlug.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => saveMemoryEditor()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </View>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+};
 const renderThreads = () => {
   const td = (): ThreadDefaults => props.threadDefaults;
   const setTd = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
@@ -5281,6 +5794,8 @@ const renderProjects = () => {
             renderMaintenance()
           ) : section() === "snap-shot" ? (
             renderSnapShot()
+          ) : section() === "bots" ? (
+            renderBots()
           ) : section() === "browser" ? (
             renderBrowserSettings()
           ) : (
@@ -5332,6 +5847,17 @@ function SettingsContentZh(props: SettingsContentProps) {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          bots={props.bots}
+          botMemoryTarget={props.botMemoryTarget}
+          botEditTarget={props.botEditTarget}
+          onCreateBot={props.onCreateBot}
+          onUpdateBot={props.onUpdateBot}
+          onDeleteBot={props.onDeleteBot}
+          onSaveBotFiles={props.onSaveBotFiles}
+          onOpenBotHomeChat={props.onOpenBotHomeChat}
+          onConsolidateBot={props.onConsolidateBot}
+          onOpenBotMemory={props.onOpenBotMemory}
+          onConsumeBotTargets={props.onConsumeBotTargets}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}
@@ -5380,6 +5906,17 @@ function SettingsContentEn(props: SettingsContentProps) {
           onDeleteScheduledTask={props.onDeleteScheduledTask}
           onRunTaskNow={props.onRunTaskNow}
           onOpenThread={props.onOpenThread}
+          bots={props.bots}
+          botMemoryTarget={props.botMemoryTarget}
+          botEditTarget={props.botEditTarget}
+          onCreateBot={props.onCreateBot}
+          onUpdateBot={props.onUpdateBot}
+          onDeleteBot={props.onDeleteBot}
+          onSaveBotFiles={props.onSaveBotFiles}
+          onOpenBotHomeChat={props.onOpenBotHomeChat}
+          onConsolidateBot={props.onConsolidateBot}
+          onOpenBotMemory={props.onOpenBotMemory}
+          onConsumeBotTargets={props.onConsumeBotTargets}
           labsSettings={props.labsSettings}
           onLabsChange={props.onLabsChange}
           snapShotSettings={props.snapShotSettings}

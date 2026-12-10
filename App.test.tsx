@@ -18,6 +18,7 @@ import {
   SOURCE_CONTROL_SETTINGS_KEY,
   THREAD_DEFAULTS_KEY,
   SCHEDULED_TASKS_KEY,
+  BOTS_KEY,
   LABS_SETTINGS_KEY,
   SNAP_SHOT_SETTINGS_KEY,
   BROWSER_SETTINGS_KEY,
@@ -2288,6 +2289,7 @@ test("snooze preset parse and resolve math", async () => {
       mk("c", { snoozedUntil: now + 1000 }),
       mk("d", { settled: true }),
       mk("e", { archived: true }),
+      mk("f", { botSlug: "ada" }),
     ],
     now,
   );
@@ -2345,4 +2347,127 @@ test("custom snooze dialog and presets editor persist", async () => {
     const raw = app.storage()[THREAD_DEFAULTS_KEY] ?? "";
     return raw.includes('"minutes":30');
   });
+});
+
+test("bots pure helpers: slug, templates, context, parse", async () => {
+  const {
+    botSlugFromName,
+    uniqueBotSlug,
+    defaultSoulTemplate,
+    defaultMemoryTemplate,
+    buildBotContextBlock,
+    buildConsolidationPrompt,
+    formatByteCount,
+  } = await import("./src/bots");
+  const { parseBots, isValidBotMemoryFilePath, BOTS_KEY } = await import("./src/persistence");
+  expect(typeof BOTS_KEY).toBe("string");
+  expect(botSlugFromName("Ada Lovelace")).toBe("ada-lovelace");
+  expect(botSlugFromName("  Caf\u00e9   Bot!! ")).toBe("cafe-bot");
+  expect(botSlugFromName("!!!")).toBe("bot");
+  expect(botSlugFromName("My Project")).toBe("my-project");
+  expect(botSlugFromName("con")).toBe("con-project");
+  expect(uniqueBotSlug("Ada", new Set(["ada", "ada-2"])) ).toBe("ada-3");
+  const soul = defaultSoulTemplate({ name: "Ada", purpose: "", template: "reviewer" });
+  expect(soul.startsWith("# Ada\n\nCode and design reviewer")).toBe(true);
+  expect(soul).toContain("## Role & Principles");
+  const memory = defaultMemoryTemplate({ name: "Ada", purpose: "Reviews PRs" });
+  expect(memory).toContain("# Ada: Memory");
+  expect(memory).toContain("> Purpose: Reviews PRs");
+  expect(isValidBotMemoryFilePath("notes.md")).toBe(true);
+  expect(isValidBotMemoryFilePath("../evil.md")).toBe(false);
+  expect(isValidBotMemoryFilePath("/abs.md")).toBe(false);
+  expect(isValidBotMemoryFilePath("notes.txt")).toBe(false);
+  const bots = parseBots(JSON.stringify([
+    {
+      slug: "ada",
+      title: "Ada",
+      purpose: "Reviews PRs",
+      template: "reviewer",
+      workspaceRoot: "/tmp/ada",
+      homeThreadId: "t1",
+      soul: "# Ada",
+      memory: "# Memory",
+      memoryFiles: [
+        { relativePath: "inbox.md", content: "hi" },
+        { relativePath: "../evil.md", content: "x" },
+      ],
+      model: null,
+      createdAt: 1,
+      updatedAt: 2,
+    },
+    { slug: "", title: "No slug" },
+    { slug: "bad-template", title: "BT", template: "wizard" },
+  ]));
+  expect(bots.length).toBe(2);
+  expect(bots[0].memoryFiles).toEqual([{ relativePath: "inbox.md", content: "hi" }]);
+  expect(bots[1].template).toBe("general");
+  const ctx = buildBotContextBlock({
+    slug: "ada",
+    title: "Ada",
+    purpose: "Reviews PRs",
+    soul: "# Ada\nBe precise.",
+    memory: "# Memory\nPrefers short answers.",
+    memoryFiles: [{ relativePath: "inbox.md", content: "hi" }],
+  });
+  expect(ctx).toContain('<bot_identity slug="ada" title="Ada">');
+  expect(ctx).toContain("Purpose: Reviews PRs");
+  expect(ctx).toContain("- memory/inbox.md");
+  expect(ctx).toContain("<bot_memory_protocol>");
+  const prompt = buildConsolidationPrompt({
+    botTitle: "Ada",
+    maxMemoryBytes: 8192,
+    memoryFiles: ["inbox.md"],
+    recentThreadsSummary: "### Thread: X",
+  });
+  expect(prompt).toContain('Consolidate persistent memory for bot "Ada".');
+  expect(prompt).toContain("Recent conversation excerpts:");
+  expect(formatByteCount(512)).toBe("512 B");
+  expect(formatByteCount(2048)).toBe("2.0 KB");
+});
+
+test("bots UI: create, edit memory, home chat, consolidate, delete", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const storedBots = () => JSON.parse(app.storage()[BOTS_KEY] ?? "[]");
+  const storedThreads = () => JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+  await app.press("Settings");
+  await app.press("Bots >> nth=1");
+  await app.waitUntil(() => app.texts().includes("No bots yet"));
+  await app.press("New bot");
+  await app.waitUntil(() => app.texts().includes("Template"));
+  await app.paste("label:Name", { text: "Ada Lovelace" });
+  await app.press("Create bot");
+  await app.waitUntil(() => (app.storage()[BOTS_KEY] ?? "").includes('"slug":"ada-lovelace"'));
+  await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
+  await app.press("Persona & memory");
+  await app.waitUntil(() => app.texts().includes("SOUL.md"));
+  await app.paste("label:SOUL.md content", { text: "# Ada Lovelace\n\nEdited soul line." });
+  await app.press("Save");
+  await app.waitUntil(() => (storedBots()[0]?.soul ?? "").includes("Edited soul line."));
+  expect(storedBots()[0].template).toBe("general");
+  expect(storedBots()[0].memoryFiles.length).toBe(1);
+  await app.press("Home chat");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Ada Lovelace \u00b7 Home")));
+  await app.waitUntil(() => storedBots()[0]?.homeThreadId != null);
+  const homeId = storedBots()[0].homeThreadId;
+  expect(storedThreads().some((t: any) => t.id === homeId && t.botSlug === "ada-lovelace")).toBe(true);
+  // Consolidate from the settings row launches a consolidation thread.
+  await app.press("Settings");
+  await app.press("Bots >> nth=2");
+  await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
+  await app.press("Consolidate");
+  await app.waitUntil(() =>
+    storedThreads().some(
+      (t: any) =>
+        t.title === "Consolidate memory" &&
+        t.messages.some((m: any) => (m.text ?? "").includes("Consolidate persistent memory")),
+    ),
+  );
+  // Delete the bot (two-step) to clean up.
+  await app.press("Settings");
+  await app.press("Bots >> nth=2");
+  await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
+  await app.press("Delete bot");
+  await app.waitUntil(() => app.texts().includes("Confirm delete"));
+  await app.press("Confirm delete");
+  await app.waitUntil(() => storedBots().length === 0);
 });

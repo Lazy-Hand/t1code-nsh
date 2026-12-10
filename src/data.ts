@@ -68,6 +68,8 @@ export interface Thread {
   group?: { id: string; name: string };
   /** Owning scheduled task when this thread was created/bound by a scheduled run. */
   scheduledTaskId?: string;
+  /** Owning bot slug when this thread lives in a bot workspace (home/session/consolidation). */
+  botSlug?: string;
   /** Snoozed until this epoch ms (original snoozedUntil); indefinite uses the 9999 sentinel. */
   snoozedUntil?: number;
   /** Set when a snooze elapses (original woke status) until the thread is visited. */

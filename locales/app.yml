@@ -2375,3 +2375,117 @@ _version: 2
 "Wake-up options in the thread menu Snooze submenu.":
   en: "Wake-up options in the thread menu Snooze submenu."
   zh: "线程菜单休眠子菜单中的唤醒选项。"
+"Home chat":
+  en: "Home chat"
+  zh: "主会话"
+"Persona & memory":
+  en: "Persona & memory"
+  zh: "人格与记忆"
+"Edit bot":
+  en: "Edit bot"
+  zh: "编辑 Bot"
+"Consolidate memory":
+  en: "Consolidate memory"
+  zh: "整合记忆"
+"Consolidate":
+  en: "Consolidate"
+  zh: "整合"
+"Open bot settings":
+  en: "Open bot settings"
+  zh: "打开 Bot 设置"
+"Delete bot":
+  en: "Delete bot"
+  zh: "删除 Bot"
+"New bot":
+  en: "New bot"
+  zh: "新建 Bot"
+"Create bot":
+  en: "Create bot"
+  zh: "创建 Bot"
+"Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.":
+  en: "Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models."
+  zh: "持久角色，其 SOUL.md 人格与 MEMORY.md 知识会自动注入到跨会话、跨模型的对话中。"
+"Purpose":
+  en: "Purpose"
+  zh: "用途"
+"Template":
+  en: "Template"
+  zh: "模板"
+"Default model":
+  en: "Default model"
+  zh: "默认模型"
+"No purpose description set.":
+  en: "No purpose description set."
+  zh: "未设置用途描述。"
+"%{n} archive note":
+  en: "%{n} archive note"
+  zh: "%{n} 条归档笔记"
+"%{n} archive notes":
+  en: "%{n} archive notes"
+  zh: "%{n} 条归档笔记"
+"No bots yet":
+  en: "No bots yet"
+  zh: "还没有 Bot"
+"Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat.":
+  en: "Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat."
+  zh: "创建一个 Bot，为助手赋予持久角色、长期记忆和专属主会话。"
+"Archive notes":
+  en: "Archive notes"
+  zh: "归档笔记"
+"No archive notes yet. Add a note or run memory consolidation.":
+  en: "No archive notes yet. Add a note or run memory consolidation."
+  zh: "还没有归档笔记。添加一条或运行记忆整合。"
+"Archive note content":
+  en: "Archive note content"
+  zh: "归档笔记内容"
+"Archive note name":
+  en: "Archive note name"
+  zh: "归档笔记名称"
+"Delete note":
+  en: "Delete note"
+  zh: "删除笔记"
+"Add note":
+  en: "Add note"
+  zh: "添加笔记"
+"Invalid archive note name.":
+  en: "Invalid archive note name."
+  zh: "归档笔记名称无效。"
+"An archive note with that name already exists.":
+  en: "An archive note with that name already exists."
+  zh: "已存在同名归档笔记。"
+"Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder.":
+  en: "Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder."
+  zh: "保存会将 SOUL.md、MEMORY.md 与归档笔记写入 Bot 文件夹。"
+"SOUL.md is over the %{limit}-byte limit.":
+  en: "SOUL.md is over the %{limit}-byte limit."
+  zh: "SOUL.md 超过了 %{limit} 字节的上限。"
+"MEMORY.md is over the %{limit}-byte limit.":
+  en: "MEMORY.md is over the %{limit}-byte limit."
+  zh: "MEMORY.md 超过了 %{limit} 字节的上限。"
+"Architect":
+  en: "Architect"
+  zh: "架构师"
+"Reviewer":
+  en: "Reviewer"
+  zh: "审查者"
+"Researcher":
+  en: "Researcher"
+  zh: "研究员"
+"Operations":
+  en: "Operations"
+  zh: "运维"
+"Personal collaborator with persistent notes and context.":
+  en: "Personal collaborator with persistent notes and context."
+  zh: "带持久笔记和上下文的个人协作者。"
+"System design, boundaries, and architecture decision tracking.":
+  en: "System design, boundaries, and architecture decision tracking."
+  zh: "系统设计、边界与架构决策追踪。"
+"Code review standards, invariants, and regression checks.":
+  en: "Code review standards, invariants, and regression checks."
+  zh: "代码审查标准、不变量与回归检查。"
+"Deep exploration and topical markdown research archives.":
+  en: "Deep exploration and topical markdown research archives."
+  zh: "深入探索与按主题整理的 Markdown 研究归档。"
+"Runbooks, diagnostics, and recurring incident notes.":
+  en: "Runbooks, diagnostics, and recurring incident notes."
+  zh: "运维手册、诊断与常见事故笔记。"

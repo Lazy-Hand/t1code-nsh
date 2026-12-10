@@ -1266,3 +1266,44 @@ streaming verified by the user via nsh run.
   UI tests for preset snooze -> shelf -> wake, custom dialog,
   and presets-editor persistence; jump hints visible on rows
   in the test host (mod+1..3 rendered).
+- Follow-up (Bots): persistent persona bots ported from the
+  original (contracts bot.ts, server BotService/botTemplates,
+  web bots UI). A bot is a folder under <dataDir>/bots/<slug>
+  (the original's botsFolderRoot layout) holding .t3-bot.json,
+  SOUL.md, MEMORY.md and memory/*.md archive notes, created
+  from the five verbatim templates (general/architect/
+  reviewer/researcher/ops soul+memory+README generators) with
+  the original slug rules (botSlugFromName/newProjectFolderName,
+  collision suffixes). Registry persists in Storage
+  (t1code-nsh.bots.v1); folder files mirror it and are re-read
+  when the memory editor opens (the agent may edit them in the
+  home thread). Each bot is also a project (bot:<slug>) whose
+  home thread (`<title> \u00b7 Home`) runs in the bot folder with
+  buildBotContextBlock injected into every first turn (identity
+  + memory + archive listing + memory protocol, byte-capped
+  like the original; steer turns and @mention injection are
+  not ported). Sidebar gains a Bots section (bot rows with
+  home-chat sessions, context menu: Home chat / Persona &
+  memory / Edit bot / Consolidate memory / Open bot settings /
+  Delete bot, mirroring buildBotActionMenuItems); bot threads
+  leave the main/snoozed/settled shelves and jump-key order.
+  Settings > Bots: list rows (purpose, SOUL/MEMORY byte counts,
+  archive count), New bot panel (name/purpose/template/default
+  model), Persona & memory editor (multiline SOUL.md/MEMORY.md,
+  archive note add/edit/delete, 8192-byte caps), Edit panel,
+  Consolidate (launches a "Consolidate memory" thread in the
+  bot project with the verbatim consolidation prompt built
+  from the bot's recent threads, like the server), and
+  two-step delete (folder removed best-effort via a guarded
+  shell delete since NSH fs/promises has no rm). Deviations:
+  no git init/commit of bot folders, no icon picker (template
+  color instead), no tracked folders, no @mention/delegation,
+  create/edit are inline panels instead of dialogs, delete
+  always removes files (no keep-files option), section
+  description drops "git-backed". NSH docs consulted:
+  device-and-environment (process.dataDir / ${dataDir}),
+  forms-and-keyboard (Input multiline), sandbox-and-capabilities
+  (fs roots; ${dataDir} added to fs.read). Verified: nsh check
+  green; pure tests (slug/template/context/consolidation/
+  parse); UI test drives create -> SOUL edit+save -> home chat
+  -> consolidate thread -> two-step delete.

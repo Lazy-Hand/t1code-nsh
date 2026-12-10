@@ -1,6 +1,6 @@
 import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View } from "nsh";
 import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
-import type { SnoozePresetSetting } from "./persistence";
+import type { BotRecord, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import type { Project, Thread } from "./data";
@@ -156,6 +156,12 @@ export function Sidebar(props: {
   onPinGroup: (id: string, pinned: boolean) => void;
   onSettleGroup: (id: string, settled: boolean) => void;
   onNewThreadInGroup: (group: { id: string; name: string }, projectId: string) => void;
+  bots: BotRecord[];
+  onOpenBotHomeChat: (slug: string) => void;
+  onOpenBotMemory: (slug: string) => void;
+  onEditBot: (slug: string) => void;
+  onConsolidateBot: (slug: string) => void;
+  onDeleteBot: (slug: string) => void;
   envMode: string;
   groupingMode: string;
   envIsDev: boolean;
@@ -175,14 +181,18 @@ export function Sidebar(props: {
   const armedDeleteId = signal<string | null>(null);
   const settledOpen = signal(false);
   const snoozedOpen = signal(false);
+  const botsOpen = signal(true);
+  const collapsedBotSlugs = signal<string[]>([]);
+  const armedBotDelete = signal<string | null>(null);
   const filteredThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
     const list = props.threads.filter(
       (th) =>
-        !q ||
+        !th.botSlug &&
+        (!q ||
         th.title.toLowerCase().includes(q) ||
         projectOf(th.projectId).name.toLowerCase().includes(q) ||
-        th.messages.some((m) => m.text.toLowerCase().includes(q)),
+        th.messages.some((m) => m.text.toLowerCase().includes(q))),
     );
     return props.groupsEnabled ? list : list.map((t) => ({ ...t, group: undefined }));
   };
@@ -626,6 +636,93 @@ export function Sidebar(props: {
       </ContextMenu>
     );
   };
+  const renderBotRow = (bot: BotRecord) => {
+    const itemClass =
+      "flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent";
+    const collapsed = collapsedBotSlugs().includes(bot.slug);
+    const sessions = props.threads.filter((t) => t.botSlug === bot.slug && !t.archived);
+    const botRowView = (
+      <View class="rounded-md px-2.5 py-2 border border-transparent hover:bg-sidebar-row-hover">
+        <Button
+          class="flex-row items-center gap-2"
+          accessibilityLabel={bot.title}
+          onPress={() => props.onOpenBotHomeChat(bot.slug)}
+        >
+          <Icon name="bot" size={16} />
+          <Text class="flex-1 text-sm text-foreground">
+            {bot.title}
+          </Text>
+        </Button>
+      </View>
+    );
+    return (
+      <View>
+        <View class="flex-row items-center">
+          <Button
+            class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+            accessibilityLabel={bot.title}
+            onPress={() =>
+              collapsedBotSlugs.set(
+                collapsed
+                  ? collapsedBotSlugs().filter((x) => x !== bot.slug)
+                  : [...collapsedBotSlugs(), bot.slug],
+              )
+            }
+          >
+            <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
+          </Button>
+          <ContextMenu
+            trigger={botRowView}
+            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+          >
+            <MenuItem class={itemClass} onSelect={() => props.onOpenBotHomeChat(bot.slug)}>
+              <Icon name="message-square" size={14} />
+              <Text>{t("Home chat")}</Text>
+            </MenuItem>
+            <MenuItem class={itemClass} onSelect={() => props.onOpenBotMemory(bot.slug)}>
+              <Icon name="brain" size={14} />
+              <Text>{t("Persona & memory")}</Text>
+            </MenuItem>
+            <MenuItem class={itemClass} onSelect={() => props.onEditBot(bot.slug)}>
+              <Icon name="square-pen" size={14} />
+              <Text>{t("Edit bot")}</Text>
+            </MenuItem>
+            <MenuItem class={itemClass} onSelect={() => props.onConsolidateBot(bot.slug)}>
+              <Icon name="archive" size={14} />
+              <Text>{t("Consolidate memory")}</Text>
+            </MenuItem>
+            <MenuSeparator class="my-1 h-px bg-border" />
+            <MenuItem class={itemClass} onSelect={() => props.onOpenBots()}>
+              <Icon name="settings" size={14} />
+              <Text>{t("Open bot settings")}</Text>
+            </MenuItem>
+            <MenuItem
+              destructive
+              class={itemClass + " text-red-600"}
+              onSelect={() => {
+                if (armedBotDelete() === bot.slug) {
+                  armedBotDelete.set(null);
+                  props.onDeleteBot(bot.slug);
+                } else {
+                  armedBotDelete.set(bot.slug);
+                }
+              }}
+            >
+              <Icon name="trash-2" size={14} />
+              <Text>
+                {armedBotDelete() === bot.slug ? t("Confirm delete") : t("Delete bot")}
+              </Text>
+            </MenuItem>
+          </ContextMenu>
+        </View>
+        {collapsed
+          ? null
+          : sessions.map((thread) => (
+              <View class="pl-6">{renderThreadRow(thread)}</View>
+            ))}
+      </View>
+    );
+  };
   return (
     <View class="flex-1 bg-sidebar">
       <TitleBar
@@ -675,6 +772,22 @@ export function Sidebar(props: {
           {buildSidebarBlocks(visibleThreads()).map((b) =>
             b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
           )}
+          {props.bots.length ? (
+            <View class="pt-2">
+              <Button
+                class="h-7 w-full flex-row items-center gap-1.5 px-1 hover:bg-sidebar-row-hover rounded-md"
+                accessibilityLabel={t("Bots")}
+                onPress={() => botsOpen.set(!botsOpen())}
+              >
+                <Icon name={botsOpen() ? "chevron-down" : "chevron-right"} size={12} />
+                <Text class="text-xs font-medium text-muted-foreground">{t("Bots")}</Text>
+                <Text class="text-xs tabular-nums text-muted-foreground">
+                  {props.bots.length}
+                </Text>
+              </Button>
+              {botsOpen() ? props.bots.map((bot) => renderBotRow(bot)) : []}
+            </View>
+          ) : null}
           {snoozedOpen()
             ? buildSidebarBlocks(snoozedThreads()).map((b) =>
                 b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),

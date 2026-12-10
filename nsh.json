@@ -90,6 +90,7 @@
     },
     "fs": {
       "read": [
+        "${dataDir}",
         "${homeDir}/workspace/project/t1code-nsh",
         "${homeDir}/workspace/t1-code",
         "${homeDir}/.config/opencode",

@@ -59,7 +59,21 @@ import {
   orderThreadsForJump,
   resetProviderSession,
 } from "./src/agent";
-import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Thread } from "./src/data";
+import {
+  DEFAULT_BOT_MAX_MEMORY_BYTES,
+  botWorkspaceDir,
+  buildBotContextBlock,
+  buildConsolidationPrompt,
+  defaultMemoryReadme,
+  defaultMemoryTemplate,
+  defaultSoulTemplate,
+  deleteBotFiles,
+  readBotFiles,
+  uniqueBotSlug,
+  writeBotFiles,
+  type BotTemplateId,
+} from "./src/bots";
+import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Project, type Thread } from "./src/data";
 import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
 import { Sidebar } from "./src/Sidebar";
 import { Icon } from "./src/Icon";
@@ -90,6 +104,7 @@ import {
   browserSearchTemplate,
   loadProjectSettings,
   loadBrowserSettings,
+  loadBots,
   loadLabsSettings,
   loadScheduledTasks,
   loadSnapShotSettings,
@@ -99,6 +114,7 @@ import {
   saveThreadDefaults,
   saveProjectSettings,
   saveBrowserSettings,
+  saveBots,
   saveLabsSettings,
   saveScheduledTasks,
   saveSnapShotSettings,
@@ -109,6 +125,7 @@ import {
   type ProjectSettingsMap,
   type SourceControlSettings,
   type ThreadDefaults,
+  type BotRecord,
   type BrowserSettings,
   type LabsSettings,
   type ScheduledTask,
@@ -413,7 +430,7 @@ function App() {
   const prError = signal("");
   let lastRootDir = "";
   const selectedProjectPath = () =>
-    projects.find((p) => p.id === selected().projectId)?.path ?? "";
+    allProjects().find((p) => p.id === selected().projectId)?.path ?? "";
   const generationModelFor = (): ModelSelection | null =>
     sourceControlSettings().writerModel ??
     modelPrefs().models[selected().id] ??
@@ -580,7 +597,7 @@ function App() {
   };  const ensureThreadWorktree = async (threadId: string, firstText: string) => {
     const thread = threads().find((x) => x.id === threadId);
     if (!thread || thread.workspacePath || thread.envMode !== "worktree") return;
-    const proj = projects.find((p) => p.id === thread.projectId);
+    const proj = allProjects().find((p) => p.id === thread.projectId);
     if (!proj) return;
     const wt = worktreeSettings();
     let branch = staticBranchName(firstText, wt.branchNamePrefix);
@@ -974,6 +991,27 @@ function App() {
     snoozeThread(threadId, Date.now() + Math.round(minutes) * 60000);
     snoozeDialogThread.set(null);
   };
+  const bots = signal<BotRecord[]>([]);
+  const botMemoryTarget = signal<string | null>(null);
+  const botEditTarget = signal<string | null>(null);
+  const setBots = (next: BotRecord[]) => {
+    bots.set(next);
+    void saveBots(next);
+  };
+  const botProjectOf = (bot: BotRecord): Project => ({
+    id: "bot:" + bot.slug,
+    name: bot.title,
+    path: bot.workspaceRoot,
+    initials:
+      bot.title
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w.charAt(0).toUpperCase())
+        .join("") || "B",
+    badgeColor: "#0284c7",
+  });
+  const allProjects = (): Project[] => [...projects, ...bots().map(botProjectOf)];
   for (let i = 1; i <= 9; i++) {
     keymap.bind(`mod+${i}`, () => {
       const target = orderThreadsForJump(threads(), Date.now())[i - 1];
@@ -1099,6 +1137,11 @@ function App() {
     scheduledState.set(await loadScheduledTasks());
     scheduledLoaded.set(true);
     labsSettings.set(await loadLabsSettings());
+    bots.set(
+      (await loadBots()).map((b) =>
+        b.workspaceRoot ? b : { ...b, workspaceRoot: botWorkspaceDir(b.slug) },
+      ),
+    );
     snapShotSettings.set(await loadSnapShotSettings());
     browserSettings.set(await loadBrowserSettings());
     tickScheduledTasks();
@@ -1201,7 +1244,7 @@ function App() {
   let loadToken = 0;
   effect(() => {
     const thread = selected();
-    const project = projects.find((p) => p.id === thread.projectId);
+    const project = allProjects().find((p) => p.id === thread.projectId);
     if (!project) return;
     const token = ++loadToken;
     let home = "~";
@@ -1612,7 +1655,14 @@ function App() {
             : t("OpenCode · connected"),
       );
       try {
-        const reply = await promptOpenCodeStreaming(threadId, title, text, {
+        const botSlugForThread = threads().find((x) => x.id === threadId)?.botSlug;
+        const botRecordForThread = botSlugForThread
+          ? bots().find((b) => b.slug === botSlugForThread)
+          : undefined;
+        const promptText = botRecordForThread
+          ? buildBotContextBlock(botRecordForThread) + "\n\n" + text
+          : text;
+        const reply = await promptOpenCodeStreaming(threadId, title, promptText, {
           onText: (full) => {
             // Legacy fallback path: reasoning arrived as "Working…" text.
             if (full.startsWith("Working… ")) {
@@ -1695,7 +1745,7 @@ function App() {
             "supervised",
           workspace:
             threads().find((t) => t.id === threadId)?.workspacePath ??
-            projects.find(
+            allProjects().find(
               (p) => p.id === threads().find((t) => t.id === threadId)?.projectId,
             )?.path ??
             "",
@@ -1904,6 +1954,154 @@ function App() {
     }
   };
 
+  const createBot = (input: {
+    name: string;
+    purpose: string;
+    template: BotTemplateId;
+    model: ModelSelection | null;
+  }): BotRecord => {
+    const slug = uniqueBotSlug(input.name, new Set(bots().map((b) => b.slug)));
+    const now = Date.now();
+    const record: BotRecord = {
+      slug,
+      title: input.name.trim().slice(0, 128),
+      purpose: input.purpose,
+      template: input.template,
+      workspaceRoot: botWorkspaceDir(slug),
+      homeThreadId: null,
+      soul: defaultSoulTemplate({ name: input.name.trim(), purpose: input.purpose, template: input.template }),
+      memory: defaultMemoryTemplate({ name: input.name.trim(), purpose: input.purpose }),
+      memoryFiles: [{ relativePath: "README.md", content: defaultMemoryReadme() }],
+      model: input.model,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setBots([...bots(), record]);
+    void writeBotFiles(record);
+    return record;
+  };
+  const updateBot = (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => {
+    const next = bots().map((b) => {
+      if (b.slug !== slug) return b;
+      const updated: BotRecord = {
+        ...b,
+        ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 128) } : {}),
+        ...(patch.purpose !== undefined ? { purpose: patch.purpose } : {}),
+        ...(patch.model !== undefined ? { model: patch.model } : {}),
+        updatedAt: Date.now(),
+      };
+      void writeBotFiles(updated);
+      return updated;
+    });
+    setBots(next);
+  };
+  const saveBotFiles = (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => {
+    const next = bots().map((b) => {
+      if (b.slug !== slug) return b;
+      const updated: BotRecord = { ...b, ...files, updatedAt: Date.now() };
+      void writeBotFiles(updated);
+      return updated;
+    });
+    setBots(next);
+  };
+  const refreshBotFromDisk = async (slug: string) => {
+    const bot = bots().find((b) => b.slug === slug);
+    if (!bot) return;
+    const files = await readBotFiles(bot.workspaceRoot);
+    if (!files) return;
+    if (files.soul === bot.soul && files.memory === bot.memory && JSON.stringify(files.memoryFiles) === JSON.stringify(bot.memoryFiles)) return;
+    setBots(bots().map((b) => (b.slug === slug ? { ...b, ...files, updatedAt: Date.now() } : b)));
+  };
+  const deleteBot = (slug: string) => {
+    const bot = bots().find((b) => b.slug === slug);
+    if (!bot) return;
+    setBots(bots().filter((b) => b.slug !== slug));
+    const remaining = threads().filter((t) => t.botSlug !== slug && t.projectId !== "bot:" + slug);
+    threads.set(remaining);
+    if (!remaining.some((t) => t.id === selectedId())) {
+      const fallback = remaining.find((t) => t.pinned) ?? remaining[0];
+      if (fallback) selectedId.set(fallback.id);
+    }
+    if (botMemoryTarget() === slug) botMemoryTarget.set(null);
+    if (botEditTarget() === slug) botEditTarget.set(null);
+    void deleteBotFiles(bot);
+  };
+  const openBotHomeChat = (slug: string) => {
+    const bot = bots().find((b) => b.slug === slug);
+    if (!bot) return;
+    settingsOpen.set(false);
+    if (bot.homeThreadId && threads().some((t) => t.id === bot.homeThreadId)) {
+      selectedId.set(bot.homeThreadId);
+      return;
+    }
+    const id = "t-bot-home-" + slug + "-" + String(Date.now());
+    threads.set([
+      ...threads(),
+      {
+        id,
+        projectId: "bot:" + slug,
+        botSlug: slug,
+        envMode: "local",
+        title: bot.title + " · Home",
+        status: "idle",
+        updatedAt: "now",
+        branch: "",
+        model: bot.model ? bot.model.providerID + " · " + bot.model.modelID : "opencode (demo)",
+        messages: [],
+      },
+    ]);
+    setBots(bots().map((b) => (b.slug === slug ? { ...b, homeThreadId: id, updatedAt: Date.now() } : b)));
+    selectedId.set(id);
+  };
+  const consolidateBot = (slug: string) => {
+    const bot = bots().find((b) => b.slug === slug);
+    if (!bot) return;
+    settingsOpen.set(false);
+    const botThreads = threads()
+      .filter((t) => t.botSlug === slug && t.title !== "Consolidate memory")
+      .slice(-8);
+    let totalChars = 0;
+    const sections: string[] = [];
+    for (const thread of botThreads) {
+      if (totalChars >= 20000) break;
+      const lines: string[] = [];
+      for (const m of thread.messages) {
+        if (m.role !== "user" && m.role !== "assistant") continue;
+        const trimmed = (m.text ?? "").trim();
+        if (!trimmed) continue;
+        lines.push("[" + m.role + "] " + trimmed.slice(0, 1200));
+      }
+      if (lines.length === 0) continue;
+      const section = "### Thread: " + thread.title + " (" + thread.id + ")\n" + lines.slice(-10).join("\n");
+      const clipped = section.slice(0, Math.max(0, 20000 - totalChars));
+      sections.push(clipped);
+      totalChars += clipped.length;
+    }
+    const prompt = buildConsolidationPrompt({
+      botTitle: bot.title,
+      maxMemoryBytes: DEFAULT_BOT_MAX_MEMORY_BYTES,
+      memoryFiles: bot.memoryFiles.map((f) => f.relativePath),
+      recentThreadsSummary: sections.join("\n\n"),
+    });
+    const id = "t-bot-consolidate-" + slug + "-" + String(Date.now());
+    threads.set([
+      ...threads(),
+      {
+        id,
+        projectId: "bot:" + slug,
+        botSlug: slug,
+        envMode: "local",
+        title: "Consolidate memory",
+        status: "idle",
+        updatedAt: "now",
+        branch: "",
+        model: bot.model ? bot.model.providerID + " · " + bot.model.modelID : "opencode (demo)",
+        messages: [],
+      },
+    ]);
+    selectedId.set(id);
+    send(prompt);
+  };
   const newThread = () => {
     const id = `t-new-${Date.now()}`;
     const pid =
@@ -1937,7 +2135,7 @@ function App() {
         >
           <ResizablePanel size={256} minSize={208} fixed visible={sidebarOpen()} class="border-r border-sidebar-border">
             <Sidebar
-              projects={projects}
+              projects={allProjects()}
               threads={threads().filter((t) => !t.archived)}
               selectedId={selectedId()}
               agentNote={agentNote()}
@@ -1956,6 +2154,19 @@ function App() {
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
               groupsEnabled={labsSettings().threadGroupsEnabled}
+              bots={bots()}
+              onOpenBotHomeChat={openBotHomeChat}
+              onOpenBotMemory={(slug) => {
+                void refreshBotFromDisk(slug);
+                botMemoryTarget.set(slug);
+                openSettingsAt("bots");
+              }}
+              onEditBot={(slug) => {
+                botEditTarget.set(slug);
+                openSettingsAt("bots");
+              }}
+              onConsolidateBot={consolidateBot}
+              onDeleteBot={deleteBot}
               snoozePresets={threadDefaults().snoozePresets}
               onSnoozeThread={snoozeThread}
               onWakeThread={wakeThreadNow}
@@ -1997,7 +2208,7 @@ function App() {
               <ThreadView
                 thread={selected()}
                 project={
-                  projects.find((p) => p.id === selected().projectId) ?? projects[0]
+                  allProjects().find((p) => p.id === selected().projectId) ?? projects[0]
                 }
                 onSend={send}
                 onToggleDetails={() => detailsOpen.set(!detailsOpen())}
@@ -2148,7 +2359,7 @@ function App() {
                 >
                   <DetailsCard
                     project={
-                      projects.find((p) => p.id === selected().projectId) ??
+                      allProjects().find((p) => p.id === selected().projectId) ??
                       projects[0]
                     }
                     branch={selected().branch}
@@ -2191,7 +2402,7 @@ function App() {
               diffLayout={general().diffLayout === "split" ? "split" : "unified"}
               diffIgnoreWhitespace={general().diffIgnoreWhitespace}
               diffExpandAll={!general().diffFilesCollapsed}
-              cwd={selected().workspacePath ?? (selected().projectId ? (projects.find((p) => p.id === selected().projectId)?.path ?? "") : "")}
+              cwd={selected().workspacePath ?? (selected().projectId ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "") : "")}
               onClose={() => columnOpen.set(false)}
             />
           </ResizablePanel>
@@ -2620,6 +2831,29 @@ function App() {
                     onOpenSection={(id) => {
                       settingsSection.set(id);
                       settingsOpen.set(true);
+                    }}
+                    bots={bots()}
+                    botMemoryTarget={botMemoryTarget()}
+                    botEditTarget={botEditTarget()}
+                    onCreateBot={createBot}
+                    onUpdateBot={updateBot}
+                    onDeleteBot={deleteBot}
+                    onSaveBotFiles={saveBotFiles}
+                    onOpenBotHomeChat={(slug) => {
+                      settingsOpen.set(false);
+                      openBotHomeChat(slug);
+                    }}
+                    onConsolidateBot={(slug) => {
+                      settingsOpen.set(false);
+                      consolidateBot(slug);
+                    }}
+                    onOpenBotMemory={(slug) => {
+                      void refreshBotFromDisk(slug);
+                      botMemoryTarget.set(slug);
+                    }}
+                    onConsumeBotTargets={() => {
+                      botMemoryTarget.set(null);
+                      botEditTarget.set(null);
                     }}
                     initialSection={settingsSection()}
                   />
