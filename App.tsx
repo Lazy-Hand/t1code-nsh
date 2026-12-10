@@ -1005,6 +1005,7 @@ function App() {
     threadDefaults.set(await loadThreadDefaults());
     scheduledState.set(await loadScheduledTasks());
     scheduledLoaded.set(true);
+    tickScheduledTasks();
     try {
       const rawCollapsed = await Storage.getItem(
         "t1code-nsh.sidebar-collapsed-groups.v1",
@@ -1496,6 +1497,7 @@ function App() {
         ? ({ ok: true } as const)
         : await ensureOpenCode();
       if (!availability.ok) {
+        turnError = availability.reason;
         agentNote.set(t("OpenCode unavailable: %{reason}", { reason: availability.reason }));
         finalizeReasoning();
         landAssistant(

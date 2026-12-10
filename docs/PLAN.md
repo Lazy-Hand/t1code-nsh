@@ -1174,3 +1174,29 @@ streaming verified by the user via nsh run.
   weekday search, once, grace window, after-run rules) and
   parse/clamp behavior; UI test creates a task, runs it now,
   and asserts the failed demo-fallback run record persists.
+- Verification round (2026-12-10, Codex excluded per user
+  direction — not installed and won't be): live-verified this
+  round — (1) git command chains the app issues, run verbatim
+  against a scratch repo with a bare origin: worktree add inside
+  .git/t1code-worktrees from origin/main, commit+push from the
+  worktree, worktree remove, and the auto-pull condition set
+  (rev-list behind/ahead counts, clean-tree pull --ff-only);
+  (2) gh pr create with --title/--body-file against a real
+  throwaway GitHub repo (created, PR #1 opened with the returned
+  URL matching parsePrUrl; repo deletion needs the delete_repo
+  scope the account lacks — left for the user to remove);
+  (3) the in-app scheduler on the macOS host: a seeded due task
+  fired on load (startup tick added to match the server's
+  startup due-scan), created its thread, recorded the run, and
+  advanced nextRunAt by the interval; (4) the Browser panel on
+  the macOS host: navigating to example.com updated the tab
+  title/URL from real navigation events (the test-host
+  screenshot does not composite the native WebView layer, so
+  pixels could not be confirmed — layout uses the documented
+  flex style). Still manual-only under `nsh run`: in-app chat
+  round-trips per provider (Claude/Pi/agy/omp/OpenCode — wire
+  protocols probe-verified standalone in their milestone
+  rounds; the test host blocks process spawn entirely), the
+  commit dialog's generated message, worktree creation from the
+  composer, and visual Browser rendering. GUI automation via
+  Orca was unavailable in this environment (CLI not installed).

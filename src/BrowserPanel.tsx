@@ -342,7 +342,8 @@ export function BrowserPanel(props: { cwd?: string; maxWidth?: number }) {
           }}
           src={activeTab().url}
           allowOrigin={originOf(activeTab().url)}
-          class="flex-1 border-t border-border"
+          class="border-t border-border"
+          style={{ flex: 1 }}
           accessibilityLabel={t("Browser")}
           onNavigationStateChange={(e) => {
             nav.set(e);
