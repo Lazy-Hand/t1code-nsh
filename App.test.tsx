@@ -2040,3 +2040,70 @@ test("tools page renders discovery state and add form", async () => {
   await app.press("Add server");
   await app.waitUntil(() => app.texts().includes("Server name"));
 });
+
+test("sidebar blocks group members adjacently", async () => {
+  const { buildSidebarBlocks } = await import("./src/Sidebar");
+  const t = (id: string, group?: { id: string; name: string }): any => ({
+    id,
+    title: id,
+    projectId: "p1",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    model: "x",
+    messages: [],
+    ...(group ? { group } : {}),
+  });
+  const blocks = buildSidebarBlocks([
+    t("a"),
+    t("b", { id: "g1", name: "G" }),
+    t("c"),
+    t("d", { id: "g1", name: "G" }),
+    t("e", { id: "g2", name: "H" }),
+  ]);
+  expect(blocks.map((b: any) => b.kind)).toEqual(["thread", "group", "thread", "group"]);
+  expect(blocks[1]).toMatchObject({ group: { id: "g1" }, members: [{ id: "b" }, { id: "d" }] });
+  expect(blocks[3]).toMatchObject({ group: { id: "g2" }, members: [{ id: "e" }] });
+  const single = buildSidebarBlocks([t("x")] as any);
+  expect(single.length).toBe(1);
+  expect(single[0].kind).toBe("thread");
+});
+
+test("thread groups: add, collapse, pin group, dissolve", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((x: any) => x.id === id);
+  };
+  const { initialThreads } = await import("./src/data");
+  const groupedId = initialThreads.find(
+    (x) => x.title === "Fix sidebar thread grouping",
+  )!.id;
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Add to group…"));
+  await app.press("Add to group…");
+  await app.waitUntil(() => app.texts().includes("New group…"));
+  await app.press("New group…");
+  await app.waitUntil(() => app.texts().includes("Cancel"));
+  await app.type("label:Group name", "Trip");
+  await app.press("Add to group");
+  await app.waitUntil(() => storedThread(groupedId)?.group?.name === "Trip");
+  await app.waitUntil(() => app.texts().includes("Trip"));
+  // Collapse the group from its header.
+  await app.press("Trip");
+  await app.waitUntil(() => !app.texts().includes("Fix sidebar thread grouping"));
+  await app.press("Trip");
+  await app.waitUntil(() => app.texts().includes("Fix sidebar thread grouping"));
+  // Pin the whole group from its actions menu.
+  await app.press("Group actions for Trip");
+  await app.waitUntil(() => app.texts().includes("Pin group"));
+  await app.press("Pin group");
+  await app.waitUntil(() => storedThread(groupedId)?.pinned === true);
+  // Dissolve via the group menu + confirm dialog.
+  await app.press("Group actions for Trip");
+  await app.waitUntil(() => app.texts().includes("Ungroup threads"));
+  await app.press("Ungroup threads");
+  await app.waitUntil(() => app.texts().includes("Threads stay in their current lists."));
+  await app.press("Ungroup threads");
+  await app.waitUntil(() => storedThread(groupedId)?.group === undefined);
+});

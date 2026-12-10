@@ -64,6 +64,8 @@ export interface Thread {
   envMode?: "local" | "worktree";
   /** Linked worktree path for worktree threads (display style, ~/...), set once created. */
   workspacePath?: string;
+  /** Logical thread group (original ThreadGroup: embedded id+name snapshot). */
+  group?: { id: string; name: string };
   updatedAt: string;
   branch: string;
   model: string;

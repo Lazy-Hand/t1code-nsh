@@ -1850,3 +1850,48 @@ _version: 2
 "Which agent config to write to.":
   en: "Which agent config to write to."
   zh: "写入哪个智能体的配置。"
+"New thread in group":
+  en: "New thread in group"
+  zh: "在组内新建线程"
+"Unpin group":
+  en: "Unpin group"
+  zh: "取消置顶组"
+"Pin group":
+  en: "Pin group"
+  zh: "置顶组"
+"Reopen group":
+  en: "Reopen group"
+  zh: "重新打开组"
+"Settle group":
+  en: "Settle group"
+  zh: "落定组"
+"Rename group":
+  en: "Rename group"
+  zh: "重命名组"
+"Ungroup threads":
+  en: "Ungroup threads"
+  zh: "取消线程分组"
+"Group actions for %{name}":
+  en: "Group actions for %{name}"
+  zh: "%{name} 的组操作"
+"Remove from group":
+  en: "Remove from group"
+  zh: "移出组"
+"Move to group…":
+  en: "Move to group…"
+  zh: "移动到组…"
+"Add to group…":
+  en: "Add to group…"
+  zh: "添加到组…"
+"New group…":
+  en: "New group…"
+  zh: "新建组…"
+"Add to group":
+  en: "Add to group"
+  zh: "添加到组"
+"Group name":
+  en: "Group name"
+  zh: "组名称"
+"Threads stay in their current lists.":
+  en: "Threads stay in their current lists."
+  zh: "线程将保留在当前列表中。"

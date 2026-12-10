@@ -1,5 +1,6 @@
 import { Clipboard, colorScheme, Scroll, signal, Text, token, View } from "nsh";
-import { Button, ContextMenu, Input, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
+import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
+import { Menu as DesktopMenu } from "nsh/desktop";
 import type { Project, Thread } from "./data";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
@@ -69,6 +70,34 @@ function envTint(mode: string, isDev: boolean): string | undefined {
   return undefined;
 }
 
+export type SidebarBlock =
+  | { kind: "thread"; thread: Thread }
+  | { kind: "group"; group: { id: string; name: string }; members: Thread[] };
+
+/** Group members render adjacently at the first member's position
+ * (port of adjacentGroupMembers in client-runtime threadGroups.ts). */
+export function buildSidebarBlocks(threads: Thread[]): SidebarBlock[] {
+  const groups = new Map<string, Thread[]>();
+  for (const t of threads) {
+    if (!t.group) continue;
+    const members = groups.get(t.group.id);
+    if (members) members.push(t);
+    else groups.set(t.group.id, [t]);
+  }
+  if (!groups.size) return threads.map((thread) => ({ kind: "thread" as const, thread }));
+  const seen = new Set<string>();
+  const out: SidebarBlock[] = [];
+  for (const t of threads) {
+    if (!t.group) {
+      out.push({ kind: "thread", thread: t });
+    } else if (!seen.has(t.group.id)) {
+      seen.add(t.group.id);
+      out.push({ kind: "group", group: t.group, members: groups.get(t.group.id) ?? [] });
+    }
+  }
+  return out;
+}
+
 export function Sidebar(props: {
   projects: Project[];
   threads: Thread[];
@@ -92,6 +121,15 @@ export function Sidebar(props: {
   onRegenerateTitle: (id: string) => void;
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
+  collapsedGroupIds: string[];
+  onToggleGroup: (id: string) => void;
+  onSetThreadGroup: (id: string, group: { id: string; name: string } | null) => void;
+  onAddToGroupDialog: (threadId: string) => void;
+  onRenameGroupDialog: (group: { id: string; name: string }) => void;
+  onDissolveGroupDialog: (group: { id: string; name: string }) => void;
+  onPinGroup: (id: string, pinned: boolean) => void;
+  onSettleGroup: (id: string, settled: boolean) => void;
+  onNewThreadInGroup: (group: { id: string; name: string }, projectId: string) => void;
   envMode: string;
   groupingMode: string;
   envIsDev: boolean;
@@ -139,6 +177,139 @@ export function Sidebar(props: {
     const name = renameDraft().trim();
     if (name) props.onRenameThread(thread.id, name);
     editingId.set(null);
+  };
+  type GroupMenuDef = {
+    label: string;
+    icon: string;
+    onSelect: () => void;
+    submenu?: { label: string; onSelect: () => void }[];
+  };
+  const groupMenuDefs = (
+    group: { id: string; name: string },
+    members: Thread[],
+  ): GroupMenuDef[] => {
+    const allPinned = members.every((m) => m.pinned);
+    const allSettled = members.every((m) => m.settled);
+    return [
+      {
+        label: t("New thread in group"),
+        icon: "square-pen",
+        onSelect: () => {},
+        submenu: props.projects.map((p) => ({
+          label: p.name,
+          onSelect: () => props.onNewThreadInGroup(group, p.id),
+        })),
+      },
+      {
+        label: allPinned ? t("Unpin group") : t("Pin group"),
+        icon: "star",
+        onSelect: () => props.onPinGroup(group.id, !allPinned),
+      },
+      {
+        label: allSettled ? t("Reopen group") : t("Settle group"),
+        icon: "circle-check",
+        onSelect: () => props.onSettleGroup(group.id, !allSettled),
+      },
+      {
+        label: t("Rename group"),
+        icon: "square-pen",
+        onSelect: () => props.onRenameGroupDialog(group),
+      },
+      {
+        label: t("Ungroup threads"),
+        icon: "undo-2",
+        onSelect: () => props.onDissolveGroupDialog(group),
+      },
+    ];
+  };
+  const renderGroupBlock = (block: Extract<SidebarBlock, { kind: "group" }>) => {
+    const { group, members } = block;
+    const collapsed = props.collapsedGroupIds.includes(group.id);
+    const defs = groupMenuDefs(group, members);
+    const dotColor = members.some((m) => m.status === "waiting")
+      ? "#d97706"
+      : members.some((m) => m.unread)
+        ? token("success")
+        : members.some((m) => m.status === "running")
+          ? token("secondary-label")
+          : null;
+    const menuItemClass =
+      "flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent";
+    return (
+      <View class="gap-1">
+        <View
+          class="flex-row items-center gap-1.5 rounded-md px-2.5 h-9 hover:bg-sidebar-row-hover"
+          onPress={() => props.onToggleGroup(group.id)}
+          onContextMenu={(e) => {
+            void DesktopMenu.popup(
+              defs.map((d) =>
+                d.submenu
+                  ? { label: d.label, submenu: d.submenu }
+                  : { label: d.label, onSelect: d.onSelect },
+              ),
+              e.pagePosition,
+            );
+          }}
+        >
+          <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={14} />
+          <Icon name="folder-tree" size={14} color={token("secondary-label")} />
+          <Text class="flex-1 text-sm font-medium text-foreground">{group.name}</Text>
+          {dotColor ? (
+            <View
+              class="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: dotColor }}
+            />
+          ) : null}
+          <Text class="text-xs tabular-nums" style={{ color: token("secondary-label") }}>
+            {members.length}
+          </Text>
+          <Menu
+            trigger={
+              <View
+                class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+                accessibilityLabel={t("Group actions for %{name}", { name: group.name })}
+              >
+                <Icon name="ellipsis" size={14} />
+              </View>
+            }
+            popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+          >
+            {defs.map((d) =>
+              d.submenu ? (
+                <Submenu
+                  trigger={
+                    <View class={menuItemClass + " justify-between"}>
+                      <View class="flex-row items-center gap-2">
+                        <Icon name={d.icon} size={14} />
+                        <Text>{d.label}</Text>
+                      </View>
+                      <Icon name="chevron-right" size={14} />
+                    </View>
+                  }
+                  back={
+                    <View class={menuItemClass}>
+                      <Text>{t("Back")}</Text>
+                    </View>
+                  }
+                >
+                  {d.submenu.map((item) => (
+                    <MenuItem class={menuItemClass} onSelect={item.onSelect}>
+                      <Text>{item.label}</Text>
+                    </MenuItem>
+                  ))}
+                </Submenu>
+              ) : (
+                <MenuItem class={menuItemClass} onSelect={d.onSelect}>
+                  <Icon name={d.icon} size={14} />
+                  <Text>{d.label}</Text>
+                </MenuItem>
+              ),
+            )}
+          </Menu>
+        </View>
+        {collapsed ? null : members.map((m) => renderThreadRow(m))}
+      </View>
+    );
   };
   const renderThreadRow = (thread: Thread) => {
     const selected = thread.id === props.selectedId;
@@ -236,6 +407,34 @@ export function Sidebar(props: {
         trigger={rowView}
         popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
       >
+        {thread.group ? (
+          <MenuItem class={itemClass} onSelect={() => props.onSetThreadGroup(thread.id, null)}>
+            <Icon name="undo-2" size={14} />
+            <Text>{t("Remove from group")}</Text>
+          </MenuItem>
+        ) : null}
+        <Submenu
+          trigger={submenuTrigger(
+            thread.group ? t("Move to group…") : t("Add to group…"),
+            "folder-tree",
+          )}
+          back={backRow}
+        >
+          {[...new Map(props.threads.filter((x) => x.group?.id !== thread.group?.id).flatMap((x) => (x.group ? [[x.group.id, x.group] as const] : []))).values()]
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((g) => (
+              <MenuItem
+                class={itemClass}
+                onSelect={() => props.onSetThreadGroup(thread.id, g)}
+              >
+                <Text>{g.name}</Text>
+              </MenuItem>
+            ))}
+          <MenuSeparator class="my-1 h-px bg-border" />
+          <MenuItem class={itemClass} onSelect={() => props.onAddToGroupDialog(thread.id)}>
+            <Text>{t("New group…")}</Text>
+          </MenuItem>
+        </Submenu>
         <MenuItem class={itemClass} onSelect={() => props.onTogglePinThread(thread.id)}>
           <Icon name="star" size={14} />
           <Text>{thread.pinned ? t("Unpin thread") : t("Pin thread")}</Text>
@@ -397,9 +596,13 @@ export function Sidebar(props: {
       </View>
       <Scroll class="flex-1">
         <View class="px-2 pt-2 pb-2 gap-1">
-          {visibleThreads().map((thread) => renderThreadRow(thread))}
+          {buildSidebarBlocks(visibleThreads()).map((b) =>
+            b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+          )}
           {settledOpen()
-            ? settledThreads().map((thread) => renderThreadRow(thread))
+            ? buildSidebarBlocks(settledThreads()).map((b) =>
+              b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+            )
             : []}
         </View>
       </Scroll>

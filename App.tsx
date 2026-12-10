@@ -1,4 +1,4 @@
-import { appInfo, colorScheme, effect, locale, mount, Notifications, Scroll, signal, Sound, Text, View } from "nsh";
+import { appInfo, colorScheme, effect, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
 import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
@@ -592,6 +592,102 @@ function App() {
       ),
     );
     agentNote.set(t("Worktree created on %{branch}", { branch: created.branch }));
+  };  const setThreadGroup = (threadId: string, group: { id: string; name: string } | null) => {
+    threads.set(
+      threads().map((t) =>
+        t.id === threadId ? { ...t, group: group ?? undefined } : t,
+      ),
+    );
+  };
+  const renameGroup = (groupId: string, name: string) => {
+    threads.set(
+      threads().map((t) =>
+        t.group?.id === groupId ? { ...t, group: { id: groupId, name } } : t,
+      ),
+    );
+  };
+  const dissolveGroup = (groupId: string) => {
+    threads.set(
+      threads().map((t) => (t.group?.id === groupId ? { ...t, group: undefined } : t)),
+    );
+  };
+  const pinGroup = (groupId: string, pinned: boolean) => {
+    threads.set(
+      threads().map((t) =>
+        t.group?.id === groupId
+          ? { ...t, pinned, settled: pinned ? false : t.settled }
+          : t,
+      ),
+    );
+  };
+  const settleGroup = (groupId: string, settled: boolean) => {
+    threads.set(
+      threads().map((t) => (t.group?.id === groupId ? { ...t, settled } : t)),
+    );
+  };
+  const newThreadInGroup = (group: { id: string; name: string }, projectId: string) => {
+    const id = `t-new-${Date.now()}`;
+    const envMode =
+      projectSettings()[projectId]?.envMode ?? threadDefaults().envMode;
+    threads.set([
+      ...threads(),
+      {
+        id,
+        projectId,
+        envMode,
+        group,
+        title: "Untitled thread",
+        status: "idle",
+        updatedAt: "now",
+        branch: "main",
+        model: "opencode (demo)",
+        messages: [],
+      },
+    ]);
+    selectedId.set(id);
+  };
+  const collapsedGroups = signal<string[]>([]);
+  const toggleGroupCollapsed = (groupId: string) => {
+    const next = collapsedGroups().includes(groupId)
+      ? collapsedGroups().filter((x) => x !== groupId)
+      : [...collapsedGroups(), groupId];
+    collapsedGroups.set(next);
+    void Storage.setItem(
+      "t1code-nsh.sidebar-collapsed-groups.v1",
+      JSON.stringify(next),
+    ).catch(() => {});
+  };
+  const groupDialog = signal<{
+    kind: "add" | "rename" | "dissolve";
+    threadId?: string;
+    groupId?: string;
+  } | null>(null);
+  const groupDialogName = signal("");
+  const existingGroups = () => {
+    const byId = new Map<string, { id: string; name: string }>();
+    for (const t of threads()) {
+      if (t.group && !byId.has(t.group.id)) byId.set(t.group.id, t.group);
+    }
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const applyGroupDialog = () => {
+    const dlg = groupDialog();
+    if (!dlg) return;
+    if (dlg.kind === "dissolve" && dlg.groupId) {
+      dissolveGroup(dlg.groupId);
+    } else if (dlg.kind === "rename" && dlg.groupId) {
+      const name = groupDialogName().trim();
+      if (name) renameGroup(dlg.groupId, name);
+    } else if (dlg.kind === "add" && dlg.threadId) {
+      const name = groupDialogName().trim();
+      if (!name) return;
+      const existing = threads()
+        .map((t) => t.group)
+        .find((g) => g && g.name.toLowerCase() === name.toLowerCase());
+      const group = existing ?? { id: `g-${Date.now()}`, name };
+      setThreadGroup(dlg.threadId, group);
+    }
+    groupDialog.set(null);
   };  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
@@ -709,6 +805,15 @@ function App() {
     worktreeSettings.set(await loadWorktreeSettings());
     sourceControlSettings.set(await loadSourceControlSettings());
     threadDefaults.set(await loadThreadDefaults());
+    try {
+      const rawCollapsed = await Storage.getItem(
+        "t1code-nsh.sidebar-collapsed-groups.v1",
+      );
+      const parsed = rawCollapsed ? (JSON.parse(rawCollapsed) as unknown) : null;
+      if (Array.isArray(parsed)) {
+        collapsedGroups.set(parsed.filter((x): x is string => typeof x === "string"));
+      }
+    } catch {}
     // Startup auto-pull for projects that opted in (original runs at
     // startup and on the fetch interval; NSH: startup only).
     for (const proj of projects) {
@@ -1538,6 +1643,23 @@ function App() {
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
               draftThreadIds={Object.keys(drafts()).filter((id) => drafts()[id]?.trim())}
+              collapsedGroupIds={collapsedGroups()}
+              onToggleGroup={toggleGroupCollapsed}
+              onSetThreadGroup={setThreadGroup}
+              onAddToGroupDialog={(threadId) => {
+                groupDialogName.set("");
+                groupDialog.set({ kind: "add", threadId });
+              }}
+              onRenameGroupDialog={(g) => {
+                groupDialogName.set(g.name);
+                groupDialog.set({ kind: "rename", groupId: g.id });
+              }}
+              onDissolveGroupDialog={(g) => {
+                groupDialog.set({ kind: "dissolve", groupId: g.id });
+              }}
+              onPinGroup={pinGroup}
+              onSettleGroup={settleGroup}
+              onNewThreadInGroup={newThreadInGroup}
               onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
               onAddProject={() => openSettingsAt("projects")}
               onOpenBots={() => openSettingsAt("bots")}
@@ -1922,6 +2044,99 @@ function App() {
                 >
                   <Text class="text-sm text-primary-foreground">
                     {t("Create pull request")}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {groupDialog() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[480px] max-w-[94%] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Icon name="folder-tree" size={15} />
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {groupDialog()!.kind === "rename"
+                  ? t("Rename group")
+                  : groupDialog()!.kind === "dissolve"
+                    ? t("Ungroup threads")
+                    : t("Add to group")}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => groupDialog.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <View class="px-4 py-3 gap-3">
+              {groupDialog()!.kind === "dissolve" ? (
+                <Text class="text-sm text-muted-foreground">
+                  {t("Threads stay in their current lists.")}
+                </Text>
+              ) : (
+                <View class="gap-2">
+                  <Input
+                    value={groupDialogName()}
+                    onChange={(e) => groupDialogName.set(e.value)}
+                    onSubmit={() => applyGroupDialog()}
+                    placeholder={t("Group name")}
+                    accessibilityLabel={t("Group name")}
+                    class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                  {groupDialog()!.kind === "add"
+                    ? existingGroups()
+                        .filter((g) =>
+                          g.name
+                            .toLowerCase()
+                            .includes(groupDialogName().trim().toLowerCase()),
+                        )
+                        .map((g) => (
+                          <Button
+                            class="flex-row items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent"
+                            accessibilityLabel={g.name}
+                            onPress={() => {
+                              setThreadGroup(groupDialog()!.threadId!, g);
+                              groupDialog.set(null);
+                            }}
+                          >
+                            <Icon name="folder-tree" size={14} />
+                            <Text class="text-sm text-foreground">{g.name}</Text>
+                          </Button>
+                        ))
+                    : null}
+                </View>
+              )}
+              <View class="flex-row items-center gap-2 justify-end">
+                <Button
+                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Cancel")}
+                  onPress={() => groupDialog.set(null)}
+                >
+                  <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  accessibilityLabel={
+                    groupDialog()!.kind === "dissolve"
+                      ? t("Ungroup threads")
+                      : groupDialog()!.kind === "rename"
+                        ? t("Save")
+                        : t("Add to group")
+                  }
+                  onPress={() => applyGroupDialog()}
+                >
+                  <Text class="text-sm text-primary-foreground">
+                    {groupDialog()!.kind === "dissolve"
+                      ? t("Ungroup threads")
+                      : groupDialog()!.kind === "rename"
+                        ? t("Save")
+                        : t("Add to group")}
                   </Text>
                 </Button>
               </View>

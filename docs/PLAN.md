@@ -1106,3 +1106,35 @@ streaming verified by the user via nsh run.
   args splitting); UI test renders the page against this host's
   real configs (discovery found Grok Build + OpenCode servers
   live in the test run) and opens the add form.
+- Follow-up (sidebar logical groups): NSH now has the original's
+  thread groups (sources first: contracts ThreadGroup {id,name}
+  embedded on the thread, client-runtime threadGroups.ts
+  adjacentGroupMembers placement, SidebarThreadGroup header +
+  group menu, ThreadGroupDialog add/rename/dissolve flows,
+  threadActionMenu group items; then NSH docs elements/menu.md
+  drawn ContextMenu/Submenu, already read in the sidebar pass).
+  Model: Thread.group?: {id,name} persisted with the thread (no
+  separate registry — groups derive from threads like the
+  original); group rename/dissolve rewrite all members; Pin/
+  Settle group fan out to members (pinning clears settled,
+  mirroring the original promotion rule). Rendering: exported
+  pure buildSidebarBlocks pulls each group's members adjacent at
+  the first member's position under a collapsible header
+  (chevron, folder-tree icon, status dot from member states,
+  count, actions menu with New thread in group per-project
+  submenu / Pin / Settle / Rename / Ungroup, also on right-click
+  via Menu.popup); collapsed ids persist in Storage. Settled
+  groups collect in the Settled shelf (all members settled),
+  partially settled groups show their settled members in the
+  shelf and the rest in the main list. Thread menu gains the
+  Add/Move to group submenu (existing groups by name + New
+  group...) and Remove from group; the App-level group dialog
+  handles add (typing an existing name joins it, quick list),
+  rename and dissolve ("Threads stay in their current lists.").
+  Deviations: no snooze/wake (group or thread), no bulk
+  selection actions, no drag reorder of groups/threads, no
+  multi-environment destinations (projects only), no group
+  diffs display, collapse is instant (no animation), header dot
+  simplified. Verified: nsh check green; pure blocks test +
+  UI flow test (add via dialog, collapse/expand from header,
+  pin group, dissolve) green; full suite green.
