@@ -1,7 +1,8 @@
-import { Scroll, signal, Text, View, type JSX } from "nsh";
+import { effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { Icon } from "./Icon";
+import { fetchModelCatalog, type ModelCatalog } from "./agent";
 import {
   ACCENTS,
   type AppearanceSettings,
@@ -14,6 +15,11 @@ import {
   type TranslationKey,
 } from "./i18n";
 import type { GeneralSettings, NotificationMode } from "./persistence";
+
+const SWITCH_TRACK =
+  "w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary";
+const SWITCH_THUMB =
+  "size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform";
 
 interface NavEntry {
   id: string;
@@ -282,6 +288,29 @@ const NOTIFICATION_MODE_KEYS: Record<NotificationMode, TranslationKey> = {
 function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
   const permMsg = signal<string | null>(null);
+  const followDesc = () =>
+    props.general.sendShortcut === "mod-enter-multiline"
+      ? t(
+          "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message.",
+          { modifier: "⌘" },
+        )
+      : props.general.sendShortcut === "mod-enter"
+        ? t(
+            "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Shift + Enter to do the opposite for one message.",
+            { modifier: "⌘" },
+          )
+        : t(
+            "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message.",
+            { modifier: "⌘" },
+          );
+  const providersCat = signal<ModelCatalog | null>(null);
+  effect(() => {
+    if (section() === "providers" && !providersCat()) {
+      void fetchModelCatalog()
+        .then((c) => providersCat.set(c))
+        .catch(() => {});
+    }
+  });
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
@@ -472,6 +501,103 @@ function SettingsContent(props: SettingsContentProps) {
                   </SettingRow>
                 </View>
               </View>
+
+            </View>
+          ) : section() === "chat" ? (
+            <View class="gap-8">
+              <View class="gap-3">
+                <Text class="text-base font-semibold text-foreground">
+                  {t("Composer")}
+                </Text>
+                <View class="border border-border rounded-xl px-4">
+                  <SettingRow
+                    first
+                    label={t("Rich text composer")}
+                    description={t("Show formatted Markdown as you type.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.composerRichTextEnabled}
+                        accessibilityLabel={t("Rich text composer")}
+                        onChange={(e) =>
+                          props.onGeneralChange({
+                            composerRichTextEnabled: e.checked,
+                          })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Send shortcut")}
+                    description={t(
+                      "Choose when Enter sends a prompt or inserts a new line",
+                    )}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.sendShortcut === "mod-enter"
+                              ? t("⌘ + Enter always")
+                              : props.general.sendShortcut === "mod-enter-multiline"
+                                ? t("⌘ + Enter for multiline prompts")
+                                : t("Enter")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.sendShortcut}
+                      onChange={(e) => {
+                        if (
+                          e.value === "enter" ||
+                          e.value === "mod-enter" ||
+                          e.value === "mod-enter-multiline"
+                        ) {
+                          props.onGeneralChange({ sendShortcut: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "enter", title: t("Enter") },
+                        {
+                          value: "mod-enter-multiline",
+                          title: t("⌘ + Enter for multiline prompts"),
+                        },
+                        { value: "mod-enter", title: t("⌘ + Enter always") },
+                      ]}
+                      accessibilityLabel={t("Send shortcut")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Show skills in slash menu")}
+                    description={t(
+                      "Also include skills in the / command menu. Skills always appear when you type $.",
+                    )}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.showSkillsInSlashMenu}
+                        accessibilityLabel={t("Show skills in slash menu")}
+                        onChange={(e) =>
+                          props.onGeneralChange({
+                            showSkillsInSlashMenu: e.checked,
+                          })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
               <View class="gap-3">
                 <Text class="text-base font-semibold text-foreground">
                   {t("Follow-ups")}
@@ -480,9 +606,7 @@ function SettingsContent(props: SettingsContentProps) {
                   <SettingRow
                     first
                     label={t("Follow-up behavior")}
-                    description={t(
-                      "Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message.",
-                    )}
+                    description={followDesc()}
                   >
                     <Select
                       class="w-full"
@@ -519,6 +643,185 @@ function SettingsContent(props: SettingsContentProps) {
                   </SettingRow>
                 </View>
               </View>
+            </View>
+          ) : section() === "diffs" ? (
+            <View class="border border-border rounded-xl px-4">
+              <SettingRow
+                first
+                label={t("Diff layout")}
+                description={t(
+                  "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
+                )}
+              >
+                <Select
+                  class="w-full"
+                  placement="bottom"
+                  align="end"
+                  cover={false}
+                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                  listClass="max-h-[320px]"
+                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                  trigger={
+                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                      <Text class="flex-1 text-sm text-foreground">
+                        {props.general.diffLayout === "split"
+                          ? t("Split")
+                          : t("Stacked")}
+                      </Text>
+                      <Icon name="chevron-down" size={14} />
+                    </View>
+                  }
+                  value={props.general.diffLayout}
+                  onChange={(e) => {
+                    if (e.value === "stacked" || e.value === "split") {
+                      props.onGeneralChange({ diffLayout: e.value });
+                    }
+                  }}
+                  items={[
+                    { value: "stacked", title: t("Stacked") },
+                    { value: "split", title: t("Split") },
+                  ]}
+                  accessibilityLabel={t("Diff layout")}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Hide whitespace changes by default")}
+                description={t(
+                  "Set whether the diff panel ignores whitespace-only edits by default.",
+                )}
+              >
+                <View class="flex-row justify-end">
+                  <Switch
+                    trackClass={SWITCH_TRACK}
+                    thumbClass={SWITCH_THUMB}
+                    checked={props.general.diffIgnoreWhitespace}
+                    accessibilityLabel={t("Hide whitespace changes by default")}
+                    onChange={(e) =>
+                      props.onGeneralChange({
+                        diffIgnoreWhitespace: e.checked,
+                      })
+                    }
+                  />
+                </View>
+              </SettingRow>
+              <SettingRow
+                label={t("Default diff file state")}
+                description={t(
+                  "Start with files expanded or collapsed when opening diffs or a pull request's Code tab.",
+                )}
+              >
+                <Select
+                  class="w-full"
+                  placement="bottom"
+                  align="end"
+                  cover={false}
+                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                  listClass="max-h-[320px]"
+                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                  trigger={
+                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                      <Text class="flex-1 text-sm text-foreground">
+                        {props.general.diffFilesCollapsed
+                          ? t("Collapsed")
+                          : t("Expanded")}
+                      </Text>
+                      <Icon name="chevron-down" size={14} />
+                    </View>
+                  }
+                  value={props.general.diffFilesCollapsed ? "collapsed" : "expanded"}
+                  onChange={(e) => {
+                    if (e.value === "expanded" || e.value === "collapsed") {
+                      props.onGeneralChange({
+                        diffFilesCollapsed: e.value === "collapsed",
+                      });
+                    }
+                  }}
+                  items={[
+                    { value: "expanded", title: t("Expanded") },
+                    { value: "collapsed", title: t("Collapsed") },
+                  ]}
+                  accessibilityLabel={t("Default diff file state")}
+                />
+              </SettingRow>
+              <SettingRow label={t("Diff colors")} description="">
+                <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
+                  <SegmentedOption
+                    label={t("Red-green")}
+                    small
+                    selected={props.settings.diffColorScheme === "red-green"}
+                    onPress={() => set({ diffColorScheme: "red-green" })}
+                  />
+                  <SegmentedOption
+                    label={t("Blue-orange")}
+                    small
+                    selected={props.settings.diffColorScheme === "blue-orange"}
+                    onPress={() => set({ diffColorScheme: "blue-orange" })}
+                  />
+                </View>
+              </SettingRow>
+            </View>
+          ) : section() === "providers" ? (
+            <View class="gap-3">
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1 text-base font-semibold text-foreground">
+                  {t("Providers")}
+                </Text>
+                <Button
+                  class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
+                  accessibilityLabel={t("Refresh")}
+                  onPress={() => {
+                    providersCat.set(null);
+                    void fetchModelCatalog({ refresh: true })
+                      .then((c) => providersCat.set(c))
+                      .catch(() => {});
+                  }}
+                >
+                  <Icon name="rotate-cw" size={13} />
+                  <Text class="text-xs text-foreground">{t("Refresh")}</Text>
+                </Button>
+              </View>
+              {providersCat() ? (
+                <View class="border border-border rounded-xl px-4">
+                  {providersCat()!.providers.map((p, i) => (
+                    <View
+                      class={`flex-row items-center gap-2.5 py-3 ${i > 0 ? "border-t border-border/60" : ""}`}
+                    >
+                      <View class="size-6 items-center justify-center rounded-md bg-muted shrink-0">
+                        <Text class="text-[11px] font-bold text-muted-foreground">
+                          {p.name.slice(0, 1)}
+                        </Text>
+                      </View>
+                      <Text class="flex-1 text-sm font-medium text-foreground">
+                        {p.name}
+                      </Text>
+                      {providersCat()!.defaults[p.id] ? (
+                        <Text class="text-xs text-muted-foreground">
+                          {providersCat()!.defaults[p.id]}
+                        </Text>
+                      ) : null}
+                      <Text class="text-xs text-muted-foreground tabular-nums">
+                        {t("%{count} models", { count: p.models.length })}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <Text class="text-sm text-muted-foreground">
+                  {t("Loading models…")}
+                </Text>
+              )}
+              {providersCat()?.offline ? (
+                <Text class="text-xs text-muted-foreground">
+                  {t(
+                    "Server unavailable — replay models work offline.%{reasonSuffix}",
+                    {
+                      reasonSuffix: providersCat()!.offlineReason
+                        ? ` (${providersCat()!.offlineReason})`
+                        : "",
+                    },
+                  )}
+                </Text>
+              ) : null}
             </View>
           ) : section() === "appearance" ? (
             <View class="gap-8">

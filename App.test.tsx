@@ -518,6 +518,12 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     inAppNotificationsEnabled: false,
     sidebarProjectGroupingMode: "repository",
     followUpBehavior: "steer",
+    sendShortcut: "enter",
+    composerRichTextEnabled: true,
+    showSkillsInSlashMenu: true,
+    diffLayout: "stacked",
+    diffIgnoreWhitespace: true,
+    diffFilesCollapsed: true,
   });
   expect(
     parseGeneralSettings(
@@ -532,6 +538,12 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     inAppNotificationsEnabled: true,
     sidebarProjectGroupingMode: "separate",
     followUpBehavior: "steer",
+    sendShortcut: "enter",
+    composerRichTextEnabled: true,
+    showSkillsInSlashMenu: true,
+    diffLayout: "stacked",
+    diffIgnoreWhitespace: true,
+    diffFilesCollapsed: true,
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
@@ -930,4 +942,49 @@ test("queue mode holds follow-up until turn ends, then drains", async () => {
     { timeout: 20000 },
   );
   await app.press("Approve");
+});
+
+test("chat settings send shortcut persists; providers page lists catalog", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Chat >> nth=0");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Send shortcut")));
+  try {
+    await app.press("label:Send shortcut");
+  } catch {
+    await app.press("Enter");
+  }
+  await app.press("⌘ + Enter always");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.general.v1"] ?? "").includes("mod-enter"),
+  );
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Replay (dev)")));
+});
+
+test("mod-enter send shortcut: plain Enter does not send, Cmd+Enter sends", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ sendShortcut: "mod-enter" }),
+    },
+  });
+  await app.type(
+    "Ask anything. @ files, $ skills, / commands",
+    "via mod enter",
+  );
+  await app.submit("id:composer-input");
+  await app.press("Toggle thread details");
+  await app.press("Toggle thread details");
+  expect(app.texts().some((t) => t.includes("Demo reply"))).toBe(false);
+  await app.type("id:composer-input", "");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(
+    () =>
+      app.texts().some((t) => t.includes("Demo reply")) ||
+      app.texts().some((t) => t.startsWith("OpenCode unavailable")),
+    { timeout: 20000 },
+  );
+  expect(app.texts().join(" ").includes("via mod")).toBe(true);
 });

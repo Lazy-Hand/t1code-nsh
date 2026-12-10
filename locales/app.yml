@@ -734,3 +734,75 @@ _version: 2
 "Remove queued message":
   en: "Remove queued message"
   zh: "移除排队消息"
+"Composer":
+  en: "Composer"
+  zh: "输入框"
+"Rich text composer":
+  en: "Rich text composer"
+  zh: "富文本输入框"
+"Show formatted Markdown as you type.":
+  en: "Show formatted Markdown as you type."
+  zh: "输入时显示 Markdown 格式效果。"
+"Send shortcut":
+  en: "Send shortcut"
+  zh: "发送快捷键"
+"Enter":
+  en: "Enter"
+  zh: "回车"
+"⌘ + Enter always":
+  en: "⌘ + Enter always"
+  zh: "⌘ + 回车始终发送"
+"⌘ + Enter for multiline prompts":
+  en: "⌘ + Enter for multiline prompts"
+  zh: "多行提示时按 ⌘ + Enter 发送"
+"Choose when Enter sends a prompt or inserts a new line":
+  en: "Choose when Enter sends a prompt or inserts a new line"
+  zh: "选择 Enter 是发送提示词还是插入换行"
+"Show skills in slash menu":
+  en: "Show skills in slash menu"
+  zh: "在斜杠菜单中显示技能"
+"Also include skills in the / command menu. Skills always appear when you type $.":
+  en: "Also include skills in the / command menu. Skills always appear when you type $."
+  zh: "在 / 命令菜单中也显示技能。输入 $ 时始终会显示技能。"
+"Diff layout":
+  en: "Diff layout"
+  zh: "差异布局"
+"Stacked":
+  en: "Stacked"
+  zh: "上下排列"
+"Split":
+  en: "Split"
+  zh: "并排"
+"Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.":
+  en: "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too."
+  zh: "以上下堆叠或左右并排方式显示差异。差异工具栏中的切换按钮也会修改此设置。"
+"Hide whitespace changes by default":
+  en: "Hide whitespace changes by default"
+  zh: "默认隐藏空白字符改动"
+"Set whether the diff panel ignores whitespace-only edits by default.":
+  en: "Set whether the diff panel ignores whitespace-only edits by default."
+  zh: "设置差异面板是否默认忽略仅涉及空白字符的改动。"
+"Default diff file state":
+  en: "Default diff file state"
+  zh: "差异文件默认状态"
+"Start with files expanded or collapsed when opening diffs or a pull request's Code tab.":
+  en: "Start with files expanded or collapsed when opening diffs or a pull request's Code tab."
+  zh: "打开差异或 pull request 的“代码”标签页时，文件默认展开还是折叠。"
+"Expanded":
+  en: "Expanded"
+  zh: "展开"
+"Collapsed":
+  en: "Collapsed"
+  zh: "折叠"
+"%{count} models":
+  en: "%{count} models"
+  zh: "%{count} 个模型"
+"Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message.":
+  en: "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message."
+  zh: "追问消息排队等待当前运行结束，或转向当前运行。按 %{modifier} + Enter 可对单条消息做相反操作。"
+"Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Shift + Enter to do the opposite for one message.":
+  en: "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Shift + Enter to do the opposite for one message."
+  zh: "追问消息排队等待当前运行结束，或转向当前运行。按 %{modifier} + Shift + Enter 可对单条消息做相反操作。"
+"Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message.":
+  en: "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message."
+  zh: "追问消息排队等待当前运行结束，或转向当前运行。单行提示按 %{modifier} + Enter、多行提示按 %{modifier} + Shift + Enter 可对单条消息做相反操作。"

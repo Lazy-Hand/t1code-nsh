@@ -407,3 +407,34 @@ streaming verified by the user via nsh run.
   queue. Deviations: Cmd+Enter flip not wired (NSH button/
   submit events carry no modifiers); steer runs a second
   concurrent stream loop rather than true in-run steering.
+  Follow-up (settings Chat/Diffs/Providers): Chat page
+  added — Composer section (rich-text toggle, send-
+  shortcut select enter/mod-enter/mod-enter-multiline,
+  show-skills-in-slash-menu switch) and Follow-ups moved
+  from General (description varies by sendShortcut per
+  original templates). Sources: original
+  SettingsPanels.tsx + contracts settings.ts defaults +
+  composer-logic.ts composerRequiresModifier (mod-enter
+  always requires the modifier; mod-enter-multiline only
+  for multiline drafts; Shift+Enter never sends). NSH:
+  Input.onKeyPress carries no modifiers (docs "Forms and
+  the keyboard"), so Cmd+Enter goes through keymap.bind
+  (docs nsh module, "keyboard shortcuts") with
+  when:"always" (default suppresses it while the input
+  owns Enter) scoped by composer focus; submitBehavior
+  switches submit/newline per mode + draft. Skills join
+  the / menu when the switch is on ($ menu unchanged).
+  Diffs page: layout (stacked->DiffLayout "unified",
+  split->"split"), hide-whitespace default, default file
+  state (collapsed<->expandAll), diff colors reusing the
+  appearance diffColorScheme — all passed to DiffView.
+  Providers page (read-only subset; original manages
+  instances/auth): connected providers from the model
+  catalog (initial letter, name, default model, model
+  count) with Refresh (fetchModelCatalog cache bypass)
+  and offline reason line. Deviations: rich-text toggle
+  is stored-only (NSH composer is a plain Input; no
+  formatted-Markdown rendering while typing); Cmd-flip
+  for follow-ups still not wired (description text is
+  the original's); Providers has no instance/auth
+  management.

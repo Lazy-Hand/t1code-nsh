@@ -932,6 +932,8 @@ function App() {
                   }
                 }}
                 slashCommands={slashData().commands}
+                sendShortcut={general().sendShortcut}
+                showSkillsInSlashMenu={general().showSkillsInSlashMenu}
                 skills={slashData().skills}
                 onStop={() => {
                   stopMarks.add(selected().id);
@@ -1012,6 +1014,9 @@ function App() {
               terminalFontSize={resolveFonts(appearance()).terminalSize}
               htmlPreviewMaxWidth={HTML_PREVIEW_WIDTH_PX[appearance().htmlPreviewWidth]}
               diffColorScheme={appearance().diffColorScheme}
+              diffLayout={general().diffLayout === "split" ? "split" : "unified"}
+              diffIgnoreWhitespace={general().diffIgnoreWhitespace}
+              diffExpandAll={!general().diffFilesCollapsed}
               cwd={selected().projectId ? (projects.find((p) => p.id === selected().projectId)?.path ?? "") : ""}
               onClose={() => columnOpen.set(false)}
             />

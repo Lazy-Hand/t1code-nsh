@@ -115,6 +115,9 @@ export function RightColumn(props: {
   htmlPreviewMaxWidth?: number;
   diffColorScheme: string;
   cwd?: string;
+  diffLayout?: "split" | "unified";
+  diffIgnoreWhitespace?: boolean;
+  diffExpandAll?: boolean;
 }) {
   return (
     <View class="flex-1 bg-background">
@@ -215,6 +218,9 @@ export function RightColumn(props: {
               fontFamily={props.codeFontFamily}
               fontSize={props.codeFontSize}
               softWrap={props.wordWrap}
+              layout={props.diffLayout}
+              ignoreWhitespace={props.diffIgnoreWhitespace}
+              expandAll={props.diffExpandAll}
               styles={
                 props.diffColorScheme === "blue-orange"
                   ? colorScheme() === "dark"

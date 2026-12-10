@@ -1,6 +1,7 @@
 import {
   Clipboard,
   effect,
+  keymap,
   List,
   Picker,
   signal,
@@ -26,6 +27,7 @@ import {
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
+import type { SendShortcut } from "./persistence";
 
 function IconButton(props: {
   icon: string;
@@ -205,6 +207,8 @@ export function ThreadView(props: {
   onAttachmentsChange: (list: AttachmentInput[]) => void;
   files: string[];
   slashCommands: SlashCommand[];
+  sendShortcut: SendShortcut;
+  showSkillsInSlashMenu: boolean;
   skills: SkillEntry[];
   onStop: () => void;
   modelLabel: string;
@@ -305,6 +309,17 @@ export function ThreadView(props: {
           .filter((c) => c.name.toLowerCase().includes(q))
           .slice(0, 8);
   };
+  const slashSkillMatches = (): SkillEntry[] => {
+    if (!props.showSkillsInSlashMenu) return [];
+    const q = slashOf();
+    if (q === null) return [];
+    return props.skills
+      .filter(
+        (s) =>
+          s.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q),
+      )
+      .slice(0, 8);
+  };
   const skillOf = (): string | null => {
     const m = /(?:^|\s)\$([^\s$]*)$/.exec(props.draft);
     return m ? m[1] : null;
@@ -332,6 +347,10 @@ export function ThreadView(props: {
       props.onDraftChange("/" + slashMatches()[0].name + " ");
       return;
     }
+    if (slashOf() !== null && slashSkillMatches().length) {
+      insertSkill(slashSkillMatches()[0].id);
+      return;
+    }
     if (skillOf() !== null && skillMatches().length) {
       insertSkill(skillMatches()[0].id);
       return;
@@ -349,6 +368,19 @@ export function ThreadView(props: {
     props.onDraftChange("");
     props.onSend(text, flip);
   };
+  // Send-shortcut setting (original composer-logic.ts): plain Enter submits
+  // unless the mode requires the platform modifier (always for mod-enter,
+  // only for multiline drafts in mod-enter-multiline); Cmd+Enter always
+  // submits. NSH Input.onKeyPress carries no modifiers (docs: forms and
+  // keyboard), so ⌘+Enter goes through keymap, scoped to composer focus.
+  const composerFocused = signal(false);
+  keymap.bind(
+    "mod+enter",
+    () => {
+      if (composerFocused()) send();
+    },
+    { when: "always" },
+  );
   // NOTE: no consts derived from props here. NSH components run once;
   // read props.* directly at each JSX use site so updates follow along.
   return (
@@ -680,7 +712,8 @@ export function ThreadView(props: {
           class="w-full self-center gap-2"
           style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
         >
-          {slashOf() !== null && slashMatches().length ? (
+          {slashOf() !== null &&
+          (slashMatches().length || slashSkillMatches().length) ? (
             <View
               style={{
                 position: "absolute",
@@ -703,6 +736,22 @@ export function ThreadView(props: {
                     {c.description ? (
                       <Text class="flex-1 text-xs text-muted-foreground">
                         {c.description}
+                      </Text>
+                    ) : null}
+                  </Button>
+                ))}
+                {slashSkillMatches().map((s) => (
+                  <Button
+                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    accessibilityLabel={"$" + s.id}
+                    onPress={() => insertSkill(s.id)}
+                  >
+                    <Text class="text-sm font-medium text-foreground">
+                      {"$" + s.id}
+                    </Text>
+                    {s.description ? (
+                      <Text class="flex-1 text-xs text-muted-foreground">
+                        {s.description}
                       </Text>
                     ) : null}
                   </Button>
@@ -838,7 +887,15 @@ export function ThreadView(props: {
               value={props.draft}
               onChange={(e) => props.onDraftChange(e.value)}
               onSubmit={() => send()}
-              submitBehavior="submit"
+              onFocus={() => composerFocused.set(true)}
+              onBlur={() => composerFocused.set(false)}
+              submitBehavior={
+                props.sendShortcut === "mod-enter" ||
+                (props.sendShortcut === "mod-enter-multiline" &&
+                  /[\r\n]/.test(props.draft))
+                  ? "newline"
+                  : "submit"
+              }
               multiline
               placeholder={t("Ask anything. @ files, $ skills, / commands")}
               class="text-[15px] min-h-7"

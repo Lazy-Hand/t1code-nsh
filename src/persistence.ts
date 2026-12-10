@@ -158,11 +158,19 @@ export type SidebarProjectGroupingMode =
   | "repository_path"
   | "separate";
 
+export type SendShortcut = "enter" | "mod-enter" | "mod-enter-multiline";
+
 export interface GeneralSettings {
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
   followUpBehavior: "queue" | "steer";
+  sendShortcut: SendShortcut;
+  composerRichTextEnabled: boolean;
+  showSkillsInSlashMenu: boolean;
+  diffLayout: "stacked" | "split";
+  diffIgnoreWhitespace: boolean;
+  diffFilesCollapsed: boolean;
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
@@ -170,6 +178,12 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
   followUpBehavior: "steer",
+  sendShortcut: "enter",
+  composerRichTextEnabled: true,
+  showSkillsInSlashMenu: true,
+  diffLayout: "stacked",
+  diffIgnoreWhitespace: true,
+  diffFilesCollapsed: true,
 };
 
 export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
@@ -192,6 +206,16 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
           ? grouping
           : "repository",
       followUpBehavior: data?.followUpBehavior === "queue" ? "queue" : "steer",
+      sendShortcut:
+        data?.sendShortcut === "mod-enter" ||
+        data?.sendShortcut === "mod-enter-multiline"
+          ? data.sendShortcut
+          : "enter",
+      composerRichTextEnabled: data?.composerRichTextEnabled !== false,
+      showSkillsInSlashMenu: data?.showSkillsInSlashMenu !== false,
+      diffLayout: data?.diffLayout === "split" ? "split" : "stacked",
+      diffIgnoreWhitespace: data?.diffIgnoreWhitespace !== false,
+      diffFilesCollapsed: data?.diffFilesCollapsed !== false,
     };
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };

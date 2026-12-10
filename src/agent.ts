@@ -916,7 +916,10 @@ async function saveCatalogCache(catalog: ModelCatalog): Promise<void> {
 
 let cachedCatalog: ModelCatalog | null = null;
 
-export async function fetchModelCatalog(): Promise<ModelCatalog> {
+export async function fetchModelCatalog(opts?: {
+  refresh?: boolean;
+}): Promise<ModelCatalog> {
+  if (opts?.refresh) cachedCatalog = null;
   if (cachedCatalog) return cachedCatalog;
   try {
     const availabilityNow = await ensureOpenCode();
