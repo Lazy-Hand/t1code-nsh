@@ -2432,9 +2432,9 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   const storedBots = () => JSON.parse(app.storage()[BOTS_KEY] ?? "[]");
   const storedThreads = () => JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
   await app.press("Settings");
-  await app.press("Bots >> nth=1");
+  await app.press("Bots >> nth=2");
   await app.waitUntil(() => app.texts().includes("No bots yet"));
-  await app.press("New bot");
+  await app.press("New bot >> nth=1");
   await app.waitUntil(() => app.texts().includes("Template"));
   await app.paste("label:Name", { text: "Ada Lovelace" });
   await app.press("Create bot");

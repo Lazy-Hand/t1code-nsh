@@ -772,10 +772,10 @@ export function Sidebar(props: {
           {buildSidebarBlocks(visibleThreads()).map((b) =>
             b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
           )}
-          {props.bots.length ? (
-            <View class="pt-2">
+          <View class="pt-2">
+            <View class="flex-row items-center">
               <Button
-                class="h-7 w-full flex-row items-center gap-1.5 px-1 hover:bg-sidebar-row-hover rounded-md"
+                class="h-7 flex-1 flex-row items-center gap-1.5 px-1 hover:bg-sidebar-row-hover rounded-md"
                 accessibilityLabel={t("Bots")}
                 onPress={() => botsOpen.set(!botsOpen())}
               >
@@ -785,9 +785,22 @@ export function Sidebar(props: {
                   {props.bots.length}
                 </Text>
               </Button>
-              {botsOpen() ? props.bots.map((bot) => renderBotRow(bot)) : []}
+              <Button
+                class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+                accessibilityLabel={t("New bot")}
+                onPress={() => props.onOpenBots()}
+              >
+                <Icon name="plus" size={14} />
+              </Button>
             </View>
-          ) : null}
+            {botsOpen()
+              ? props.bots.length
+                ? props.bots.map((bot) => renderBotRow(bot))
+                : (
+                    <Text class="px-2 py-1 text-xs text-muted-foreground">{t("No bots yet")}</Text>
+                  )
+              : []}
+          </View>
           {snoozedOpen()
             ? buildSidebarBlocks(snoozedThreads()).map((b) =>
                 b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),

@@ -1348,3 +1348,9 @@ streaming verified by the user via nsh run.
   ssh args, simulator output parse); UI tests for secret
   provider creation + reveal, SSH host creation + local
   simulators section, connections/access rendering.
+- Fix (bots sidebar section always mounted): the Bots section
+  only rendered with at least one bot, so on a fresh profile
+  the sidebar looked unwired. It now always renders (header +
+  count + New bot button opening Bots settings, No bots yet
+  row when empty), matching SidebarBotsSection, which renders
+  whenever the environment is bot-capable.
