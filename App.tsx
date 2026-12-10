@@ -51,7 +51,22 @@ import {
   savePersisted,
   type GeneralSettings,
   type ModelPrefs,
+  DEFAULT_SOURCE_CONTROL_SETTINGS,
+  DEFAULT_WORKTREE_SETTINGS,
+  defaultProjectDefaults,
+  loadProjectSettings,
+  loadSourceControlSettings,
+  loadWorktreeSettings,
+  saveProjectSettings,
+  saveSourceControlSettings,
+  saveWorktreeSettings,
+  type ProjectAction,
+  type ProjectDefaults,
+  type ProjectSettingsMap,
+  type SourceControlSettings,
+  type WorktreeSettings,
 } from "./src/persistence";
+import { TerminalPane } from "./src/TerminalPane";
 import { SettingsView } from "./src/SettingsView";
 import {
   languageSetting,
@@ -179,7 +194,45 @@ function App() {
         launchArgs: i.launchArgs,
         agentId: i.agentId,
       }));
-  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
+  const projectSettings = signal<ProjectSettingsMap>({});
+  const updateProject = (projectId: string, patch: Partial<ProjectDefaults>) => {
+    const next = {
+      ...projectSettings(),
+      [projectId]: { ...(projectSettings()[projectId] ?? defaultProjectDefaults()), ...patch },
+    };
+    projectSettings.set(next);
+    void saveProjectSettings(next);
+  };
+  const worktreeSettings = signal<WorktreeSettings>({ ...DEFAULT_WORKTREE_SETTINGS });
+  const updateWorktree = (patch: Partial<WorktreeSettings>) => {
+    const next = { ...worktreeSettings(), ...patch };
+    worktreeSettings.set(next);
+    void saveWorktreeSettings(next);
+  };
+  const sourceControlSettings = signal<SourceControlSettings>({
+    ...DEFAULT_SOURCE_CONTROL_SETTINGS,
+  });
+  const updateSourceControl = (patch: Partial<SourceControlSettings>) => {
+    const next = { ...sourceControlSettings(), ...patch };
+    sourceControlSettings.set(next);
+    void saveSourceControlSettings(next);
+  };
+  /** Project defaults for a thread (send-time fallback for model/mode). */
+  const projectDefaultsFor = (threadId: string): ProjectDefaults | null => {
+    const pid = threads().find((x) => x.id === threadId)?.projectId;
+    return pid ? (projectSettings()[pid] ?? null) : null;
+  };
+  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  const runProjectAction = (projectId: string, action: ProjectAction) => {
+    if (!action.command.trim()) return;
+    const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
+    settingsOpen.set(false);
+    actionRun.set({
+      name: action.name || action.command,
+      command: action.command,
+      cwd,
+    });
+  };  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
   let toastTimer: number | undefined;
   let beepSound: Sound | null = null;
   let beepLoading: Promise<Sound> | null = null;
@@ -282,6 +335,9 @@ function App() {
     } catch {}
     modelPrefs.set(await loadModelPrefs());
     modelPrefsReady = true;
+    projectSettings.set(await loadProjectSettings());
+    worktreeSettings.set(await loadWorktreeSettings());
+    sourceControlSettings.set(await loadSourceControlSettings());
     const saved = await loadPersisted();
     if (saved) {
       applyPersistedSessions(saved);
@@ -816,8 +872,14 @@ function App() {
             closeSegment();
           },
         }, {
-          model: modelPrefs().models[threadId] ?? null,
-          permissionMode: modelPrefs().modes[threadId] ?? "supervised",
+          model:
+            modelPrefs().models[threadId] ??
+            projectDefaultsFor(threadId)?.model ??
+            null,
+          permissionMode:
+            modelPrefs().modes[threadId] ??
+            projectDefaultsFor(threadId)?.permissionMode ??
+            "supervised",
           workspace:
             projects.find((p) => p.id === selected().projectId)?.path ?? "",
           attachments: sendAttachments,
@@ -1308,11 +1370,47 @@ function App() {
                     onGeneralChange={updateGeneral}
                     providers={providerInstances()}
                     onProvidersChange={updateProviders}
+                    projects={projects}
+                    projectSettings={projectSettings()}
+                    onProjectChange={updateProject}
+                    worktree={worktreeSettings()}
+                    onWorktreeChange={updateWorktree}
+                    sourceControl={sourceControlSettings()}
+                    onSourceControlChange={updateSourceControl}
+                    catalog={catalogCache()}
+                    onRunProjectAction={runProjectAction}
                   />
                     </View>
                   </View>
                 </View>
               ) : null}
+      {actionRun() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+        >
+          <View class="w-[720px] h-[460px] bg-background border border-border rounded-xl overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {actionRun()!.name}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => actionRun.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <TerminalPane
+              note=""
+              toolbar={false}
+              cwd={actionRun()!.cwd}
+              initialInput={`${actionRun()!.command}\n`}
+            />
+          </View>
+        </View>
+      ) : null}
       </View>
     </Window>
   );

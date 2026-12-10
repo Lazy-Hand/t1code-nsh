@@ -1103,3 +1103,309 @@ _version: 2
 "Additional CLI arguments passed on session start.":
   en: "Additional CLI arguments passed on session start."
   zh: "会话启动时额外传入的 CLI 参数。"
+"Actions":
+  en: "Actions"
+  zh: "操作"
+"Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.":
+  en: "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review."
+  zh: "为拉取请求添加指南标签页。智能体解释改动并指出需要审查的决策。"
+"Add action":
+  en: "Add action"
+  zh: "添加操作"
+"Any local files":
+  en: "Any local files"
+  zh: "任意本地文件"
+"App default":
+  en: "App default"
+  zh: "应用默认"
+"Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.":
+  en: "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added."
+  zh: "追加到命名提示词。模型返回完整分支名，不加前缀或后缀。"
+"Automatic worktree cleanup":
+  en: "Automatic worktree cleanup"
+  zh: "自动清理 worktree"
+"Automatically pull":
+  en: "Automatically pull"
+  zh: "自动拉取"
+"Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.":
+  en: "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet."
+  zh: "自动拉取、智能体署名移除与合并方式目前仅保存——NSH 尚无拉取/拉取请求界面。"
+"Branch naming instructions":
+  en: "Branch naming instructions"
+  zh: "分支命名说明"
+"Branch prefix":
+  en: "Branch prefix"
+  zh: "分支前缀"
+"Branches":
+  en: "Branches"
+  zh: "分支"
+"Choose how new worktree branches are named from your first message.":
+  en: "Choose how new worktree branches are named from your first message."
+  zh: "选择如何根据首条消息命名新 worktree 分支。"
+"Cleanup":
+  en: "Cleanup"
+  zh: "清理"
+"Command":
+  en: "Command"
+  zh: "命令"
+"Commands that run in this project's checkout.":
+  en: "Commands that run in this project's checkout."
+  zh: "在该项目检出目录中运行的命令。"
+"Commit and pull request writing":
+  en: "Commit and pull request writing"
+  zh: "提交与拉取请求文案"
+"Commit messages and pull request titles and descriptions match each project's history.":
+  en: "Commit messages and pull request titles and descriptions match each project's history."
+  zh: "提交信息与拉取请求的标题和描述与各项目的历史保持一致。"
+"Commits & pull requests":
+  en: "Commits & pull requests"
+  zh: "提交与拉取请求"
+"Conventional Commit prefixes, with short pull request titles and descriptions.":
+  en: "Conventional Commit prefixes, with short pull request titles and descriptions."
+  zh: "Conventional Commit 前缀，拉取请求标题和描述保持简短。"
+"Conventional Commits":
+  en: "Conventional Commits"
+  zh: "Conventional Commits"
+"Creation":
+  en: "Creation"
+  zh: "创建"
+"Custom instructions":
+  en: "Custom instructions"
+  zh: "自定义说明"
+"Default permissions":
+  en: "Default permissions"
+  zh: "默认权限"
+"Default pull request merge method":
+  en: "Default pull request merge method"
+  zh: "默认拉取请求合并方式"
+"Delete":
+  en: "Delete"
+  zh: "删除"
+"Delete inactive worktrees":
+  en: "Delete inactive worktrees"
+  zh: "删除不活跃的 worktree"
+"Delete merged worktrees":
+  en: "Delete merged worktrees"
+  zh: "删除已合并的 worktree"
+"Delete settled worktrees":
+  en: "Delete settled worktrees"
+  zh: "删除已落定的 worktree"
+"Delete unchanged worktrees":
+  en: "Delete unchanged worktrees"
+  zh: "删除未改动的 worktree"
+"Delete worktrees with deleted threads":
+  en: "Delete worktrees with deleted threads"
+  zh: "删除线程已删除的 worktree"
+"Edited tracked files":
+  en: "Edited tracked files"
+  zh: "已编辑的已跟踪文件"
+"Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.":
+  en: "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder."
+  zh: "新 worktree 的创建文件夹，可在任意驱动器，例如 D:\\worktrees 或 ~/worktrees。已有 worktree 保持原位。留空则使用 T3 主目录。"
+"Follow pull request templates":
+  en: "Follow pull request templates"
+  zh: "遵循拉取请求模板"
+"For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.":
+  en: "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix."
+  zh: "例如填 t3 或 t3/ 会生成 t3/add-search。留空则不加前缀。"
+"How new worktrees in this project populate git submodules.":
+  en: "How new worktrees in this project populate git submodules."
+  zh: "该项目的新 worktree 如何填充 git 子模块。"
+"How new worktrees populate git submodules. Projects and their t3.json can override it.":
+  en: "How new worktrees populate git submodules. Projects and their t3.json can override it."
+  zh: "新 worktree 如何填充 git 子模块。项目及其 t3.json 可覆盖此设置。"
+"Inherit":
+  en: "Inherit"
+  zh: "继承"
+"Keep worktrees with local changes":
+  en: "Keep worktrees with local changes"
+  zh: "保留有本地改动的 worktree"
+"Keeps this project's default branch current when the checkout has no local changes or commits.":
+  en: "Keeps this project's default branch current when the checkout has no local changes or commits."
+  zh: "当检出没有本地改动或提交时，保持该项目默认分支最新。"
+"Last selected":
+  en: "Last selected"
+  zh: "上次所选"
+"Merge":
+  en: "Merge"
+  zh: "合并"
+"Model":
+  en: "Model"
+  zh: "模型"
+"Model for commit messages, pull request text, and branch names.":
+  en: "Model for commit messages, pull request text, and branch names."
+  zh: "提交信息、拉取请求文本与分支名的模型。"
+"Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.":
+  en: "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment."
+  zh: "提交信息、拉取请求文本与分支或书签名的模型。关闭时使用为此环境配置的文本生成模型。"
+"Model for new threads in this project.":
+  en: "Model for new threads in this project."
+  zh: "该项目新线程的模型。"
+"Model that writes pull request review guides.":
+  en: "Model that writes pull request review guides."
+  zh: "编写拉取请求审查指南的模型。"
+"Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.":
+  en: "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator."
+  zh: "必须是编程智能体：它要分多步阅读拉取请求。关闭时使用作者模型，或在该模型是文本生成器时改用 Codex 或 Claude。"
+"Never":
+  en: "Never"
+  zh: "从不"
+"New threads":
+  en: "New threads"
+  zh: "新线程"
+"No prefix":
+  en: "No prefix"
+  zh: "无前缀"
+"No providers available":
+  en: "No providers available"
+  zh: "没有可用的提供方"
+"Not authenticated":
+  en: "Not authenticated"
+  zh: "未登录"
+"Not checked":
+  en: "Not checked"
+  zh: "未检测"
+"Permissions for new threads in this project.":
+  en: "Permissions for new threads in this project."
+  zh: "该项目新线程的权限。"
+"Provider sign-in probes run on this device. Commit/PR writing and review guides are stored for now — NSH has no source-control generation surface yet.":
+  en: "Provider sign-in probes run on this device. Commit/PR writing and review guides are stored for now — NSH has no source-control generation surface yet."
+  zh: "提供方登录状态在本机探测。提交/拉取请求文案与审查指南目前仅保存——NSH 尚无源码管理生成界面。"
+"Pull requests in this project start with this method.":
+  en: "Pull requests in this project start with this method."
+  zh: "该项目的拉取请求默认以此方式合并。"
+"Rebase and merge":
+  en: "Rebase and merge"
+  zh: "变基并合并"
+"Recursive":
+  en: "Recursive"
+  zh: "递归"
+"Remove agent credits when merging":
+  en: "Remove agent credits when merging"
+  zh: "合并时移除智能体署名"
+"Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.":
+  en: "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."
+  zh: "在支持的主机上，移除合并与压缩合并信息中可识别的智能体署名行，保留人类共同作者。包括自动合并。不包括合并队列、堆叠合并与已有提交。"
+"Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.":
+  en: "Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."
+  zh: "删除活动或归档线程被删时不再使用的 worktree。有本地改动的 worktree 会保留。"
+"Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.":
+  en: "Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."
+  zh: "线程不活跃满指定天数后删除 worktree。分支与线程历史保留。"
+"Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.":
+  en: "Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."
+  zh: "线程落定满指定天数后删除 worktree。设为 0 天则在下次清理时删除。分支与线程历史保留。"
+"Remove worktrees whose pull request is merged and whose commits are included in the default branch.":
+  en: "Remove worktrees whose pull request is merged and whose commits are included in the default branch."
+  zh: "删除拉取请求已合并且提交已进入默认分支的 worktree。"
+"Remove worktrees with no commits beyond the default branch.":
+  en: "Remove worktrees with no commits beyond the default branch."
+  zh: "删除没有超出默认分支提交的 worktree。"
+"Repositories":
+  en: "Repositories"
+  zh: "仓库"
+"Repository conventions":
+  en: "Repository conventions"
+  zh: "仓库约定"
+"Review guide instructions":
+  en: "Review guide instructions"
+  zh: "审查指南说明"
+"Review guide model":
+  en: "Review guide model"
+  zh: "审查指南模型"
+"Review guides":
+  en: "Review guides"
+  zh: "审查指南"
+"Run":
+  en: "Run"
+  zh: "运行"
+"Semantic prefix":
+  en: "Semantic prefix"
+  zh: "语义前缀"
+"Skip":
+  en: "Skip"
+  zh: "跳过"
+"Source control writer model":
+  en: "Source control writer model"
+  zh: "源码管理作者模型"
+"Squash and merge":
+  en: "Squash and merge"
+  zh: "压缩并合并"
+"Start new worktrees from remote by default":
+  en: "Start new worktrees from remote by default"
+  zh: "新 worktree 默认从远端开始"
+"Static prefix":
+  en: "Static prefix"
+  zh: "静态前缀"
+"Status unknown":
+  en: "Status unknown"
+  zh: "状态未知"
+"The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.":
+  en: "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth."
+  zh: "模型会选择描述工作的前缀，如 feat/add-search、fix/login-timeout 或 refactor/auth。"
+"Top level only":
+  en: "Top level only"
+  zh: "仅顶层"
+"Uncommitted changes":
+  en: "Uncommitted changes"
+  zh: "未提交改动"
+"Untitled action":
+  en: "Untitled action"
+  zh: "未命名操作"
+"Use a separate review guide model":
+  en: "Use a separate review guide model"
+  zh: "使用单独的审查指南模型"
+"Use a separate source control writer model":
+  en: "Use a separate source control writer model"
+  zh: "使用单独的源码管理作者模型"
+"Use julius/ followed by the issue ID and a short description.":
+  en: "Use julius/ followed by the issue ID and a short description."
+  zh: "使用 julius/ 加问题 ID 和简短描述。"
+"Use the repository's pull request template when it has one.":
+  en: "Use the repository's pull request template when it has one."
+  zh: "拉取请求有模板时使用该模板。"
+"Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.":
+  en: "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
+  zh: "使用基分支所跟踪远端分支的最新提交，即使名称不同。否则使用 origin 上的同名分支。远端分支缺失时使用本地分支。"
+"Version Control":
+  en: "Version Control"
+  zh: "版本控制"
+"Worktree branch naming":
+  en: "Worktree branch naming"
+  zh: "Worktree 分支命名"
+"Worktree creation and cleanup rules are stored for now — NSH does not create worktrees yet.":
+  en: "Worktree creation and cleanup rules are stored for now — NSH does not create worktrees yet."
+  zh: "Worktree 创建与清理规则目前仅保存——NSH 尚不创建 worktree。"
+"Worktree location":
+  en: "Worktree location"
+  zh: "Worktree 位置"
+"Worktree submodules":
+  en: "Worktree submodules"
+  zh: "Worktree 子模块"
+"Write the instructions each selected environment should use.":
+  en: "Write the instructions each selected environment should use."
+  zh: "填写各所选环境应使用的说明。"
+"Your instructions shape commit messages and pull request titles and descriptions.":
+  en: "Your instructions shape commit messages and pull request titles and descriptions."
+  zh: "你的说明决定提交信息与拉取请求的标题和描述。"
+"Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.":
+  en: "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same."
+  zh: "你对审查指南的偏好：先看什么、停留什么、跳过什么。指南格式与覆盖范围不变。"
+"Includes ignored files, except node_modules.":
+  en: "Includes ignored files, except node_modules."
+  zh: "包括被忽略的文件，node_modules 除外。"
+"Deletes untracked and ignored files, including .env.":
+  en: "Deletes untracked and ignored files, including .env."
+  zh: "删除未跟踪与被忽略的文件，包括 .env。"
+"Keeps edits and untracked files. Deletes ignored files, including .env.":
+  en: "Keeps edits and untracked files. Deletes ignored files, including .env."
+  zh: "保留编辑与未跟踪文件。删除被忽略的文件，包括 .env。"
+"Keep this project's worktrees until you delete them manually.":
+  en: "Keep this project's worktrees until you delete them manually."
+  zh: "保留该项目的 worktree，直到你手动删除。"
+"Use each machine's worktree cleanup settings.":
+  en: "Use each machine's worktree cleanup settings."
+  zh: "使用每台机器各自的 worktree 清理设置。"
+"Use these rules for this project.":
+  en: "Use these rules for this project."
+  zh: "对该项目使用这些规则。"

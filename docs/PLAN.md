@@ -798,3 +798,52 @@ streaming verified by the user via nsh run.
   stdio native session ids are in-memory only (no cross-restart
   resume except Claude within a run); antigravity/fx/kiro probes
   are version-only (no stable auth-status command wired).
+- Follow-up (settings Projects/Source control/Worktrees): the three
+  remaining Code-group pages are wired (single-device collapse of the
+  original scoped panels; sources: ProjectDefaultsSettings.tsx New
+  threads/Repositories sections, ProjectsSettings.tsx +
+  ProjectActionsSettings.tsx, WorktreesSettings.tsx +
+  BranchNamingSettings.tsx + StorageSettings.tsx cleanup rows,
+  SourceControlSettings.tsx + SourceControlWritingSettings.tsx;
+  defaults from contracts settings.ts). Projects: project chips
+  (NSH projects are the data.ts pair), per-project default model
+  (App default = no override) and default permissions wired as
+  send-time fallbacks in App.tsx when a thread has no per-thread
+  pref, Automatically pull / remove-agent-credits / PR merge method
+  / worktree submodules switches+selects, per-project automatic
+  worktree cleanup mode (inherit/off/custom + shared cleanup rules
+  rows), and Actions (add/edit/delete/run; Run executes in a modal
+  PTY terminal in the project cwd — the login-overlay pattern —
+  instead of the bottom drawer). Worktrees: location, start-from-
+  origin (default on), submodules, branch naming (static prefix /
+  semantic status text / custom instructions), cleanup rules
+  (keep-when select, inactive/settled retention day inputs with
+  Never placeholder, on-delete/on-merge/unchanged switches).
+  Source control: provider rows (github/gitlab/bitbucket/
+  azure-devops/forgejo/gitcafe/tanstack-source) with live gh/glab
+  auth probes and offered-in-picker switches (unset = off except
+  github, per contracts), plus the Commits & pull requests writing
+  section (style mode + custom instructions, review guides +
+  separate model + instructions, follow-templates, separate writer
+  model). New settings persist in three Storage keys
+  (project-settings/worktree-settings/source-control v1) with
+  parse-clamped defaults; ~100 new locale keys (en+zh). Text inputs
+  use a local-draft DraftInput (wizard exeDraft precedent):
+  controlled straight-to-props inputs lose batched keystrokes
+  against the parent round-trip (probe-verified; two app.type
+  calls with a render gap land both chars).
+  Deviations: no machine/project/checkout scoping (one device);
+  Workspace (local/worktree env mode) row omitted — NSH threads
+  have no env modes; project name/icon/repository editing omitted
+  (projects are the fixed data.ts pair, capability roots fixed);
+  action shortcuts and t3.json-declared actions not supported;
+  auto-pull/credits/merge-method/submodules/cleanup/writing/
+  review-guide settings are stored but not enforced (no pull,
+  worktree-creation, PR, or text-generation surfaces in NSH yet);
+  fallback-model (global, usage-based) not ported; instruction
+  fields are single-line Inputs (no NSH Textarea); bite-size
+  probes only cover gh/glab. Verified: nsh check green; headless
+  tests incl. parse suite (contracts defaults/clamping) and a UI
+  test persisting autoPull, branch prefix, and a GitHub offer
+  toggle. Manual macOS screenshot pass still pending (same class
+  of check as prior milestones).

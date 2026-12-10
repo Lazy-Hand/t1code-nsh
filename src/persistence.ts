@@ -265,6 +265,314 @@ export async function saveGeneralSettings(s: GeneralSettings): Promise<void> {
   }
 }
 
+// Projects / Worktrees / Source control settings. Sources: original
+// ProjectDefaultsSettings.tsx (New threads + Repositories sections),
+// WorktreesSettings.tsx + StorageSettings.tsx cleanup rows,
+// SourceControlSettings.tsx + SourceControlWritingSettings.tsx, and
+// contracts settings.ts defaults (worktreeKeepWhen, branch naming,
+// writing style...). NSH is single-device, so the original's scoped
+// (machine/project/checkout) settings collapse to one local store;
+// per-project values key by NSH project id.
+
+export type WorktreeSubmodulesMode = "recursive" | "top-level" | "none";
+export type WorktreeKeepWhen =
+  | "any-local-files"
+  | "uncommitted-changes"
+  | "tracked-changes";
+
+export interface WorktreeCleanupRules {
+  keepWhen: WorktreeKeepWhen;
+  afterDays: number | null;
+  settledAfterDays: number | null;
+  onMerge: boolean;
+  onDelete: boolean;
+  unchanged: boolean;
+}
+
+export const DEFAULT_WORKTREE_CLEANUP_RULES: WorktreeCleanupRules = {
+  keepWhen: "uncommitted-changes",
+  afterDays: null,
+  settledAfterDays: null,
+  onMerge: false,
+  onDelete: false,
+  unchanged: false,
+};
+
+export type BranchNamingMode = "static" | "semantic" | "custom";
+
+export interface WorktreeSettings {
+  worktreesDirectory: string;
+  startFromOrigin: boolean;
+  submodules: WorktreeSubmodulesMode | null;
+  branchNamingMode: BranchNamingMode;
+  branchNamePrefix: string;
+  branchNameInstructions: string;
+  cleanup: WorktreeCleanupRules;
+}
+
+export const DEFAULT_WORKTREE_SETTINGS: WorktreeSettings = {
+  worktreesDirectory: "",
+  startFromOrigin: true,
+  submodules: null,
+  branchNamingMode: "static",
+  branchNamePrefix: "t3",
+  branchNameInstructions: "",
+  cleanup: { ...DEFAULT_WORKTREE_CLEANUP_RULES },
+};
+
+export interface ProjectAction {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export interface ProjectDefaults {
+  model: ModelSelection | null;
+  permissionMode: PermissionMode | null;
+  autoPull: boolean;
+  removeAgentCredits: boolean;
+  prMergeMethod: "merge" | "squash" | "rebase" | null;
+  worktreeSubmodules: WorktreeSubmodulesMode | null;
+  worktreeCleanupMode: "inherit" | "off" | "custom";
+  worktreeCleanupRules: WorktreeCleanupRules;
+  actions: ProjectAction[];
+}
+
+export function defaultProjectDefaults(): ProjectDefaults {
+  return {
+    model: null,
+    permissionMode: null,
+    autoPull: false,
+    removeAgentCredits: false,
+    prMergeMethod: null,
+    worktreeSubmodules: null,
+    worktreeCleanupMode: "inherit",
+    worktreeCleanupRules: { ...DEFAULT_WORKTREE_CLEANUP_RULES },
+    actions: [],
+  };
+}
+
+export type ProjectSettingsMap = Record<string, ProjectDefaults>;
+
+export type SourceControlWritingStyleMode =
+  | "repo_conventions"
+  | "conventional_commits"
+  | "custom";
+
+export interface SourceControlSettings {
+  offeredProviders: Record<string, boolean>;
+  writingStyleMode: SourceControlWritingStyleMode;
+  writingStyleCustom: string;
+  followChangeRequestTemplates: boolean;
+  reviewGuidesEnabled: boolean;
+  reviewGuideModel: ModelSelection | null;
+  reviewGuideInstructions: string;
+  writerModel: ModelSelection | null;
+}
+
+export const DEFAULT_SOURCE_CONTROL_SETTINGS: SourceControlSettings = {
+  offeredProviders: {},
+  writingStyleMode: "repo_conventions",
+  writingStyleCustom: "",
+  followChangeRequestTemplates: true,
+  reviewGuidesEnabled: false,
+  reviewGuideModel: null,
+  reviewGuideInstructions: "",
+  writerModel: null,
+};
+
+/** Source-control provider kinds (packages/source-control-* definitions). */
+export const SOURCE_CONTROL_PROVIDERS: { kind: string; label: string; bin?: string }[] = [
+  { kind: "github", label: "GitHub", bin: "gh" },
+  { kind: "gitlab", label: "GitLab", bin: "glab" },
+  { kind: "bitbucket", label: "Bitbucket" },
+  { kind: "azure-devops", label: "Azure DevOps" },
+  { kind: "forgejo", label: "Forgejo" },
+  { kind: "gitcafe", label: "Gitcafé" },
+  { kind: "tanstack-source", label: "TanStack Source" },
+];
+
+/** Unset hosts are off except the default provider (contracts settings.ts). */
+export function isSourceControlProviderOffered(
+  offered: Record<string, boolean>,
+  kind: string,
+): boolean {
+  return offered[kind] ?? kind === "github";
+}
+
+export const PROJECT_SETTINGS_KEY = "t1code-nsh.project-settings.v1";
+export const WORKTREE_SETTINGS_KEY = "t1code-nsh.worktree-settings.v1";
+export const SOURCE_CONTROL_SETTINGS_KEY = "t1code-nsh.source-control.v1";
+
+function parseCleanupRules(v: unknown): WorktreeCleanupRules {
+  const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const days = (x: unknown, min: number): number | null =>
+    typeof x === "number" && Number.isFinite(x) && x >= min ? Math.floor(x) : null;
+  return {
+    keepWhen:
+      r.keepWhen === "any-local-files" || r.keepWhen === "tracked-changes"
+        ? r.keepWhen
+        : "uncommitted-changes",
+    afterDays: days(r.afterDays, 1),
+    settledAfterDays: days(r.settledAfterDays, 0),
+    onMerge: r.onMerge === true,
+    onDelete: r.onDelete === true,
+    unchanged: r.unchanged === true,
+  };
+}
+
+function parseSubmodules(v: unknown): WorktreeSubmodulesMode | null {
+  return v === "recursive" || v === "top-level" || v === "none" ? v : null;
+}
+
+function parseProjectDefaults(v: unknown): ProjectDefaults {
+  const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const actions: ProjectAction[] = Array.isArray(r.actions)
+    ? r.actions
+        .map((a) => {
+          const rec = (typeof a === "object" && a !== null ? a : {}) as Record<string, unknown>;
+          return typeof rec.id === "string" && rec.id
+            ? {
+                id: rec.id,
+                name: typeof rec.name === "string" ? rec.name : "",
+                command: typeof rec.command === "string" ? rec.command : "",
+              }
+            : null;
+        })
+        .filter((x): x is ProjectAction => x !== null)
+    : [];
+  return {
+    model: isModelSelection(r.model) ? r.model : null,
+    permissionMode:
+      r.permissionMode === "supervised" ||
+      r.permissionMode === "auto-edits" ||
+      r.permissionMode === "full"
+        ? r.permissionMode
+        : null,
+    autoPull: r.autoPull === true,
+    removeAgentCredits: r.removeAgentCredits === true,
+    prMergeMethod:
+      r.prMergeMethod === "merge" || r.prMergeMethod === "squash" || r.prMergeMethod === "rebase"
+        ? r.prMergeMethod
+        : null,
+    worktreeSubmodules: parseSubmodules(r.worktreeSubmodules),
+    worktreeCleanupMode:
+      r.worktreeCleanupMode === "off" || r.worktreeCleanupMode === "custom"
+        ? r.worktreeCleanupMode
+        : "inherit",
+    worktreeCleanupRules: parseCleanupRules(r.worktreeCleanupRules),
+    actions,
+  };
+}
+
+export function parseProjectSettings(raw: string | null): ProjectSettingsMap {
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    const out: ProjectSettingsMap = {};
+    for (const [k, v] of Object.entries(data ?? {})) {
+      out[k] = parseProjectDefaults(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function parseWorktreeSettings(raw: string | null): WorktreeSettings {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_WORKTREE_SETTINGS };
+    return {
+      worktreesDirectory: typeof r.worktreesDirectory === "string" ? r.worktreesDirectory : "",
+      startFromOrigin: r.startFromOrigin !== false,
+      submodules: parseSubmodules(r.submodules),
+      branchNamingMode:
+        r.branchNamingMode === "semantic" || r.branchNamingMode === "custom"
+          ? r.branchNamingMode
+          : "static",
+      branchNamePrefix: typeof r.branchNamePrefix === "string" ? r.branchNamePrefix : "t3",
+      branchNameInstructions:
+        typeof r.branchNameInstructions === "string" ? r.branchNameInstructions : "",
+      cleanup: parseCleanupRules(r.cleanup),
+    };
+  } catch {
+    return { ...DEFAULT_WORKTREE_SETTINGS };
+  }
+}
+
+export function parseSourceControlSettings(raw: string | null): SourceControlSettings {
+  try {
+    const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!r) return { ...DEFAULT_SOURCE_CONTROL_SETTINGS };
+    const offered: Record<string, boolean> = {};
+    const rawOffered = (typeof r.offeredProviders === "object" && r.offeredProviders !== null
+      ? r.offeredProviders
+      : {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rawOffered)) {
+      if (typeof v === "boolean") offered[k] = v;
+    }
+    return {
+      offeredProviders: offered,
+      writingStyleMode:
+        r.writingStyleMode === "conventional_commits" || r.writingStyleMode === "custom"
+          ? r.writingStyleMode
+          : "repo_conventions",
+      writingStyleCustom:
+        typeof r.writingStyleCustom === "string" ? r.writingStyleCustom : "",
+      followChangeRequestTemplates: r.followChangeRequestTemplates !== false,
+      reviewGuidesEnabled: r.reviewGuidesEnabled === true,
+      reviewGuideModel: isModelSelection(r.reviewGuideModel) ? r.reviewGuideModel : null,
+      reviewGuideInstructions:
+        typeof r.reviewGuideInstructions === "string" ? r.reviewGuideInstructions : "",
+      writerModel: isModelSelection(r.writerModel) ? r.writerModel : null,
+    };
+  } catch {
+    return { ...DEFAULT_SOURCE_CONTROL_SETTINGS };
+  }
+}
+
+export async function loadProjectSettings(): Promise<ProjectSettingsMap> {
+  try {
+    return parseProjectSettings(await Storage.getItem(PROJECT_SETTINGS_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveProjectSettings(s: ProjectSettingsMap): Promise<void> {
+  try {
+    await Storage.setItem(PROJECT_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
+
+export async function loadWorktreeSettings(): Promise<WorktreeSettings> {
+  try {
+    return parseWorktreeSettings(await Storage.getItem(WORKTREE_SETTINGS_KEY));
+  } catch {
+    return { ...DEFAULT_WORKTREE_SETTINGS };
+  }
+}
+
+export async function saveWorktreeSettings(s: WorktreeSettings): Promise<void> {
+  try {
+    await Storage.setItem(WORKTREE_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
+
+export async function loadSourceControlSettings(): Promise<SourceControlSettings> {
+  try {
+    return parseSourceControlSettings(await Storage.getItem(SOURCE_CONTROL_SETTINGS_KEY));
+  } catch {
+    return { ...DEFAULT_SOURCE_CONTROL_SETTINGS };
+  }
+}
+
+export async function saveSourceControlSettings(s: SourceControlSettings): Promise<void> {
+  try {
+    await Storage.setItem(SOURCE_CONTROL_SETTINGS_KEY, JSON.stringify(s));
+  } catch {}
+}
+
 // Provider instances (Settings > Providers). The original stores a
 // per-driver instance map server-side (contracts providerInstance.ts:
 // driver, displayName, environment, enabled, usageAccess); NSH keeps the

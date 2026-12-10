@@ -2,7 +2,14 @@ import { colorScheme, effect, keymap, Scroll, signal, Text, View, type JSX } fro
 import { Notifications } from "nsh";
 import { Button, Input, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
-import { probeProviderBinary, type ProviderProbe } from "./agent";
+import {
+  PERMISSION_MODE_LABELS,
+  probeProviderBinary,
+  type ModelCatalog,
+  type ModelSelection,
+  type PermissionMode,
+  type ProviderProbe,
+} from "./agent";
 import { Speech } from "nsh-extra";
 import {
   ACCENTS,
@@ -15,8 +22,27 @@ import {
   t,
   type TranslationKey,
 } from "./i18n";
-import type { GeneralSettings, NotificationMode, ProviderDriverKind, ProviderInstance } from "./persistence";
-import { deriveAvailableInstanceId, deriveInstanceId, resolveWizardNavigation, validateInstanceId } from "./persistence";
+import type {
+  GeneralSettings,
+  NotificationMode,
+  ProjectAction,
+  ProjectDefaults,
+  ProjectSettingsMap,
+  ProviderDriverKind,
+  ProviderInstance,
+  SourceControlSettings,
+  WorktreeCleanupRules,
+  WorktreeSettings,
+} from "./persistence";
+import {
+  defaultProjectDefaults,
+  deriveAvailableInstanceId,
+  deriveInstanceId,
+  isSourceControlProviderOffered,
+  resolveWizardNavigation,
+  SOURCE_CONTROL_PROVIDERS,
+  validateInstanceId,
+} from "./persistence";
 import { TerminalPane } from "./TerminalPane";
 
 const SWITCH_TRACK =
@@ -166,6 +192,202 @@ function SliderControl(props: {
   );
 }
 
+function SettingsSwitch(props: {
+  checked: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <View class="flex-row justify-end">
+      <Switch
+        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+        checked={props.checked}
+        accessibilityLabel={props.label}
+        onChange={(e) => props.onChange(e.checked)}
+      />
+    </View>
+  );
+}
+
+function MiniSelect(props: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+  accessibilityLabel: string;
+}) {
+  const current = props.options.find((o) => o.value === props.value) ?? props.options[0];
+  return (
+    <Select
+      class="w-full"
+      placement="bottom"
+      align="end"
+      cover={false}
+      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+      listClass="max-h-[320px]"
+      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+      trigger={
+        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+          <Text class="flex-1 text-sm text-foreground">{current?.label ?? ""}</Text>
+          <Icon name="chevron-down" size={14} />
+        </View>
+      }
+      value={props.value}
+      onChange={(e) => {
+        if (e.value != null) props.onChange(e.value);
+      }}
+      items={props.options.map((o) => ({ value: o.value, title: o.label }))}
+      accessibilityLabel={props.accessibilityLabel}
+    />
+  );
+}
+
+/** Model picker select for settings rows (catalog-driven, no effort editor). */
+function ModelSelect(props: {
+  catalog: ModelCatalog | null;
+  value: ModelSelection | null;
+  onChange: (sel: ModelSelection | null) => void;
+  noneLabel?: string;
+  accessibilityLabel: string;
+}) {
+  const entries: { value: string; label: string; sel: ModelSelection }[] = [];
+  for (const provider of props.catalog?.providers ?? []) {
+    if (provider.id === "replay") continue;
+    for (const m of provider.models) {
+      entries.push({
+        value: `${provider.id}::${m.id}`,
+        label: `${provider.name} · ${m.label}`,
+        sel: { providerID: provider.id, modelID: m.id, label: m.label },
+      });
+    }
+  }
+  if (!entries.length && !props.noneLabel) {
+    return <Text class="text-sm text-muted-foreground">{t("No providers available")}</Text>;
+  }
+  const NONE = "__none__";
+  const currentValue = props.value
+    ? `${props.value.providerID}::${props.value.modelID}`
+    : NONE;
+  const currentEntry = entries.find((e) => e.value === currentValue);
+  const currentLabel = props.value
+    ? (currentEntry?.label ?? `${props.value.providerID} · ${props.value.modelID}`)
+    : (props.noneLabel ?? "");
+  const options = [
+    ...(props.noneLabel ? [{ value: NONE, label: props.noneLabel }] : []),
+    ...entries.map((e) => ({ value: e.value, label: e.label })),
+  ];
+  return (
+    <Select
+      class="w-full"
+      placement="bottom"
+      align="end"
+      cover={false}
+      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+      listClass="max-h-[320px]"
+      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+      trigger={
+        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+          <Text class="flex-1 text-sm text-foreground">{currentLabel}</Text>
+          <Icon name="chevron-down" size={14} />
+        </View>
+      }
+      value={props.value ? currentValue : (options[0]?.value ?? NONE)}
+      onChange={(e) => {
+        if (e.value == null) return;
+        if (e.value === NONE) {
+          props.onChange(null);
+          return;
+        }
+        const hit = entries.find((en) => en.value === e.value);
+        if (hit) {
+          const same =
+            props.value &&
+            props.value.providerID === hit.sel.providerID &&
+            props.value.modelID === hit.sel.modelID;
+          props.onChange(same ? props.value : hit.sel);
+        }
+      }}
+      items={options.map((o) => ({ value: o.value, title: o.label }))}
+      accessibilityLabel={props.accessibilityLabel}
+    />
+  );
+}
+
+
+/** Text input with a local draft (wizard exeDraft pattern): controlled
+ * props-straight-to-Input loses fast-typed characters in NSH because
+ * the parent round-trip resets the field mid-typing. External value
+ * changes (programmatic resets) sync back via lastSent tracking. */
+function DraftInput(props: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  accessibilityLabel: string;
+}) {
+  const draft = signal(props.value);
+  let lastSent = props.value;
+  effect(() => {
+    const v = props.value;
+    if (v !== lastSent) {
+      lastSent = v;
+      draft.set(v);
+    }
+  });
+  return (
+    <Input
+      value={draft()}
+      onChange={(e) => {
+        draft.set(e.value);
+        lastSent = e.value;
+        props.onChange(e.value);
+      }}
+      placeholder={props.placeholder}
+      accessibilityLabel={props.accessibilityLabel}
+      class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+    />
+  );
+}
+
+function RetentionInput(props: {
+  label: string;
+  value: number | null;
+  min: number;
+  onChange: (n: number | null) => void;
+}) {
+  const draft = signal(props.value == null ? "" : String(props.value));
+  let lastSent = props.value;
+  effect(() => {
+    if (props.value !== lastSent) {
+      lastSent = props.value;
+      draft.set(props.value == null ? "" : String(props.value));
+    }
+  });
+  return (
+    <Input
+      value={draft()}
+      placeholder={t("Never")}
+      onChange={(e) => {
+        draft.set(e.value);
+        const raw = e.value.trim();
+        if (!raw) {
+          lastSent = null;
+          props.onChange(null);
+          return;
+        }
+        if (/^\d+$/.test(raw)) {
+          const n = Number(raw);
+          if (n >= props.min) {
+            lastSent = n;
+            props.onChange(n);
+          }
+        }
+      }}
+      accessibilityLabel={props.label}
+      class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+    />
+  );
+}
+
 function FontRow(props: {
   label: string;
   description: string;
@@ -210,6 +432,15 @@ export function SettingsView(props: {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
+  projects: { id: string; name: string }[];
+  projectSettings: ProjectSettingsMap;
+  onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
+  worktree: WorktreeSettings;
+  onWorktreeChange: (patch: Partial<WorktreeSettings>) => void;
+  sourceControl: SourceControlSettings;
+  onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
+  catalog: ModelCatalog | null;
+  onRunProjectAction: (projectId: string, action: ProjectAction) => void;
 }) {
   const section = signal("appearance");
   const loginFor = signal<ProviderInstance | null>(null);
@@ -285,6 +516,15 @@ export function SettingsView(props: {
           onGeneralChange={props.onGeneralChange}
           providers={props.providers}
           onProvidersChange={props.onProvidersChange}
+          projects={props.projects}
+          projectSettings={props.projectSettings}
+          onProjectChange={props.onProjectChange}
+          worktree={props.worktree}
+          onWorktreeChange={props.onWorktreeChange}
+          sourceControl={props.sourceControl}
+          onSourceControlChange={props.onSourceControlChange}
+          catalog={props.catalog}
+          onRunProjectAction={props.onRunProjectAction}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -300,6 +540,15 @@ export function SettingsView(props: {
           onGeneralChange={props.onGeneralChange}
           providers={props.providers}
           onProvidersChange={props.onProvidersChange}
+          projects={props.projects}
+          projectSettings={props.projectSettings}
+          onProjectChange={props.onProjectChange}
+          worktree={props.worktree}
+          onWorktreeChange={props.onWorktreeChange}
+          sourceControl={props.sourceControl}
+          onSourceControlChange={props.onSourceControlChange}
+          catalog={props.catalog}
+          onRunProjectAction={props.onRunProjectAction}
           onLoginRequest={(inst) => loginFor.set(inst)}
           section={section}
         />
@@ -345,6 +594,15 @@ type SettingsContentProps = {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
+  projects: { id: string; name: string }[];
+  projectSettings: ProjectSettingsMap;
+  onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
+  worktree: WorktreeSettings;
+  onWorktreeChange: (patch: Partial<WorktreeSettings>) => void;
+  sourceControl: SourceControlSettings;
+  onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
+  catalog: ModelCatalog | null;
+  onRunProjectAction: (projectId: string, action: ProjectAction) => void;
   onLoginRequest: (inst: ProviderInstance) => void;
   section: () => string;
 };
@@ -867,6 +1125,701 @@ function SettingsContent(props: SettingsContentProps) {
   const section = props.section;
   const activeLabel = () =>
     t(SECTIONS.find((s) => s.id === section())?.label ?? "Appearance");
+const renderSourceControl = () => {
+  const setSc = (patch: Partial<SourceControlSettings>) =>
+    props.onSourceControlChange(patch);
+  const styleDesc =
+    props.sourceControl.writingStyleMode === "conventional_commits"
+      ? t("Conventional Commit prefixes, with short pull request titles and descriptions.")
+      : props.sourceControl.writingStyleMode === "custom"
+        ? t("Your instructions shape commit messages and pull request titles and descriptions.")
+        : t("Commit messages and pull request titles and descriptions match each project's history.");
+  const firstSelection = (): ModelSelection | null => {
+    for (const p of props.catalog?.providers ?? []) {
+      if (p.id === "replay") continue;
+      const m = p.models[0];
+      if (m) return { providerID: p.id, modelID: m.id, label: m.label };
+    }
+    return null;
+  };
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">
+            {t("Version Control")}
+          </Text>
+          <Button
+            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Refresh")}
+            onPress={() => scProbes.set({})}
+          >
+            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+          </Button>
+        </View>
+        <View class="border border-border rounded-xl px-4">
+          {SOURCE_CONTROL_PROVIDERS.map((sp, idx) => {
+            const pr = sp.bin ? scProbes()[sp.kind] : undefined;
+            const status = !sp.bin
+              ? t("Not checked")
+              : !pr
+                ? ""
+                : !pr.path
+                  ? t("Not installed")
+                  : pr.authenticated
+                    ? t("Authenticated")
+                    : pr.authenticated === false
+                      ? t("Not authenticated")
+                      : t("Status unknown");
+            return (
+              <SettingRow
+                first={idx === 0}
+                label={sp.label}
+                description={status || sp.bin || ""}
+              >
+                <SettingsSwitch
+                  checked={isSourceControlProviderOffered(props.sourceControl.offeredProviders, sp.kind)}
+                  label={sp.label}
+                  onChange={(v) =>
+                    setSc({ offeredProviders: { ...props.sourceControl.offeredProviders, [sp.kind]: v } })
+                  }
+                />
+              </SettingRow>
+            );
+          })}
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">
+          {t("Commits & pull requests")}
+        </Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Commit and pull request writing")}
+            description={styleDesc}
+          >
+            <MiniSelect
+              value={props.sourceControl.writingStyleMode}
+              options={[
+                { value: "repo_conventions", label: t("Repository conventions") },
+                { value: "conventional_commits", label: t("Conventional Commits") },
+                { value: "custom", label: t("Custom instructions") },
+              ]}
+              accessibilityLabel={t("Commit and pull request writing")}
+              onChange={(v) =>
+                setSc({
+                  writingStyleMode:
+                    v === "conventional_commits" || v === "custom" ? v : "repo_conventions",
+                })
+              }
+            />
+          </SettingRow>
+          {props.sourceControl.writingStyleMode === "custom" ? (
+            <SettingRow
+              label={t("Custom instructions")}
+              description={t(
+                "Your instructions shape commit messages and pull request titles and descriptions.",
+              )}
+            >
+                            <DraftInput
+                value={props.sourceControl.writingStyleCustom}
+                onChange={(v) => setSc({ writingStyleCustom: v })}
+                accessibilityLabel={t("Custom instructions")}
+                placeholder={t("Write the instructions each selected environment should use.")}
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            label={t("Review guides")}
+            description={t(
+              "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.sourceControl.reviewGuidesEnabled}
+              label={t("Review guides")}
+              onChange={(v) => setSc({ reviewGuidesEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Use a separate review guide model")}
+            description={t(
+              "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.sourceControl.reviewGuideModel !== null}
+              label={t("Use a separate review guide model")}
+              onChange={(v) => setSc({ reviewGuideModel: v ? firstSelection() : null })}
+            />
+          </SettingRow>
+          {props.sourceControl.reviewGuideModel ? (
+            <SettingRow
+              label={t("Review guide model")}
+              description={t("Model that writes pull request review guides.")}
+            >
+              <ModelSelect
+                catalog={props.catalog}
+                value={props.sourceControl.reviewGuideModel}
+                accessibilityLabel={t("Review guide model")}
+                onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
+              />
+            </SettingRow>
+          ) : null}
+          {props.sourceControl.reviewGuidesEnabled ? (
+            <SettingRow
+              label={t("Review guide instructions")}
+              description={t(
+                "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.",
+              )}
+            >
+                            <DraftInput
+                value={props.sourceControl.reviewGuideInstructions}
+                onChange={(v) => setSc({ reviewGuideInstructions: v })}
+                accessibilityLabel={t("Review guide instructions")}
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            label={t("Follow pull request templates")}
+            description={t("Use the repository's pull request template when it has one.")}
+          >
+            <SettingsSwitch
+              checked={props.sourceControl.followChangeRequestTemplates}
+              label={t("Follow pull request templates")}
+              onChange={(v) => setSc({ followChangeRequestTemplates: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Use a separate source control writer model")}
+            description={t(
+              "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.sourceControl.writerModel !== null}
+              label={t("Use a separate source control writer model")}
+              onChange={(v) => setSc({ writerModel: v ? firstSelection() : null })}
+            />
+          </SettingRow>
+          {props.sourceControl.writerModel ? (
+            <SettingRow
+              label={t("Source control writer model")}
+              description={t("Model for commit messages, pull request text, and branch names.")}
+            >
+              <ModelSelect
+                catalog={props.catalog}
+                value={props.sourceControl.writerModel}
+                accessibilityLabel={t("Source control writer model")}
+                onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
+              />
+            </SettingRow>
+          ) : null}
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "Provider sign-in probes run on this device. Commit/PR writing and review guides are stored for now — NSH has no source-control generation surface yet.",
+        )}
+      </Text>
+    </View>
+  );
+};
+const renderWorktrees = () => {
+  const setWt = (patch: Partial<WorktreeSettings>) => props.onWorktreeChange(patch);
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Creation")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Worktree location")}
+            description={t(
+              "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
+            )}
+          >
+                        <DraftInput
+              value={props.worktree.worktreesDirectory}
+              onChange={(v) => setWt({ worktreesDirectory: v })}
+              accessibilityLabel={t("Worktree location")}
+              placeholder={t("Default")}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Start new worktrees from remote by default")}
+            description={t(
+              "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+            )}
+          >
+            <SettingsSwitch
+              checked={props.worktree.startFromOrigin}
+              label={t("Start new worktrees from remote by default")}
+              onChange={(v) => setWt({ startFromOrigin: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Worktree submodules")}
+            description={t(
+              "How new worktrees populate git submodules. Projects and their t3.json can override it.",
+            )}
+          >
+            <MiniSelect
+              value={props.worktree.submodules ?? "__inherit"}
+              options={submodulesOptions(true)}
+              accessibilityLabel={t("Worktree submodules")}
+              onChange={(v) =>
+                setWt({
+                  submodules:
+                    v === "recursive" || v === "top-level" || v === "none" ? v : null,
+                })
+              }
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Branches")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Worktree branch naming")}
+            description={
+              props.worktree.branchNamingMode === "semantic"
+                ? t(
+                    "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.",
+                  )
+                : t("Choose how new worktree branches are named from your first message.")
+            }
+          >
+            <MiniSelect
+              value={props.worktree.branchNamingMode}
+              options={[
+                { value: "static", label: t("Static prefix") },
+                { value: "semantic", label: t("Semantic prefix") },
+                { value: "custom", label: t("Custom instructions") },
+              ]}
+              accessibilityLabel={t("Worktree branch naming")}
+              onChange={(v) =>
+                setWt({
+                  branchNamingMode:
+                    v === "semantic" || v === "custom" ? v : "static",
+                })
+              }
+            />
+          </SettingRow>
+          {props.worktree.branchNamingMode === "static" ? (
+            <SettingRow
+              label={t("Branch prefix")}
+              description={t(
+                "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.",
+              )}
+            >
+                            <DraftInput
+                value={props.worktree.branchNamePrefix}
+                onChange={(v) => setWt({ branchNamePrefix: v })}
+                accessibilityLabel={t("Branch prefix")}
+                placeholder={t("No prefix")}
+              />
+            </SettingRow>
+          ) : null}
+          {props.worktree.branchNamingMode === "custom" ? (
+            <SettingRow
+              label={t("Branch naming instructions")}
+              description={t(
+                "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.",
+              )}
+            >
+                            <DraftInput
+                value={props.worktree.branchNameInstructions}
+                onChange={(v) => setWt({ branchNameInstructions: v })}
+                accessibilityLabel={t("Branch naming instructions")}
+                placeholder={t("Use julius/ followed by the issue ID and a short description.")}
+              />
+            </SettingRow>
+          ) : null}
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Cleanup")}</Text>
+        {cleanupRows(props.worktree.cleanup, (patch) => setWt({ cleanup: { ...props.worktree.cleanup, ...patch } }), true)}
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "Worktree creation and cleanup rules are stored for now — NSH does not create worktrees yet.",
+        )}
+      </Text>
+    </View>
+  );
+};
+// Projects / Source control / Worktrees pages (single-device collapse of the
+// original scoped panels; sources cited in persistence.ts).
+const projId = signal("");
+const editActionId = signal<string | null>(null);
+const scProbes = signal<Record<string, ProviderProbe>>({});
+effect(() => {
+  if (!projId() && props.projects.length) projId.set(props.projects[0].id);
+});
+effect(() => {
+  if (section() !== "source-control") return;
+  for (const kind of ["github", "gitlab"]) {
+    if (scProbes()[kind]) continue;
+    void probeProviderBinary(kind, "", [])
+      .then((pr) => scProbes.set({ ...scProbes(), [kind]: pr }))
+      .catch(() =>
+        scProbes.set({
+          ...scProbes(),
+          [kind]: { path: null, version: null, authenticated: null, authDetail: null },
+        }),
+      );
+  }
+});
+const pd = (): ProjectDefaults =>
+  props.projectSettings[projId()] ?? defaultProjectDefaults();
+const setPd = (patch: Partial<ProjectDefaults>) =>
+  props.onProjectChange(projId(), patch);
+const cleanupRows = (
+  rules: WorktreeCleanupRules,
+  update: (patch: Partial<WorktreeCleanupRules>) => void,
+  first: boolean,
+) => (
+  <View class="border border-border rounded-xl px-4">
+    <SettingRow
+      first={first}
+      label={t("Delete worktrees with deleted threads")}
+      description={t(
+        "Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.",
+      )}
+    >
+      <SettingsSwitch
+        checked={rules.onDelete}
+        label={t("Delete worktrees with deleted threads")}
+        onChange={(v) => update({ onDelete: v })}
+      />
+    </SettingRow>
+    <SettingRow
+      label={t("Delete merged worktrees")}
+      description={t(
+        "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
+      )}
+    >
+      <SettingsSwitch
+        checked={rules.onMerge}
+        label={t("Delete merged worktrees")}
+        onChange={(v) => update({ onMerge: v })}
+      />
+    </SettingRow>
+    <SettingRow
+      label={t("Delete inactive worktrees")}
+      description={t(
+        "Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.",
+      )}
+    >
+      <RetentionInput
+        label={t("Delete inactive worktrees")}
+        value={rules.afterDays}
+        min={1}
+        onChange={(n) => update({ afterDays: n })}
+      />
+    </SettingRow>
+    <SettingRow
+      label={t("Delete settled worktrees")}
+      description={t(
+        "Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.",
+      )}
+    >
+      <RetentionInput
+        label={t("Delete settled worktrees")}
+        value={rules.settledAfterDays}
+        min={0}
+        onChange={(n) => update({ settledAfterDays: n })}
+      />
+    </SettingRow>
+    <SettingRow
+      label={t("Delete unchanged worktrees")}
+      description={t("Remove worktrees with no commits beyond the default branch.")}
+    >
+      <SettingsSwitch
+        checked={rules.unchanged}
+        label={t("Delete unchanged worktrees")}
+        onChange={(v) => update({ unchanged: v })}
+      />
+    </SettingRow>
+    <SettingRow
+      label={t("Keep worktrees with local changes")}
+      description={t(
+        rules.keepWhen === "any-local-files"
+          ? "Includes ignored files, except node_modules."
+          : rules.keepWhen === "tracked-changes"
+            ? "Deletes untracked and ignored files, including .env."
+            : "Keeps edits and untracked files. Deletes ignored files, including .env.",
+      )}
+    >
+      <MiniSelect
+        value={rules.keepWhen}
+        options={[
+          { value: "any-local-files", label: t("Any local files") },
+          { value: "uncommitted-changes", label: t("Uncommitted changes") },
+          { value: "tracked-changes", label: t("Edited tracked files") },
+        ]}
+        accessibilityLabel={t("Keep worktrees with local changes")}
+        onChange={(v) => update({ keepWhen: v as WorktreeCleanupRules["keepWhen"] })}
+      />
+    </SettingRow>
+  </View>
+);
+const submodulesOptions = (allowInherit: boolean) => [
+  ...(allowInherit ? [{ value: "__inherit", label: t("Inherit") }] : []),
+  { value: "recursive", label: t("Recursive") },
+  { value: "top-level", label: t("Top level only") },
+  { value: "none", label: t("Skip") },
+];
+const renderProjects = () => {
+  const editAct = () => pd().actions.find((a) => a.id === editActionId()) ?? null;
+  return (
+    <View class="gap-6">
+      <View class="flex-row flex-wrap gap-2">
+        {props.projects.map((p) => (
+          <Button
+            class={`h-8 px-3 items-center rounded-md border ${projId() === p.id ? "border-primary bg-primary/10" : "border-border hover:bg-accent"}`}
+            accessibilityLabel={p.name}
+            onPress={() => {
+              projId.set(p.id);
+              editActionId.set(null);
+            }}
+          >
+            <Text class="text-sm text-foreground">{p.name}</Text>
+          </Button>
+        ))}
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Model")}
+            description={t("Model for new threads in this project.")}
+          >
+            <ModelSelect
+              catalog={props.catalog}
+              value={pd().model}
+              noneLabel={t("App default")}
+              accessibilityLabel={t("Model")}
+              onChange={(sel) => setPd({ model: sel })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Default permissions")}
+            description={t("Permissions for new threads in this project.")}
+          >
+            <MiniSelect
+              value={pd().permissionMode ?? "__none"}
+              options={[
+                { value: "__none", label: t("App default") },
+                ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                  value: m,
+                  label: t(PERMISSION_MODE_LABELS[m]),
+                })),
+              ]}
+              accessibilityLabel={t("Default permissions")}
+              onChange={(v) =>
+                setPd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
+              }
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Automatically pull")}
+            description={t(
+              "Keeps this project's default branch current when the checkout has no local changes or commits.",
+            )}
+          >
+            <SettingsSwitch
+              checked={pd().autoPull}
+              label={t("Automatically pull")}
+              onChange={(v) => setPd({ autoPull: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Remove agent credits when merging")}
+            description={t(
+              "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+            )}
+          >
+            <SettingsSwitch
+              checked={pd().removeAgentCredits}
+              label={t("Remove agent credits when merging")}
+              onChange={(v) => setPd({ removeAgentCredits: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Default pull request merge method")}
+            description={t("Pull requests in this project start with this method.")}
+          >
+            <MiniSelect
+              value={pd().prMergeMethod ?? "__last"}
+              options={[
+                { value: "__last", label: t("Last selected") },
+                { value: "merge", label: t("Merge") },
+                { value: "squash", label: t("Squash and merge") },
+                { value: "rebase", label: t("Rebase and merge") },
+              ]}
+              accessibilityLabel={t("Default pull request merge method")}
+              onChange={(v) =>
+                setPd({
+                  prMergeMethod:
+                    v === "merge" || v === "squash" || v === "rebase" ? v : null,
+                })
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Worktree submodules")}
+            description={t("How new worktrees in this project populate git submodules.")}
+          >
+            <MiniSelect
+              value={pd().worktreeSubmodules ?? "__inherit"}
+              options={submodulesOptions(true)}
+              accessibilityLabel={t("Worktree submodules")}
+              onChange={(v) =>
+                setPd({
+                  worktreeSubmodules:
+                    v === "recursive" || v === "top-level" || v === "none" ? v : null,
+                })
+              }
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Automatic worktree cleanup")}
+            description={t(
+              pd().worktreeCleanupMode === "off"
+                ? "Keep this project's worktrees until you delete them manually."
+                : pd().worktreeCleanupMode === "custom"
+                  ? "Use these rules for this project."
+                  : "Use each machine's worktree cleanup settings.",
+            )}
+          >
+            <MiniSelect
+              value={pd().worktreeCleanupMode}
+              options={[
+                { value: "inherit", label: t("Inherit") },
+                { value: "off", label: t("Off") },
+                { value: "custom", label: t("Custom") },
+              ]}
+              accessibilityLabel={t("Automatic worktree cleanup")}
+              onChange={(v) =>
+                setPd({
+                  worktreeCleanupMode:
+                    v === "off" || v === "custom" ? v : "inherit",
+                })
+              }
+            />
+          </SettingRow>
+        </View>
+        {pd().worktreeCleanupMode === "custom"
+          ? cleanupRows(
+              pd().worktreeCleanupRules,
+              (patch) =>
+                setPd({
+                  worktreeCleanupRules: { ...pd().worktreeCleanupRules, ...patch },
+                }),
+              false,
+            )
+          : null}
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
+        <View class="border border-border rounded-xl px-4">
+          <SettingRow
+            first
+            label={t("Actions")}
+            description={t("Commands that run in this project's checkout.")}
+          >
+            <View class="flex-row justify-end">
+              <Button
+                class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Add action")}
+                onPress={() => {
+                  const id = `a-${Date.now()}`;
+                  setPd({ actions: [...pd().actions, { id, name: "", command: "" }] });
+                  editActionId.set(id);
+                }}
+              >
+                <Text class="text-sm text-foreground">{t("Add action")}</Text>
+              </Button>
+            </View>
+          </SettingRow>
+          {pd().actions.map((a) => (
+            <View class="flex-row items-center gap-2 py-2.5 border-t border-border/60">
+              <Button
+                class="flex-1 items-start"
+                accessibilityLabel={a.name || t("Untitled action")}
+                onPress={() => editActionId.set(a.id)}
+              >
+                <Text class="text-sm text-foreground">{a.name || t("Untitled action")}</Text>
+                <Text class="text-xs text-muted-foreground">{a.command}</Text>
+              </Button>
+              <Button
+                class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Run")}
+                onPress={() => props.onRunProjectAction(projId(), a)}
+              >
+                <Text class="text-sm text-foreground">{t("Run")}</Text>
+              </Button>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Delete")}
+                onPress={() => {
+                  setPd({ actions: pd().actions.filter((x) => x.id !== a.id) });
+                  if (editActionId() === a.id) editActionId.set(null);
+                }}
+              >
+                <Icon name="x" size={14} />
+              </Button>
+            </View>
+          ))}
+          {editAct() ? (
+            <View class="gap-2 py-3 border-t border-border/60">
+                            <DraftInput
+                value={editAct()!.name}
+                onChange={(v) =>
+                  setPd({
+                    actions: pd().actions.map((x) =>
+                      x.id === editAct()!.id ? { ...x, name: v } : x,
+                    ),
+                  })}
+                accessibilityLabel={t("Name")}
+                placeholder={t("Name")}
+              />
+                            <DraftInput
+                value={editAct()!.command}
+                onChange={(v) =>
+                  setPd({
+                    actions: pd().actions.map((x) =>
+                      x.id === editAct()!.id ? { ...x, command: v } : x,
+                    ),
+                  })}
+                accessibilityLabel={t("Command")}
+                placeholder={t("Command")}
+              />
+            </View>
+          ) : null}
+        </View>
+      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.",
+        )}
+      </Text>
+    </View>
+  );
+};
   return (
       <Scroll class="flex-1">
         <View class="w-full max-w-[960px] self-center px-6 py-4 gap-6">
@@ -2009,6 +2962,12 @@ function SettingsContent(props: SettingsContentProps) {
                 </Text>
               </View>
             </View>
+          ) : section() === "projects" ? (
+            renderProjects()
+          ) : section() === "source-control" ? (
+            renderSourceControl()
+          ) : section() === "worktrees" ? (
+            renderWorktrees()
           ) : (
             <View class="gap-2 py-4">
               <Text class="text-base font-semibold text-foreground">
@@ -2037,6 +2996,15 @@ function SettingsContentZh(props: SettingsContentProps) {
       onGeneralChange={props.onGeneralChange}
       providers={props.providers}
       onProvidersChange={props.onProvidersChange}
+      projects={props.projects}
+      projectSettings={props.projectSettings}
+      onProjectChange={props.onProjectChange}
+      worktree={props.worktree}
+      onWorktreeChange={props.onWorktreeChange}
+      sourceControl={props.sourceControl}
+      onSourceControlChange={props.onSourceControlChange}
+      catalog={props.catalog}
+      onRunProjectAction={props.onRunProjectAction}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />
@@ -2056,6 +3024,15 @@ function SettingsContentEn(props: SettingsContentProps) {
       onGeneralChange={props.onGeneralChange}
       providers={props.providers}
       onProvidersChange={props.onProvidersChange}
+      projects={props.projects}
+      projectSettings={props.projectSettings}
+      onProjectChange={props.onProjectChange}
+      worktree={props.worktree}
+      onWorktreeChange={props.onWorktreeChange}
+      sourceControl={props.sourceControl}
+      onSourceControlChange={props.onSourceControlChange}
+      catalog={props.catalog}
+      onRunProjectAction={props.onRunProjectAction}
       onLoginRequest={props.onLoginRequest}
       section={props.section}
     />

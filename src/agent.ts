@@ -264,6 +264,8 @@ const KIND_BINS: Record<string, string> = {
   antigravity: "agy",
   fx: "fx",
   kiro: "kiro-cli",
+  github: "gh",
+  gitlab: "glab",
 };
 
 /**
@@ -367,6 +369,12 @@ export async function probeProviderBinary(
     const out = await runCli("login status");
     if (out !== null) {
       probe.authenticated = /logged in/i.test(out) && !/not logged/i.test(out);
+    }
+  } else if (kind === "github" || kind === "gitlab") {
+    // gh/glab auth status exits non-zero and prints guidance when signed out.
+    const out = await runCli("auth status");
+    if (out !== null) {
+      probe.authenticated = /logged in/i.test(out);
     }
   }
   // antigravity/fx/kiro/acpRegistry: version-only probes (no cheap,

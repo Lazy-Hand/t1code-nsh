@@ -13,6 +13,9 @@ import {
   validateInstanceId,
   resolveWizardNavigation,
   STORAGE_KEY,
+  PROJECT_SETTINGS_KEY,
+  WORKTREE_SETTINGS_KEY,
+  SOURCE_CONTROL_SETTINGS_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import {
@@ -1524,4 +1527,96 @@ test("stdio transports: acp/codex/claude pure helpers", async () => {
   expect(ids).toContain("antigravity");
   expect(ids).toContain("acp:omp");
   expect(merged.providers.find((p) => p.id === "fx")?.models[0].id).toBe("default");
+});
+
+test("projects/worktrees/source-control settings parse", async () => {
+  const {
+    parseProjectSettings,
+    parseWorktreeSettings,
+    parseSourceControlSettings,
+    isSourceControlProviderOffered,
+    DEFAULT_WORKTREE_SETTINGS,
+  } = await import("./src/persistence");
+  expect(parseWorktreeSettings(null)).toEqual(DEFAULT_WORKTREE_SETTINGS);
+  const wt = parseWorktreeSettings(
+    JSON.stringify({
+      worktreesDirectory: "~/wt",
+      startFromOrigin: false,
+      submodules: "none",
+      branchNamingMode: "semantic",
+      branchNamePrefix: "zz",
+      branchNameInstructions: "hi",
+      cleanup: { keepWhen: "tracked-changes", afterDays: 7, settledAfterDays: 0, onMerge: true },
+    }),
+  );
+  expect(wt.worktreesDirectory).toBe("~/wt");
+  expect(wt.startFromOrigin).toBe(false);
+  expect(wt.submodules).toBe("none");
+  expect(wt.branchNamingMode).toBe("semantic");
+  expect(wt.cleanup.keepWhen).toBe("tracked-changes");
+  expect(wt.cleanup.afterDays).toBe(7);
+  expect(wt.cleanup.settledAfterDays).toBe(0);
+  expect(wt.cleanup.onDelete).toBe(false);
+  // Invalid values fall back to contracts defaults.
+  const bad = parseWorktreeSettings(JSON.stringify({ branchNamingMode: "nope", submodules: "nope", cleanup: { afterDays: -3, settledAfterDays: "x" } }));
+  expect(bad.branchNamingMode).toBe("static");
+  expect(bad.submodules).toBeNull();
+  expect(bad.cleanup.afterDays).toBeNull();
+  expect(bad.cleanup.settledAfterDays).toBeNull();
+  const projects = parseProjectSettings(null);
+  expect(projects).toEqual({});
+  const pp = parseProjectSettings(
+    JSON.stringify({
+      "p-nsh": {
+        autoPull: true,
+        prMergeMethod: "squash",
+        permissionMode: "auto-edits",
+        worktreeCleanupMode: "custom",
+        actions: [{ id: "a1", name: "Test", command: "npm test" }, { nope: 1 }],
+        model: { providerID: "pi", modelID: "x/y", label: "X" },
+      },
+    }),
+  );
+  expect(pp["p-nsh"].autoPull).toBe(true);
+  expect(pp["p-nsh"].prMergeMethod).toBe("squash");
+  expect(pp["p-nsh"].permissionMode).toBe("auto-edits");
+  expect(pp["p-nsh"].actions).toEqual([{ id: "a1", name: "Test", command: "npm test" }]);
+  expect(pp["p-nsh"].model?.modelID).toBe("x/y");
+  expect(pp["p-nsh"].worktreeCleanupMode).toBe("custom");
+  const sc = parseSourceControlSettings(null);
+  expect(sc.writingStyleMode).toBe("repo_conventions");
+  expect(sc.followChangeRequestTemplates).toBe(true);
+  expect(isSourceControlProviderOffered(sc.offeredProviders, "github")).toBe(true);
+  expect(isSourceControlProviderOffered(sc.offeredProviders, "gitlab")).toBe(false);
+  const sc2 = parseSourceControlSettings(JSON.stringify({ offeredProviders: { github: false, gitlab: true }, writingStyleMode: "custom" }));
+  expect(isSourceControlProviderOffered(sc2.offeredProviders, "github")).toBe(false);
+  expect(isSourceControlProviderOffered(sc2.offeredProviders, "gitlab")).toBe(true);
+  expect(sc2.writingStyleMode).toBe("custom");
+});
+
+test("settings projects/worktrees/source-control pages persist", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Projects");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Automatically pull")));
+  await app.press("Automatically pull");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_SETTINGS_KEY] ?? "").includes('"autoPull":true'),
+  );
+  await app.press("Worktrees");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Branch prefix")));
+  // Two type calls with a render gap: one batched app.type("zz") loses
+  // the second character against the controlled value round-trip.
+  await app.type("label:Branch prefix", "z");
+  await new Promise((r) => setTimeout(r, 400));
+  await app.type("label:Branch prefix", "z");
+  await app.waitUntil(() =>
+    (app.storage()[WORKTREE_SETTINGS_KEY] ?? "").includes('"branchNamePrefix":"t3zz"'),
+  );
+  await app.press("Source control");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Version Control")));
+  await app.press("GitHub >> nth=0");
+  await app.waitUntil(() =>
+    (app.storage()[SOURCE_CONTROL_SETTINGS_KEY] ?? "").includes('"github":false'),
+  );
 });
