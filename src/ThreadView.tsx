@@ -374,10 +374,24 @@ export function ThreadView(props: {
   // submits. NSH Input.onKeyPress carries no modifiers (docs: forms and
   // keyboard), so ⌘+Enter goes through keymap, scoped to composer focus.
   const composerFocused = signal(false);
+  // composer.sendAlternate (flip follow-up behavior for one message):
+  // mod+enter normally, mod+shift+enter when the send mode requires the
+  // modifier (original resolveShortcutForComposerModifier). When the
+  // modifier is required, plain mod+enter is the foreground send.
+  const composerRequiresModifier = () =>
+    props.sendShortcut === "mod-enter" ||
+    (props.sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(props.draft));
   keymap.bind(
     "mod+enter",
     () => {
-      if (composerFocused()) send();
+      if (composerFocused()) send(!composerRequiresModifier());
+    },
+    { when: "always" },
+  );
+  keymap.bind(
+    "mod+shift+enter",
+    () => {
+      if (composerFocused() && composerRequiresModifier()) send(true);
     },
     { when: "always" },
   );

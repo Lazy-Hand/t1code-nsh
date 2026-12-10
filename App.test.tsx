@@ -988,3 +988,96 @@ test("mod-enter send shortcut: plain Enter does not send, Cmd+Enter sends", asyn
   );
   expect(app.texts().join(" ").includes("via mod")).toBe(true);
 });
+
+test("mod+enter flips follow-up behavior while a turn runs (enter mode)", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "approval",
+            label: "Write approval",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        followUpBehavior: "steer",
+        sendShortcut: "enter",
+      }),
+    },
+  });
+  await app.type("Ask anything. @ files, $ skills, / commands", "first");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  await app.type(
+    "Ask anything. @ files, $ skills, / commands",
+    "flip-queued-msg",
+  );
+  await app.keyboard.press("mod+enter");
+  // Flip: steer (default) inverted to queue — chip appears, approval
+  // is NOT declined the way a steer send would decline it.
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("flip-queued-msg")),
+  );
+  await app.wait(800);
+  expect(app.texts().some((x) => x.includes("Declined"))).toBe(false);
+  expect(app.texts().some((x) => x.includes("Waiting for approval"))).toBe(true);
+  await app.press("Approve");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
+  // Queue drains: the flipped message runs and asks again.
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  await app.press("Approve");
+});
+
+test("mod+shift+enter flips while running in mod-enter mode", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "approval",
+            label: "Write approval",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        followUpBehavior: "steer",
+        sendShortcut: "mod-enter",
+      }),
+    },
+  });
+  await app.type("Ask anything. @ files, $ skills, / commands", "first");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    { timeout: 20000 },
+  );
+  await app.type(
+    "Ask anything. @ files, $ skills, / commands",
+    "shift-flip-msg",
+  );
+  await app.keyboard.press("mod+shift+enter");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("shift-flip-msg")),
+  );
+  await app.wait(800);
+  expect(app.texts().some((x) => x.includes("Declined"))).toBe(false);
+  await app.press("Approve");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
+});

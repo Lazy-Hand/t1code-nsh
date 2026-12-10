@@ -434,7 +434,14 @@ streaming verified by the user via nsh run.
   count) with Refresh (fetchModelCatalog cache bypass)
   and offline reason line. Deviations: rich-text toggle
   is stored-only (NSH composer is a plain Input; no
-  formatted-Markdown rendering while typing); Cmd-flip
-  for follow-ups still not wired (description text is
-  the original's); Providers has no instance/auth
-  management.
+  formatted-Markdown rendering while typing); Providers
+  has no instance/auth management. Cmd-flip wired next:
+  composer.sendAlternate via keymap — mod+enter flips
+  while running unless the send mode requires the
+  modifier, then mod+shift+enter flips (original
+  resolveShortcutForComposerModifier in
+  packages/shared/src/keybindings.ts). Deviation:
+  thread.steerQueuedMessage (default mod+shift+enter:
+  steer the first queued message now) not wired — in
+  mod-enter modes that keystroke flips instead, as the
+  original's modifier resolution also reassigns it.
