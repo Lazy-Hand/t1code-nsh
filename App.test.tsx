@@ -1897,3 +1897,146 @@ test("new thread env chip switches to worktree and send degrades gracefully", as
     { timeout: 30000 },
   );
 });
+
+test("browser input normalization and origin helpers", async () => {
+  const { normalizeBrowserInput, originOf, parseBrowserTabs, parseBrowserHistory } =
+    await import("./src/BrowserPanel");
+  expect(normalizeBrowserInput("example.com/x", "/home/u/proj")).toBe("https://example.com/x");
+  expect(normalizeBrowserInput("127.0.0.1:5173", "/home/u/proj")).toBe("http://127.0.0.1:5173");
+  expect(normalizeBrowserInput("localhost:3000/app", "/home/u/proj")).toBe("http://localhost:3000/app");
+  expect(normalizeBrowserInput("https://a.b/c", "/home/u/proj")).toBe("https://a.b/c");
+  expect(normalizeBrowserInput("ftp://a.b/c", "/home/u/proj")).toBeNull();
+  expect(normalizeBrowserInput("just words here", "/home/u/proj")).toBeNull();
+  expect(normalizeBrowserInput("./index.html", "/home/u/proj")).toContain("file:///home/u/proj/index.html");
+  expect(normalizeBrowserInput("/tmp/a.html", "/home/u/proj")).toContain("file:///tmp/a.html");
+  expect(originOf("http://127.0.0.1:5173/x")).toBe("http://127.0.0.1:5173");
+  expect(originOf("file:///tmp/a.html")).toBeUndefined();
+  expect(parseBrowserTabs(null)).toBeNull();
+  expect(parseBrowserTabs(JSON.stringify({ tabs: [{ id: "t1", url: "https://a.b", title: "A" }], activeId: "missing" }))).toEqual({ tabs: [{ id: "t1", url: "https://a.b", title: "A" }], activeId: "t1" });
+  expect(parseBrowserHistory(JSON.stringify([{ url: "https://a.b" }, { nope: 1 }]))).toEqual([{ url: "https://a.b", title: "https://a.b" }]);
+});
+
+test("browser panel navigates and persists tabs", async () => {
+  const { BROWSER_TABS_KEY } = await import("./src/BrowserPanel");
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("No preview yet"));
+  await app.type("label:Search or enter URL", "127.0.0.1:9");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().includes("127.0.0.1"));
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_TABS_KEY] ?? "").includes("http://127.0.0.1:9"),
+  );
+  await app.press("New tab");
+  await app.waitUntil(() => app.texts().includes("New tab"));
+});
+
+test("mcp config parsers and editors", async () => {
+  const {
+    parseJsonMcpServers,
+    parseClaudeMcpServers,
+    parseOpencodeMcp,
+    parseCodexToml,
+    applyCodexTomlEdit,
+    applyJsonMcpEdit,
+    splitCommandArgs,
+  } = await import("./src/agent");
+  const json = parseJsonMcpServers(
+    JSON.stringify({
+      mcpServers: {
+        a: { command: "npx", args: ["-y", "srv"], env: { K: "V" } },
+        b: { url: "https://x.example/mcp", headers: { Authorization: "Bearer z" }, disabled: true },
+        c: { type: "sse", url: "https://y.example/sse" },
+      },
+    }),
+    "fx",
+    "fx",
+  );
+  expect(json.length).toBe(3);
+  expect(json[0].transport).toEqual({ type: "stdio", command: "npx", args: ["-y", "srv"], env: [{ name: "K", value: "V" }] });
+  expect(json[1].disabled).toBe(true);
+  expect(json[1].transport.type).toBe("http");
+  expect(json[2].transport).toEqual({ type: "unsupported", kind: "sse" });
+  const claude = parseClaudeMcpServers(
+    JSON.stringify({
+      mcpServers: { top: { command: "x" } },
+      projects: { "/home/u/proj": { mcpServers: { local: { command: "y" } } } },
+    }),
+    "claudeAgent",
+    "Claude",
+  );
+  expect(claude.map((e) => e.name)).toEqual(["top", "local"]);
+  expect(claude[1].project).toBe("/home/u/proj");
+  const oc = parseOpencodeMcp(
+    JSON.stringify({
+      mcp: {
+        one: { type: "local", command: ["node", "srv.js"], environment: { A: "1" } },
+        two: { type: "remote", url: "https://r.example/mcp", enabled: false },
+      },
+    }),
+    "opencode",
+    "OpenCode",
+  );
+  expect(oc[0].transport).toMatchObject({ type: "stdio", command: "node", args: ["srv.js"] });
+  expect(oc[1].disabled).toBe(true);
+  const toml = [
+    'model = "gpt-x"',
+    "",
+    "[mcp_servers.dbx]",
+    'command = "dbx-mcp"',
+    'args = ["--stdio"]',
+    "",
+    "[mcp_servers.dbx.env]",
+    'TOKEN = "secret"',
+    'PASSTHRU = "${HOME:-}"',
+    "",
+    "[mcp_servers.remote1]",
+    'url = "https://r.example/mcp"',
+    'bearer_token_env_var = "RTOKEN"',
+    "enabled = false",
+    "",
+  ].join("\n");
+  const codex = parseCodexToml(toml, "codex", "Codex");
+  expect(codex.map((e) => e.name)).toEqual(["dbx", "remote1"]);
+  expect(codex[0].transport).toMatchObject({ type: "stdio", command: "dbx-mcp", envPassthrough: ["HOME"] });
+  expect(codex[1].disabled).toBe(true);
+  expect(codex[1].transport).toMatchObject({ type: "http", bearerEnvVar: "RTOKEN" });
+  const entry: any = {
+    sourceId: "codex",
+    sourceLabel: "Codex",
+    name: "newone",
+    disabled: false,
+    transport: { type: "stdio", command: "srv", args: ["-x"], env: [{ name: "K", value: "V" }] },
+  };
+  const inserted = applyCodexTomlEdit(toml, "newone", entry);
+  expect(inserted).toContain('[mcp_servers.newone]');
+  expect(inserted).toContain('model = "gpt-x"');
+  const reparsed = parseCodexToml(inserted, "codex", "Codex");
+  expect(reparsed.map((e) => e.name)).toContain("newone");
+  const deleted = applyCodexTomlEdit(inserted, "dbx", null);
+  expect(parseCodexToml(deleted, "codex", "Codex").map((e) => e.name)).toEqual(["remote1", "newone"]);
+  expect(deleted).toContain('[mcp_servers.remote1]');
+  const jsonEdited = applyJsonMcpEdit(
+    JSON.stringify({ mcpServers: { a: { command: "old", custom: 1 } } }),
+    "json",
+    "a",
+    { sourceId: "fx", sourceLabel: "fx", name: "a", disabled: true, transport: { type: "stdio", command: "new", args: [], env: [] } },
+  );
+  const editedParsed = parseJsonMcpServers(jsonEdited, "fx", "fx");
+  expect(editedParsed[0].disabled).toBe(true);
+  expect(editedParsed[0].transport).toMatchObject({ command: "new" });
+  expect(JSON.parse(jsonEdited).mcpServers.a.custom).toBe(1);
+  expect(splitCommandArgs("-y @scope/pkg --flag 'two words' \"three words\"")).toEqual(["-y", "@scope/pkg", "--flag", "two words", "three words"]);
+});
+
+test("tools page renders discovery state and add form", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Tools");
+  // Discovery outcome depends on the host machine's real agent configs
+  // (entries, empty state, or read errors) — the section title always renders.
+  await app.waitUntil(() => app.texts().includes("Found in your agents"));
+  await app.press("Add server");
+  await app.waitUntil(() => app.texts().includes("Server name"));
+});

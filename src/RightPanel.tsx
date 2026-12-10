@@ -1,4 +1,5 @@
-import { colorScheme, signal, Text, View, WebView } from "nsh";
+import { colorScheme, signal, Text, View } from "nsh";
+import { BrowserPanel } from "./BrowserPanel";
 import { Button, DiffView, Menu, MenuItem, Tab, Tabs } from "nsh/base";
 import type { GitActionId, GitQuickAction } from "./agent";
 import { type Project } from "./data";
@@ -248,17 +249,7 @@ export function RightColumn(props: {
           </Tabs>
           {props.tab === "preview" ? (
             <View class="flex-1 px-3 py-3">
-              <View
-                class="w-full self-center flex-1"
-                style={{ maxWidth: props.htmlPreviewMaxWidth }}
-              >
-                <WebView
-                  class="flex-1 border border-border rounded-lg"
-                  html={"<html><body style='font-family: sans-serif; padding: 16px;'><h2>Preview</h2><p>" + t("HTML preview surface (demo page).") + "</p><p>" +
-        t("The HTML preview width setting caps this surface when the panel is wider than the chat column.") +
-        "</p></body></html>"}
-                />
-              </View>
+              <BrowserPanel cwd={props.cwd} maxWidth={props.htmlPreviewMaxWidth} />
             </View>
           ) : props.tab === "diff" ? (
             <View class="flex-1 px-3 py-3 gap-2">

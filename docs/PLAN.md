@@ -1032,3 +1032,77 @@ streaming verified by the user via nsh run.
   (env chip -> worktree mode persisted -> send degrades
   gracefully headless); full suite green. Live worktree creation
   needs `nsh run` (test host cannot spawn git).
+- Follow-up (real Browser panel): the demo HTML preview surface is
+  replaced by a working browser (sources first:
+  components/preview PreviewPanel/PreviewView/PreviewChromeRow/
+  PreviewEmptyState + browser/webUrl.ts loopback rules; then NSH
+  docs: elements/web-view.md — src/allowOrigin/
+  onNavigationStateChange/ref methods — and
+  sandbox-and-capabilities.md webview section). New
+  src/BrowserPanel.tsx: tab strip (add/close/select, labels from
+  page title or hostname), chrome row (Back/Forward/Stop-or-
+  Refresh wired to the WebView ref, address input with Enter to
+  navigate), capability-gated navigation via per-tab allowOrigin
+  from the entered URL's origin with capabilities.webview
+  runtimeOrigin declared (hosts stays empty; in-page navigations
+  to other origins are denied by the platform and surface via
+  onError), empty state with persistently stored recently-used
+  URLs (max 8, removable) and local dev servers discovered by
+  loopback port probe (5173/3000/5174/4173/4321/8080/8000/5000/
+  4200/9000...), and Storage-persisted tabs (restored on mount;
+  page state itself is not preserved across panel switches).
+  URL normalization follows the original loopback heuristics:
+  bare hosts -> https, localhost/127.0.0.1 -> http, ./ ../ ~/
+  absolute and .html paths -> file:// (resolved against the
+  project cwd), other schemes and free text rejected with a
+  visible hint (no search engine). Deviations: local WebView
+  only (no Electron/server browser surfaces, no agent browser
+  control), no find bar, zoom/device toolbars, annotations,
+  recording or mini-player, no Files-tab click-to-preview
+  wiring (typed paths only; NSH Picker returns bytes, not
+  paths), only the active tab's web view is mounted, single-line
+  body-less chrome (no per-tab favicons). Verified: nsh check
+  green; pure tests for normalization/origin/tab+history parsing;
+  UI test navigates to a loopback URL, sees the tab chip, and
+  confirms persisted tabs. Live page rendering needs `nsh run`
+  (test host cannot load real pages).
+- Follow-up (Tools settings — MCP management): the Tools page is
+  wired as direct management of the agents' own config files
+  (sources first: ToolsSettingsPanel.tsx managed + "Found in your
+  agents" sections and server-side mcp/AgentMcpServers.ts
+  discovery; then NSH docs: standard-modules.md fs roots +
+  sandbox-and-capabilities.md). Discovery reads the same six
+  files as the original (Claude ~/.claude.json incl. per-project
+  entries, Codex ~/.codex/config.toml, Grok Build ~/.cursor/
+  mcp.json, Kiro ~/.kiro/settings/mcp.json, Antigravity
+  ~/.gemini/antigravity/mcp_config.json, fx ~/.fx/mcp.json) plus
+  OpenCode ~/.config/opencode/opencode.json (NSH addition: it is
+  the file the opencode serve actually reads; also verified
+  against this machine's real configs). New agent.ts layer:
+  unified McpServerEntry model, JSON/JSONC + TOML section parsers
+  (Codex env passthrough and bearer-token patterns preserved),
+  pure textual editors (JSON re-serialized merged in place;
+  TOML sections replaced textually so the rest of the file is
+  byte-preserved), per-source enable semantics (opencode
+  enabled, Codex enabled=false, others disabled flag), and an
+  MCP probe (stdio initialize/tools/list over JSON-RPC with env
+  expansion through the login shell, or HTTP initialize +
+  tools/list with session-id propagation). UI: grouped-by-agent
+  rows with transport summary, agent filter, Test/Edit/Delete
+  (two-step), enable switches, add/edit form (stdio/http, args
+  quote-aware split, env/header KV rows), loading/error/empty
+  states matching the original strings. nsh.json fs roots gain
+  the exact config paths (dirs + ~/.claude.json file). Pi is not
+  a source (no mcpServers config; MCP comes via extensions).
+  Deviations: no T3-managed MCP gateway/registry section and no
+  sign-in/OAuth flow (the page footnote says so); Claude
+  per-project entries are read-only; editors normalize JSON
+  formatting on save and drop unknown Codex section keys when a
+  section is rewritten; Claude/Codex env-var override dirs
+  (CLAUDE_CONFIG_DIR/CODEX_HOME/FX_HOME) are ignored (defaults
+  only); probe uses the login-shell environment. Verified:
+  nsh check green; pure parser/editor tests (JSON shapes,
+  Codex TOML round-trip incl. subtable delete, JSONC tolerance,
+  args splitting); UI test renders the page against this host's
+  real configs (discovery found Grok Build + OpenCode servers
+  live in the test run) and opens the add form.

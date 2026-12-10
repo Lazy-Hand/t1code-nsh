@@ -91,16 +91,31 @@
     "fs": {
       "read": [
         "${homeDir}/workspace/project/t1code-nsh",
-        "${homeDir}/workspace/t1-code"
+        "${homeDir}/workspace/t1-code",
+        "${homeDir}/.config/opencode",
+        "${homeDir}/.claude.json",
+        "${homeDir}/.codex",
+        "${homeDir}/.cursor",
+        "${homeDir}/.kiro",
+        "${homeDir}/.gemini",
+        "${homeDir}/.fx"
       ],
       "write": [
         "${dataDir}",
         "${homeDir}/workspace/project/t1code-nsh",
-        "${homeDir}/workspace/t1-code"
+        "${homeDir}/workspace/t1-code",
+        "${homeDir}/.config/opencode",
+        "${homeDir}/.claude.json",
+        "${homeDir}/.codex",
+        "${homeDir}/.cursor",
+        "${homeDir}/.kiro",
+        "${homeDir}/.gemini",
+        "${homeDir}/.fx"
       ]
     },
     "webview": {
-      "hosts": []
+      "hosts": [],
+      "runtimeOrigin": true
     },
     "network": {
       "hosts": [

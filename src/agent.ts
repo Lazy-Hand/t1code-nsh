@@ -3350,6 +3350,822 @@ export async function removeGitWorktree(
     return false;
   }
 }
+// --- MCP server discovery / editing / probing ---------------------------------
+// Sources mirror the original server-side discovery
+// (apps/server/src/mcp/AgentMcpServers.ts): Claude .claude.json (user +
+// per-project), Codex config.toml [mcp_servers.*], Grok Build
+// ~/.cursor/mcp.json, Kiro ~/.kiro/settings/mcp.json, Antigravity
+// ~/.gemini/antigravity/mcp_config.json, fx ~/.fx/mcp.json — plus
+// OpenCode ~/.config/opencode/opencode.json "mcp" (NSH addition: it is
+// the config the opencode serve actually reads). The original copies
+// found servers into its own registry and never edits agent files;
+// NSH has no registry, so edits write back to the source file
+// (JSON files are re-serialized; TOML sections are replaced textually).
+
+export type McpTransport =
+  | {
+      type: "stdio";
+      command: string;
+      args: string[];
+      env: { name: string; value: string }[];
+      envPassthrough?: string[];
+    }
+  | {
+      type: "http";
+      url: string;
+      headers: { name: string; value: string }[];
+      bearerEnvVar?: string;
+    }
+  | { type: "unsupported"; kind: string };
+
+export interface McpServerEntry {
+  sourceId: string;
+  sourceLabel: string;
+  name: string;
+  project?: string;
+  disabled: boolean;
+  transport: McpTransport;
+}
+
+type McpSourceKind = "claude" | "codex" | "opencode" | "json";
+
+export interface McpSourceDef {
+  id: string;
+  label: string;
+  path: string;
+  kind: McpSourceKind;
+}
+
+export function mcpSourceDefs(home: string): McpSourceDef[] {
+  return [
+    { id: "claudeAgent", label: "Claude", path: `${home}/.claude.json`, kind: "claude" },
+    { id: "codex", label: "Codex", path: `${home}/.codex/config.toml`, kind: "codex" },
+    { id: "cursor", label: "Grok Build", path: `${home}/.cursor/mcp.json`, kind: "json" },
+    { id: "kiro", label: "Kiro", path: `${home}/.kiro/settings/mcp.json`, kind: "json" },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      path: `${home}/.gemini/antigravity/mcp_config.json`,
+      kind: "json",
+    },
+    { id: "fx", label: "fx", path: `${home}/.fx/mcp.json`, kind: "json" },
+    {
+      id: "opencode",
+      label: "OpenCode",
+      path: `${home}/.config/opencode/opencode.json`,
+      kind: "opencode",
+    },
+  ];
+}
+
+function mcpVars(
+  record: unknown,
+): { name: string; value: string }[] {
+  const r = asRecord(record);
+  if (!r) return [];
+  return Object.entries(r).map(([name, value]) => ({
+    name,
+    value: typeof value === "string" ? value : String(value ?? ""),
+  }));
+}
+
+function jsonMcpEntry(
+  sourceId: string,
+  sourceLabel: string,
+  name: string,
+  entry: unknown,
+  project?: string,
+): McpServerEntry | null {
+  const e = asRecord(entry);
+  if (!e) return null;
+  const common = {
+    sourceId,
+    sourceLabel,
+    name,
+    ...(project !== undefined ? { project } : {}),
+    disabled: e.disabled === true || e.enabled === false,
+  };
+  const command = typeof e.command === "string" ? e.command : undefined;
+  if (command !== undefined) {
+    return {
+      ...common,
+      transport: {
+        type: "stdio",
+        command,
+        args: Array.isArray(e.args)
+          ? e.args.filter((a): a is string => typeof a === "string")
+          : [],
+        env: mcpVars(e.env),
+      },
+    };
+  }
+  const url =
+    (typeof e.url === "string" ? e.url : undefined) ??
+    (typeof e.serverUrl === "string" ? e.serverUrl : undefined) ??
+    (typeof e.httpUrl === "string" ? e.httpUrl : undefined);
+  if (url === undefined) return null;
+  if (e.type === "sse") {
+    return { ...common, transport: { type: "unsupported", kind: "sse" } };
+  }
+  return {
+    ...common,
+    transport: { type: "http", url, headers: mcpVars(e.headers) },
+  };
+}
+
+/** Strip // and block comments + trailing commas (JSONC tolerance for reading). */
+export function stripJsonComments(text: string): string {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      out += c;
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += c;
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+function parseJsonText(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(stripJsonComments(text)) as unknown;
+    return asRecord(v);
+  } catch {
+    return null;
+  }
+}
+
+export function parseJsonMcpServers(
+  text: string,
+  sourceId: string,
+  sourceLabel: string,
+): McpServerEntry[] {
+  const file = parseJsonText(text);
+  const servers = asRecord(file?.mcpServers);
+  if (!servers) return [];
+  return Object.entries(servers)
+    .map(([name, entry]) => jsonMcpEntry(sourceId, sourceLabel, name, entry))
+    .filter((x): x is McpServerEntry => x !== null);
+}
+
+export function parseClaudeMcpServers(
+  text: string,
+  sourceId: string,
+  sourceLabel: string,
+): McpServerEntry[] {
+  const file = parseJsonText(text);
+  if (!file) return [];
+  const out = parseJsonMcpServers(text, sourceId, sourceLabel);
+  const projects = asRecord(file.projects);
+  if (projects) {
+    for (const [folder, proj] of Object.entries(projects)) {
+      const servers = asRecord(asRecord(proj)?.mcpServers);
+      if (!servers) continue;
+      for (const [name, entry] of Object.entries(servers)) {
+        const parsed = jsonMcpEntry(sourceId, sourceLabel, name, entry, folder);
+        if (parsed) out.push(parsed);
+      }
+    }
+  }
+  return out;
+}
+
+export function parseOpencodeMcp(
+  text: string,
+  sourceId: string,
+  sourceLabel: string,
+): McpServerEntry[] {
+  const file = parseJsonText(text);
+  const mcp = asRecord(file?.mcp);
+  if (!mcp) return [];
+  const out: McpServerEntry[] = [];
+  for (const [name, raw] of Object.entries(mcp)) {
+    const e = asRecord(raw);
+    if (!e) continue;
+    const disabled = e.enabled === false;
+    if (e.type === "remote" && typeof e.url === "string") {
+      out.push({
+        sourceId,
+        sourceLabel,
+        name,
+        disabled,
+        transport: { type: "http", url: e.url, headers: mcpVars(e.headers) },
+      });
+      continue;
+    }
+    const command = Array.isArray(e.command)
+      ? e.command.filter((a): a is string => typeof a === "string")
+      : [];
+    if (command.length) {
+      out.push({
+        sourceId,
+        sourceLabel,
+        name,
+        disabled,
+        transport: {
+          type: "stdio",
+          command: command[0],
+          args: command.slice(1),
+          env: mcpVars(e.environment),
+        },
+      });
+    }
+  }
+  return out;
+}
+
+function tomlStringValue(raw: string): string | null {
+  const t = raw.trim();
+  if (t.startsWith('"')) {
+    try {
+      return JSON.parse(t) as string;
+    } catch {
+      return null;
+    }
+  }
+  if (t.startsWith("'") && t.endsWith("'") && t.length >= 2) return t.slice(1, -1);
+  return null;
+}
+
+function tomlStringArray(raw: string): string[] {
+  const inner = raw.trim().replace(/^\[/, "").replace(/\]$/, "");
+  const out: string[] = [];
+  let cur = "";
+  let inStr: string | null = null;
+  let esc = false;
+  for (const c of inner) {
+    if (inStr) {
+      cur += c;
+      if (esc) esc = false;
+      else if (c === "\\" && inStr === '"') esc = true;
+      else if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inStr = c;
+      cur += c;
+    } else if (c === ",") {
+      const v = tomlStringValue(cur);
+      if (v !== null) out.push(v);
+      cur = "";
+    } else {
+      cur += c;
+    }
+  }
+  const last = tomlStringValue(cur);
+  if (last !== null) out.push(last);
+  return out;
+}
+
+/** Parse [mcp_servers.<name>] tables from Codex config.toml (subset). */
+export function parseCodexToml(
+  text: string,
+  sourceId: string,
+  sourceLabel: string,
+): McpServerEntry[] {
+  interface Section {
+    name: string;
+    kind: "main" | "env" | "http_headers";
+    lines: Record<string, string>;
+  }
+  const sections: Section[] = [];
+  let current: Section | null = null;
+  let pendingKey: string | null = null;
+  let pendingValue = "";
+  const flushPending = () => {
+    if (current && pendingKey) current.lines[pendingKey] = pendingValue.trim();
+    pendingKey = null;
+    pendingValue = "";
+  };
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    const header = /^\[mcp_servers\.((?:"((?:[^"\\]|\\.)*)")|([^\]]+))\]\s*$/.exec(line);
+    if (header) {
+      flushPending();
+      let name = header[2] ?? header[3] ?? "";
+      try {
+        name = header[2] ? (JSON.parse(`"${name}"`) as string) : name.trim();
+      } catch {}
+      let kind: Section["kind"] = "main";
+      const suffix = /\.(env|http_headers)$/.exec(name);
+      if (suffix) {
+        kind = suffix[1] === "env" ? "env" : "http_headers";
+        name = name.slice(0, name.length - suffix[0].length);
+      }
+      current = { name: name.trim(), kind, lines: {} };
+      sections.push(current);
+      continue;
+    }
+    if (/^\[/.test(line)) {
+      flushPending();
+      current = null;
+      continue;
+    }
+    if (!current) continue;
+    if (pendingKey) {
+      pendingValue += ` ${line}`;
+      if (pendingValue.includes("]")) flushPending();
+      continue;
+    }
+    const kv = /^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.*)$/.exec(line);
+    if (kv) {
+      const key = kv[1].replace(/^"|"$/g, "");
+      pendingKey = key;
+      pendingValue = kv[2];
+      if (!pendingValue.startsWith("[") || pendingValue.includes("]")) flushPending();
+    }
+  }
+  flushPending();
+  const byName = new Map<string, McpServerEntry>();
+  const envByName = new Map<string, { name: string; value: string }[]>();
+  const headersByName = new Map<string, { name: string; value: string }[]>();
+  for (const s of sections) {
+    if (s.kind === "env") {
+      envByName.set(
+        s.name,
+        Object.entries(s.lines).flatMap(([k, v]) => {
+          const val = tomlStringValue(v);
+          return val !== null ? [{ name: k, value: val }] : [];
+        }),
+      );
+    } else if (s.kind === "http_headers") {
+      headersByName.set(
+        s.name,
+        Object.entries(s.lines).flatMap(([k, v]) => {
+          const val = tomlStringValue(v);
+          return val !== null ? [{ name: k, value: val }] : [];
+        }),
+      );
+    }
+  }
+  for (const s of sections) {
+    if (s.kind !== "main" || byName.has(s.name)) continue;
+    const disabled = s.lines.enabled?.trim() === "false";
+    const base = { sourceId, sourceLabel, name: s.name, disabled };
+    const command = s.lines.command ? tomlStringValue(s.lines.command) : null;
+    if (command !== null && command !== undefined) {
+      const env: { name: string; value: string }[] = [];
+      const passthrough: string[] = [];
+      for (const e of envByName.get(s.name) ?? []) {
+        const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*):-\}$/.exec(e.value);
+        if (m) passthrough.push(m[1]);
+        else env.push(e);
+      }
+      if (s.lines.env_vars) {
+        for (const v of tomlStringArray(s.lines.env_vars)) passthrough.push(v);
+      }
+      byName.set(s.name, {
+        ...base,
+        transport: {
+          type: "stdio",
+          command,
+          args: s.lines.args ? tomlStringArray(s.lines.args) : [],
+          env,
+          ...(passthrough.length ? { envPassthrough: passthrough } : {}),
+        },
+      });
+      continue;
+    }
+    const url = s.lines.url ? tomlStringValue(s.lines.url) : null;
+    if (url) {
+      const bearer = s.lines.bearer_token_env_var
+        ? tomlStringValue(s.lines.bearer_token_env_var)
+        : null;
+      const headers = [...(headersByName.get(s.name) ?? [])];
+      // A literal Authorization: Bearer ${VAR} written by hand stays a header.
+      byName.set(s.name, {
+        ...base,
+        transport: {
+          type: "http",
+          url,
+          headers,
+          ...(bearer ? { bearerEnvVar: bearer } : {}),
+        },
+      });
+    }
+  }
+  return [...byName.values()];
+}
+
+function tomlNameSegment(name: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
+}
+
+function tomlEscape(s: string): string {
+  return JSON.stringify(s);
+}
+
+/** Replace/remove one [mcp_servers.<name>] block set in TOML text (pure). */
+export function applyCodexTomlEdit(
+  text: string,
+  name: string,
+  entry: McpServerEntry | null,
+): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    const header = /^\s*\[mcp_servers\./.test(line);
+    if (header) {
+      const h = /^\s*\[mcp_servers\.((?:"((?:[^"\\]|\\.)*)")|([^\]]+))\]/.exec(line);
+      let hname = h?.[2] ?? h?.[3] ?? "";
+      try {
+        hname = h?.[2] ? (JSON.parse(`"${hname}"`) as string) : hname.trim();
+      } catch {}
+      const suffix = /\.(env|http_headers)$/.exec(hname);
+      const base = suffix ? hname.slice(0, hname.length - suffix[0].length) : hname;
+      skipping = base === name;
+      if (skipping) continue;
+    } else if (/^\s*\[/.test(line)) {
+      skipping = false;
+    }
+    if (!skipping) out.push(line);
+  }
+  let result = out.join("\n");
+  if (!entry) return result;
+  const seg = tomlNameSegment(name);
+  const block: string[] = [`[mcp_servers.${seg}]`];
+  const t = entry.transport;
+  if (t.type === "stdio") {
+    block.push(`command = ${tomlEscape(t.command)}`);
+    if (t.args.length) {
+      block.push(`args = [${t.args.map(tomlEscape).join(", ")}]`);
+    }
+    if (t.envPassthrough?.length) {
+      block.push(`env_vars = [${t.envPassthrough.map(tomlEscape).join(", ")}]`);
+    }
+  } else if (t.type === "http") {
+    block.push(`url = ${tomlEscape(t.url)}`);
+    if (t.bearerEnvVar) block.push(`bearer_token_env_var = ${tomlEscape(t.bearerEnvVar)}`);
+  }
+  if (entry.disabled) block.push("enabled = false");
+  if (t.type === "stdio" && t.env.length) {
+    block.push("", `[mcp_servers.${seg}.env]`);
+    for (const e of t.env) block.push(`${e.name} = ${tomlEscape(e.value)}`);
+  }
+  if (t.type === "http" && t.headers.length) {
+    block.push("", `[mcp_servers.${seg}.http_headers]`);
+    for (const h of t.headers) block.push(`${h.name} = ${tomlEscape(h.value)}`);
+  }
+  if (result && !result.endsWith("\n")) result += "\n";
+  if (result.trim()) result += "\n";
+  result += block.join("\n") + "\n";
+  return result;
+}
+
+/** Upsert/delete one entry in a JSON mcpServers/opencode-mcp document (pure). */
+export function applyJsonMcpEdit(
+  text: string | null,
+  kind: "json" | "claude" | "opencode",
+  name: string,
+  entry: McpServerEntry | null,
+): string {
+  const file = (text ? parseJsonText(text) : null) ?? {};
+  const containerKey = kind === "opencode" ? "mcp" : "mcpServers";
+  const container: Record<string, unknown> = {
+    ...(asRecord(file[containerKey]) ?? {}),
+  };
+  if (!entry) {
+    delete container[name];
+  } else {
+    const existing = asRecord(container[name]) ?? {};
+    const next: Record<string, unknown> = { ...existing };
+    const t = entry.transport;
+    if (kind === "opencode") {
+      if (t.type === "stdio") {
+        next.type = "local";
+        next.command = [t.command, ...t.args];
+        const env: Record<string, string> = {};
+        for (const e of t.env) env[e.name] = e.value;
+        if (Object.keys(env).length) next.environment = env;
+        else delete next.environment;
+        delete next.url;
+        delete next.headers;
+      } else if (t.type === "http") {
+        next.type = "remote";
+        next.url = t.url;
+        const headers: Record<string, string> = {};
+        for (const h of t.headers) headers[h.name] = h.value;
+        if (Object.keys(headers).length) next.headers = headers;
+        else delete next.headers;
+        delete next.command;
+        delete next.environment;
+      }
+      if (entry.disabled) next.enabled = false;
+      else delete next.enabled;
+    } else {
+      if (t.type === "stdio") {
+        next.command = t.command;
+        next.args = [...t.args];
+        const env: Record<string, string> = {};
+        for (const e of t.env) env[e.name] = e.value;
+        if (Object.keys(env).length) next.env = env;
+        else delete next.env;
+        delete next.url;
+        delete next.headers;
+      } else if (t.type === "http") {
+        next.url = t.url;
+        delete next.command;
+        delete next.args;
+        delete next.env;
+        const headers: Record<string, string> = {};
+        for (const h of t.headers) headers[h.name] = h.value;
+        if (Object.keys(headers).length) next.headers = headers;
+        else delete next.headers;
+      }
+      if (entry.disabled) next.disabled = true;
+      else delete next.disabled;
+      delete next.enabled;
+    }
+    container[name] = next;
+  }
+  file[containerKey] = container;
+  return JSON.stringify(file, null, 2) + "\n";
+}
+
+export async function discoverMcpServers(): Promise<{
+  entries: McpServerEntry[];
+  errors: { sourceId: string; message: string }[];
+}> {
+  const home = safeHomedir();
+  const entries: McpServerEntry[] = [];
+  const errors: { sourceId: string; message: string }[] = [];
+  if (!home) return { entries, errors: [{ sourceId: "fs", message: "No home directory" }] };
+  for (const def of mcpSourceDefs(home)) {
+    let text: string;
+    try {
+      text = await readFile(def.path, "utf8");
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      if (code !== "ENOENT") {
+        errors.push({ sourceId: def.id, message: errorText(e) });
+      }
+      continue;
+    }
+    try {
+      const parsed =
+        def.kind === "codex"
+          ? parseCodexToml(text, def.id, def.label)
+          : def.kind === "claude"
+            ? parseClaudeMcpServers(text, def.id, def.label)
+            : def.kind === "opencode"
+              ? parseOpencodeMcp(text, def.id, def.label)
+              : parseJsonMcpServers(text, def.id, def.label);
+      entries.push(...parsed);
+    } catch (e) {
+      errors.push({ sourceId: def.id, message: errorText(e) });
+    }
+  }
+  return { entries, errors };
+}
+
+export async function saveMcpServer(entry: McpServerEntry): Promise<void> {
+  const home = safeHomedir();
+  if (!home) throw new Error("No home directory");
+  const def = mcpSourceDefs(home).find((d) => d.id === entry.sourceId);
+  if (!def) throw new Error(`Unknown MCP source ${entry.sourceId}`);
+  if (def.kind === "claude" && entry.project) {
+    throw new Error("Per-project Claude servers are read-only in NSH.");
+  }
+  let text: string | null = null;
+  try {
+    text = await readFile(def.path, "utf8");
+  } catch (e) {
+    if ((e as { code?: string }).code !== "ENOENT") throw e;
+  }
+  const next =
+    def.kind === "codex"
+      ? applyCodexTomlEdit(text ?? "", entry.name, entry)
+      : applyJsonMcpEdit(text, def.kind === "opencode" ? "opencode" : def.kind === "claude" ? "claude" : "json", entry.name, entry);
+  await writeFile(def.path, next);
+}
+
+export async function deleteMcpServer(
+  sourceId: string,
+  name: string,
+): Promise<void> {
+  const home = safeHomedir();
+  if (!home) throw new Error("No home directory");
+  const def = mcpSourceDefs(home).find((d) => d.id === sourceId);
+  if (!def) throw new Error(`Unknown MCP source ${sourceId}`);
+  let text: string;
+  try {
+    text = await readFile(def.path, "utf8");
+  } catch {
+    return;
+  }
+  const next =
+    def.kind === "codex"
+      ? applyCodexTomlEdit(text, name, null)
+      : applyJsonMcpEdit(text, def.kind === "opencode" ? "opencode" : def.kind === "claude" ? "claude" : "json", name, null);
+  await writeFile(def.path, next);
+}
+
+/** MCP probe: initialize (+ tools/list) over stdio or HTTP. Best-effort. */
+export async function probeMcpServer(
+  entry: McpServerEntry,
+): Promise<{ ok: boolean; detail: string }> {
+  const t = entry.transport;
+  try {
+    if (t.type === "stdio") return await probeMcpStdio(entry);
+    if (t.type === "http") return await probeMcpHttp(entry);
+    return { ok: false, detail: `Unsupported transport: ${t.kind}` };
+  } catch (e) {
+    return { ok: false, detail: errorText(e) };
+  }
+}
+
+function parseMcpToolsPayload(payload: unknown): string[] {
+  const tools = asRecord(payload)?.tools;
+  if (!Array.isArray(tools)) return [];
+  return tools
+    .map((x) => asRecord(x)?.name)
+    .filter((x): x is string => typeof x === "string");
+}
+
+async function probeMcpStdio(
+  entry: McpServerEntry,
+): Promise<{ ok: boolean; detail: string }> {
+  const t = entry.transport as Extract<McpTransport, { type: "stdio" }>;
+  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  const child = spawn(
+    "/bin/zsh",
+    [
+      "-ilc",
+      `${shellEnvPrefix(t.env.map((e) => ({ name: e.name, value: expandEnvValue(e.value) })))}exec ${q(t.command)} ${t.args.map(q).join(" ")}`.trim(),
+    ],
+    { stdin: "pipe", lines: true, cwd: isolatedDataDir() },
+  );
+  const send = (rec: unknown) => {
+    try {
+      child.write(JSON.stringify(rec) + "\n");
+    } catch {}
+  };
+  const result = await new Promise<{ ok: boolean; detail: string }>((resolve) => {
+    const tools: string[] = [];
+    let toolsAsked = false;
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      resolve(
+        tools.length
+          ? { ok: true, detail: `${tools.length} tools: ${tools.slice(0, 12).join(", ")}` }
+          : { ok: false, detail: "Timed out waiting for MCP response" },
+      );
+    }, 12000);
+    child.on("stdout", (line: string) => {
+      let msg: Record<string, unknown> | null = null;
+      try {
+        msg = asRecord(JSON.parse((line as string).trim()));
+      } catch {
+        return;
+      }
+      if (!msg) return;
+      if (msg.id === 1 && !toolsAsked) {
+        toolsAsked = true;
+        send({ jsonrpc: "2.0", method: "notifications/initialized" });
+        send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      } else if (msg.id === 2) {
+        const names = parseMcpToolsPayload(msg.result);
+        tools.push(...names);
+        clearTimeout(timer);
+        try {
+          child.kill();
+        } catch {}
+        resolve({
+          ok: true,
+          detail: names.length
+            ? `${names.length} tools: ${names.slice(0, 12).join(", ")}`
+            : "Connected (no tools listed)",
+        });
+      } else if (msg.error && (msg.id === 1 || msg.id === 2)) {
+        clearTimeout(timer);
+        try {
+          child.kill();
+        } catch {}
+        resolve({ ok: false, detail: errorText(asRecord(msg.error)?.message ?? "MCP error") });
+      }
+    });
+    child.on("exit", () => {
+      clearTimeout(timer);
+      resolve(
+        tools.length
+          ? { ok: true, detail: `${tools.length} tools: ${tools.slice(0, 12).join(", ")}` }
+          : { ok: false, detail: "Server exited before responding" },
+      );
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+      },
+    });
+  });
+  return result;
+}
+
+function expandEnvValue(v: string): string {
+  return v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*):-\}/g, "$$$1");
+}
+
+/** Split a command-args string on whitespace, honoring single/double quotes. */
+export function splitCommandArgs(text: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    out.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return out;
+}
+
+export function listMcpSources(): McpSourceDef[] {
+  const home = safeHomedir();
+  return home ? mcpSourceDefs(home) : [];
+}
+
+async function probeMcpHttp(
+  entry: McpServerEntry,
+): Promise<{ ok: boolean; detail: string }> {
+  const t = entry.transport as Extract<McpTransport, { type: "http" }>;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  for (const h of t.headers) headers[h.name] = h.value;
+  if (t.bearerEnvVar) headers.Authorization = `Bearer ${"${" + t.bearerEnvVar + "}"}`;
+  const post = async (body: unknown, sessionId?: string) => {
+    const res = await fetch(t.url, {
+      method: "POST",
+      headers: sessionId ? { ...headers, "Mcp-Session-Id": sessionId } : headers,
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      const dataLine = text
+        .split("\n")
+        .filter((l) => l.startsWith("data:"))
+        .pop();
+      if (dataLine) {
+        try {
+          payload = JSON.parse(dataLine.slice(5).trim());
+        } catch {}
+      }
+    }
+    return { status: res.status, payload, sessionId: res.headers.get("mcp-session-id") };
+  };
+  const init = await post({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+    },
+  });
+  if (init.status >= 400) {
+    return { ok: false, detail: `HTTP ${init.status}` };
+  }
+  const list = await post(
+    { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+    init.sessionId ?? undefined,
+  );
+  const names = parseMcpToolsPayload(asRecord(list.payload)?.result ?? list.payload);
+  return names.length
+    ? { ok: true, detail: `${names.length} tools: ${names.slice(0, 12).join(", ")}` }
+    : { ok: true, detail: "Connected (no tools listed)" };
+}
 /** Send one prompt on the thread's OpenCode session; returns reply text. */
 export async function promptOpenCode(
   threadKey: string,

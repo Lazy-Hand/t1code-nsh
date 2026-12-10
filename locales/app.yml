@@ -1739,3 +1739,114 @@ _version: 2
 "Default workspace":
   en: "Default workspace"
   zh: "默认工作区"
+"New tab":
+  en: "New tab"
+  zh: "新标签页"
+"Enter a URL or file path":
+  en: "Enter a URL or file path"
+  zh: "请输入 URL 或文件路径"
+"Close tab":
+  en: "Close tab"
+  zh: "关闭标签页"
+"Forward":
+  en: "Forward"
+  zh: "前进"
+"Stop":
+  en: "Stop"
+  zh: "停止"
+"Search or enter URL":
+  en: "Search or enter URL"
+  zh: "搜索或输入 URL"
+"No preview yet":
+  en: "No preview yet"
+  zh: "暂无预览"
+"Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically.":
+  en: "Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically."
+  zh: "在上方输入 URL，或运行开发脚本。该线程启动的本地服务会自动出现在这里。"
+"Recently used":
+  en: "Recently used"
+  zh: "最近使用"
+"Remove":
+  en: "Remove"
+  zh: "移除"
+"Local servers":
+  en: "Local servers"
+  zh: "本地服务器"
+"Select a live local server to open it in this browser tab.":
+  en: "Select a live local server to open it in this browser tab."
+  zh: "选择一个正在运行的本地服务器，在此标签页打开。"
+"Add server":
+  en: "Add server"
+  zh: "添加服务器"
+"Agent":
+  en: "Agent"
+  zh: "智能体"
+"All agents":
+  en: "All agents"
+  zh: "全部智能体"
+"Arguments":
+  en: "Arguments"
+  zh: "参数"
+"Command is required.":
+  en: "Command is required."
+  zh: "命令不能为空。"
+"Couldn't read your agents' configs":
+  en: "Couldn't read your agents' configs"
+  zh: "无法读取智能体的配置"
+"Edit":
+  en: "Edit"
+  zh: "编辑"
+"Found in your agents":
+  en: "Found in your agents"
+  zh: "在你的智能体中发现"
+"HTTP":
+  en: "HTTP"
+  zh: "HTTP"
+"Headers":
+  en: "Headers"
+  zh: "请求头"
+"No MCP servers found":
+  en: "No MCP servers found"
+  zh: "未发现 MCP 服务器"
+"None of Claude, Codex, Grok Build, Kiro, Antigravity, fx or OpenCode names one in its config.":
+  en: "None of Claude, Codex, Grok Build, Kiro, Antigravity, fx or OpenCode names one in its config."
+  zh: "上述智能体均未在其配置中命名任何服务器。"
+"Reading your agents' configs…":
+  en: "Reading your agents' configs…"
+  zh: "正在读取智能体的配置…"
+"Server name":
+  en: "Server name"
+  zh: "服务器名称"
+"Server name is required.":
+  en: "Server name is required."
+  zh: "服务器名称不能为空。"
+"Servers from your agents' own configs. Changes take effect on next session start.":
+  en: "Servers from your agents' own configs. Changes take effect on next session start."
+  zh: "来自你的智能体自身配置的服务器。更改将在下次会话启动时生效。"
+"Show servers from":
+  en: "Show servers from"
+  zh: "显示来源服务器"
+"Stdio":
+  en: "Stdio"
+  zh: "Stdio"
+"T3-managed MCP gateway servers are not part of NSH; managing the agent config files above is the equivalent surface.":
+  en: "T3-managed MCP gateway servers are not part of NSH; managing the agent config files above is the equivalent surface."
+  zh: "T3 托管的 MCP 网关不是 NSH 的一部分；直接管理上方智能体配置文件即为等价界面。"
+"Test":
+  en: "Test"
+  zh: "测试"
+"Testing…":
+  en: "Testing…"
+  zh: "测试中…"
+"Transport":
+  en: "Transport"
+  zh: "传输方式"
+"URL":
+  en: "URL"
+  zh: "URL"
+"URL is required.":
+  en: "URL is required."
+  zh: "URL 不能为空。"
+"Which agent config to write to.":
+  en: "Which agent config to write to."
+  zh: "写入哪个智能体的配置。"
