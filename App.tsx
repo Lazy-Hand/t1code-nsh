@@ -1,5 +1,5 @@
 import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
-import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Button, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { homedir } from "os";
 import {
@@ -306,6 +306,27 @@ function App() {
     const next = { ...threadDefaults(), ...patch };
     threadDefaults.set(next);
     void saveThreadDefaults(next);
+  };
+  const requestDeleteThread = (threadId: string) => {
+    const thread = threads().find((x) => x.id === threadId);
+    if (!thread) return;
+    if (!general().confirmThreadDelete) {
+      deleteThread(threadId);
+      return;
+    }
+    threadConfirmTarget.set({ kind: "delete", id: threadId });
+  };
+  const requestArchiveThread = (threadId: string) => {
+    const thread = threads().find((x) => x.id === threadId);
+    if (!thread || !general().confirmThreadArchive) {
+      archiveThread(threadId);
+      return;
+    }
+    threadConfirmTarget.set({ kind: "archive", id: threadId });
+  };
+  const requestDeleteBot = (slug: string) => {
+    botDeleteFiles.set(false);
+    botDeleteTarget.set(slug);
   };
   const archiveThread = (threadId: string) => {
     const next = threads().map((t) =>
@@ -1177,6 +1198,9 @@ function App() {
   const previewFile = signal<{ path: string; kind: string; content: string; absPath: string; truncated: boolean } | null>(null);
   const filePickerOpen = signal(false);
   const paletteOpen = signal(false);
+  const botDeleteTarget = signal<string | null>(null);
+  const threadConfirmTarget = signal<{ kind: "delete" | "archive"; id: string } | null>(null);
+  const botDeleteFiles = signal(false);
   const paletteQuery = signal("");
   const paletteSel = signal(0);
   const filePickerQuery = signal("");
@@ -2139,7 +2163,7 @@ function App() {
     if (files.soul === bot.soul && files.memory === bot.memory && JSON.stringify(files.memoryFiles) === JSON.stringify(bot.memoryFiles)) return;
     setBots(bots().map((b) => (b.slug === slug ? { ...b, ...files, updatedAt: Date.now() } : b)));
   };
-  const deleteBot = (slug: string) => {
+  const deleteBot = (slug: string, deleteFiles = false) => {
     const bot = bots().find((b) => b.slug === slug);
     if (!bot) return;
     setBots(bots().filter((b) => b.slug !== slug));
@@ -2151,7 +2175,7 @@ function App() {
     }
     if (botMemoryTarget() === slug) botMemoryTarget.set(null);
     if (botEditTarget() === slug) botEditTarget.set(null);
-    void deleteBotFiles(bot);
+    if (deleteFiles) void deleteBotFiles(bot);
   };
   const setSecretProviders = (next: SecretProviderEntry[]) => {
     secretProviders.set(next);
@@ -2401,9 +2425,9 @@ function App() {
               onSelect={selectThread}
               onNewThread={newThread}
               onOpenSettings={() => openSettingsAt("appearance")}
-              onArchiveThread={archiveThread}
+              onArchiveThread={requestArchiveThread}
               onTogglePinThread={togglePinThread}
-              onDeleteThread={deleteThread}
+              onDeleteThread={requestDeleteThread}
               onRenameThread={renameThread}
               onSettleThread={setThreadSettled}
               onMarkUnread={setThreadUnread}
@@ -2762,14 +2786,14 @@ function App() {
               ) : null}
               <View class="flex-row items-center gap-2 justify-end">
                 <Button
-                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Cancel")}
                   onPress={() => commitDialog.set(null)}
                 >
                   <Text class="text-sm text-foreground">{t("Cancel")}</Text>
                 </Button>
                 <Button
-                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                   accessibilityLabel={
                     commitDialog()!.createPrAfter
                       ? t("Commit, push & PR")
@@ -2832,14 +2856,14 @@ function App() {
               ) : null}
               <View class="flex-row items-center gap-2 justify-end">
                 <Button
-                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Cancel")}
                   onPress={() => prDialogOpen.set(false)}
                 >
                   <Text class="text-sm text-foreground">{t("Cancel")}</Text>
                 </Button>
                 <Button
-                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                   accessibilityLabel={t("Create pull request")}
                   onPress={() => void confirmPr()}
                 >
@@ -2915,14 +2939,14 @@ function App() {
               )}
               <View class="flex-row items-center gap-2 justify-end">
                 <Button
-                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Cancel")}
                   onPress={() => groupDialog.set(null)}
                 >
                   <Text class="text-sm text-foreground">{t("Cancel")}</Text>
                 </Button>
                 <Button
-                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                   accessibilityLabel={
                     groupDialog()!.kind === "dissolve"
                       ? t("Ungroup threads")
@@ -3042,6 +3066,114 @@ function App() {
           </View>
         </View>
       ) : null}
+      {threadConfirmTarget() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 57 }}
+        >
+          <View class="w-[440px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="px-4 py-3 gap-2">
+              <Text class="text-sm font-medium text-foreground">
+                {threadConfirmTarget()!.kind === "delete"
+                  ? t(`Delete thread "%{title}"?`, {
+                      title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
+                    })
+                  : t(`Archive thread "%{title}"?`, {
+                      title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
+                    })}
+              </Text>
+              {threadConfirmTarget()!.kind === "delete" ? (
+                <Text class="text-xs text-muted-foreground">
+                  {t("This permanently clears conversation history for this thread.")}
+                </Text>
+              ) : null}
+            </View>
+            <View class="flex-row items-center gap-2 justify-end px-4 py-3 border-t border-border">
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => threadConfirmTarget.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              {threadConfirmTarget()!.kind === "delete" ? (
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                  accessibilityLabel={t("Delete")}
+                  onPress={() => {
+                    const target = threadConfirmTarget();
+                    threadConfirmTarget.set(null);
+                    if (target) deleteThread(target.id);
+                  }}
+                >
+                  <Text class="text-sm font-medium text-white">{t("Delete")}</Text>
+                </Button>
+              ) : (
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                  accessibilityLabel={t("Archive thread")}
+                  onPress={() => {
+                    const target = threadConfirmTarget();
+                    threadConfirmTarget.set(null);
+                    if (target) archiveThread(target.id);
+                  }}
+                >
+                  <Text class="text-sm text-primary-foreground">{t("Archive thread")}</Text>
+                </Button>
+              )}
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {botDeleteTarget() ? (
+        <View
+          class="items-center justify-center bg-black/40"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 58 }}
+        >
+          <View class="w-[440px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="px-4 py-3 gap-2 border-b border-border">
+              <Text class="text-sm font-medium text-foreground">
+                {t("Delete %{title}?", { title: bots().find((b) => b.slug === botDeleteTarget())?.title ?? "" })}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("This removes the bot project and its threads from T3 Code. Optionally delete its markdown workspace folder from disk as well.")}
+              </Text>
+            </View>
+            <View class="px-4 py-3">
+              <View class="flex-row items-center gap-2">
+                <Switch
+                  trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                  thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                  checked={botDeleteFiles()}
+                  accessibilityLabel={t("Also delete bot files on disk")}
+                  onChange={(e) => botDeleteFiles.set(e.checked)}
+                />
+                <Text class="text-sm text-foreground">{t("Also delete bot files on disk")}</Text>
+              </View>
+            </View>
+            <View class="flex-row items-center gap-2 justify-end px-4 py-3 border-t border-border">
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => botDeleteTarget.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                accessibilityLabel={t("Delete bot")}
+                onPress={() => {
+                  const slug = botDeleteTarget();
+                  botDeleteTarget.set(null);
+                  if (slug) deleteBot(slug, botDeleteFiles());
+                }}
+              >
+                <Text class="text-sm font-medium text-white">{t("Delete bot")}</Text>
+              </Button>
+            </View>
+          </View>
+        </View>
+      ) : null}
       {snoozeDialogThread() ? (
         <View
           class="items-center justify-center bg-black/40"
@@ -3074,14 +3206,14 @@ function App() {
               ) : null}
               <View class="flex-row items-center gap-2 justify-end">
                 <Button
-                  class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Cancel")}
                   onPress={() => snoozeDialogThread.set(null)}
                 >
                   <Text class="text-sm text-foreground">{t("Cancel")}</Text>
                 </Button>
                 <Button
-                  class="h-8 px-3 items-center rounded-md bg-primary"
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                   accessibilityLabel={t("Snooze")}
                   onPress={() => applyCustomSnooze()}
                 >
@@ -3171,7 +3303,7 @@ function App() {
                     onThreadDefaultsChange={updateThreadDefaults}
                     threads={threads()}
                     onUnarchiveThread={unarchiveThread}
-                    onDeleteThread={deleteThread}
+                    onDeleteThread={requestDeleteThread}
                     scheduledTasks={scheduledState().tasks}
                     scheduledRuns={scheduledState().runs}
                     onUpsertTask={upsertScheduledTask}
@@ -3198,7 +3330,7 @@ function App() {
                     botEditTarget={botEditTarget()}
                     onCreateBot={createBot}
                     onUpdateBot={updateBot}
-                    onDeleteBot={deleteBot}
+                    onDeleteBot={requestDeleteBot}
                     onSaveBotFiles={saveBotFiles}
                     onOpenBotHomeChat={(slug) => {
                       settingsOpen.set(false);
@@ -3261,5 +3393,20 @@ function App() {
     </Window>
   );
 }
+
+// One thin light-gray scrollbar everywhere (nsh/base Scrollbar.setTheme
+// applies to every Scroll/List whose scrollbar prop is true, the default).
+Scrollbar.setTheme({
+  mode: "always",
+  minThumbLength: 32,
+  vertical: {
+    class: "absolute inset-y-0 right-0 w-3 p-[3px]",
+    thumbClass: "w-full rounded-full bg-neutral-400 hover:bg-neutral-500",
+  },
+  horizontal: {
+    class: "absolute inset-x-0 bottom-0 h-3 p-[3px]",
+    thumbClass: "h-full rounded-full bg-neutral-400 hover:bg-neutral-500",
+  },
+});
 
 mount(App);

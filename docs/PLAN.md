@@ -1433,3 +1433,65 @@ streaming verified by the user via nsh run.
   mod+d/mod+w/mod+[/] bindings and palette arrow keys,
   caffeinate/say spawns, live token shapes from OpenCode
   step-finish parts - all need a desktop run check.
+- Fix (delete confirmations are dialogs, not two-step arms):
+  sidebar thread delete now opens a confirmation dialog
+  matching the original (api.dialogs.confirm title/body:
+  Delete thread "<title>"? / This permanently clears
+  conversation history for this thread.), gated by the new
+  confirmThreadDelete client setting (default on, original
+  default) with a General settings row (Confirm thread
+  deletion); confirmThreadArchive (default off) gates the
+  archive dialog the same way. Bot deletion likewise follows
+  BotDeleteDialog (title/body + Also delete bot files on
+  disk switch, default off - files now kept unless checked;
+  previously always deleted). Secret-provider removal uses
+  AlertDialog.show with the uses list (original AlertDialog
+  copy), and Maintenance delete-archived confirms via
+  AlertDialog.show. Device-host removal is now immediate,
+  matching the original menu action. The thread/bot dialogs
+  are app-styled overlays (NSH Dialog pattern) rather than
+  platform AlertDialog.show because the test host cannot
+  drive platform alerts; secrets/maintenance keep
+  AlertDialog.show. Verified: nsh check green; UI tests for
+  the delete gate (cancel keeps, confirm deletes, setting
+  off deletes immediately), bot dialog delete flow, and the
+  updated parse expectations.
+- Fix (button text vertical centering): fixed-height buttons
+  written as `h-8 px-3 items-center` in column flex only
+  centered horizontally; with no justify-center the label sat
+  at the top (visible in dialogs/settings panels). Sweep:
+  every h-7/h-8/h-9 class with items-center and no
+  justify-center gained justify-center, and flex-row fixed-
+  height buttons gained items-center (App.tsx +
+  SettingsView.tsx, ~50 sites). Verified by macOS-host
+  screenshots (probe files removed after): delete dialog and
+  create-bot panel buttons now center; remaining h-* hits in
+  the sweep are native Inputs/separators, not buttons.
+- Fix (settings header fixed): the Settings page header
+  (breadcrumb, Restore defaults, close) lived inside the
+  content Scroll and scrolled away. SettingsContent now
+  renders a fixed header block on top and only the section
+  content scrolls below it. Verified by macOS-host
+  screenshot after scrolling the Appearance page (header
+  stays, content moves); probe files removed.
+- Style (unified thin scrollbars): one global
+  Scrollbar.setTheme (nsh/base) at app startup - mode
+  always, min thumb 32, track w-3/h-3 with 3px padding,
+  thumb rounded-full bg-neutral-400 (hover neutral-500) on
+  both axes. Applies to every Scroll/List (scrollbar prop
+  defaults true). Verified by macOS-host screenshot:
+  settings content/nav show the thin light-gray thumb.
+  Terminal scroll bars are drawn by the terminal itself
+  (NSH docs) and are unaffected.
+- Fix (chat text drag-selection): user-message Text and
+  tool-row/approval mono Texts now carry userSelect:"text"
+  (NSH Text style), and the messages List is wrapped in a
+  `selectable` View so the whole timeline shares one
+  browser-like selection across messages (List itself warns
+  `unsupported prop selectable` on this host; TextView
+  assistant/reasoning rows were already selectable). The
+  chat List's per-view scrollbar theme was also removed so
+  the global Scrollbar.setTheme applies (unified thin bars).
+  Verified by macOS-host drag screenshot: selection spans
+  user bubble, tool rows, and assistant paragraph in one
+  drag; probe files removed.

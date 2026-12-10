@@ -1,7 +1,7 @@
 import { appInfo, Clipboard, colorScheme, effect, keymap, Scroll, signal, Storage, Text, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
-import { Button, Input, Select, Slider, Switch } from "nsh/base";
+import { AlertDialog, Button, Input, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
 import {
   CATALOG_STORAGE_KEY,
@@ -1350,7 +1350,6 @@ function SettingsContent(props: SettingsContentProps) {
   const editBotName = signal("");
   const editBotPurpose = signal("");
   const editBotModel = signal<ModelSelection | null>(null);
-  const deleteBotArm = signal<string | null>(null);
   const memorySlug = signal<string | null>(null);
   const soulDraft = signal("");
   const memoryDraft = signal("");
@@ -1407,7 +1406,6 @@ function SettingsContent(props: SettingsContentProps) {
   const secretNameDraft = signal("");
   const secretAccountDraft = signal("");
   const secretError = signal("");
-  const secretDeleteArm = signal<string | null>(null);
   const revealedSecretId = signal<string | null>(null);
   const deviceEdit = signal<{ kind: DeviceHost["kind"]; id: string | null } | null>(null);
   const devLabel = signal("");
@@ -1424,7 +1422,6 @@ function SettingsContent(props: SettingsContentProps) {
   const devMaxLeases = signal("2");
   const devMaxLeaseMinutes = signal("60");
   const deviceError = signal("");
-  const deviceDeleteArm = signal<string | null>(null);
   const sshProbeById = signal<Record<string, { testing: boolean; ok: boolean | null; detail: string }>>({});
   const localSimProbe = signal<LocalSimulatorProbe | null>(null);
   const localSimLoaded = signal(false);
@@ -1765,7 +1762,7 @@ const renderDiagnostics = () => {
             {t("Providers")}
           </Text>
           <Button
-            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Refresh")}
             onPress={() => {
               diagLoaded.set(false);
@@ -1775,7 +1772,7 @@ const renderDiagnostics = () => {
             <Text class="text-sm text-foreground">{t("Refresh")}</Text>
           </Button>
           <Button
-            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Copy diagnostics")}
             onPress={() => {
               void Clipboard.writeText(
@@ -1848,7 +1845,6 @@ const renderDiagnostics = () => {
 };
 const renderMaintenance = () => {
   const archivedCount = props.threads.filter((x) => x.archived).length;
-  const armed = signal(false);
   const note = signal("");
   const flash = (text: string) => {
     note.set(text);
@@ -1915,23 +1911,27 @@ const renderMaintenance = () => {
             description={t("Permanently delete all archived threads.")}
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("Delete archived threads")}
               onPress={() => {
-                if (armed()) {
-                  armed.set(false);
-                  props.onDeleteArchivedThreads();
-                  flash(t("Archived threads deleted."));
-                } else {
-                  armed.set(true);
-                }
+                void AlertDialog.show({
+                  title: t("Delete archived threads"),
+                  description: t("Permanently delete all archived threads."),
+                  actions: [
+                    { id: "cancel", label: t("Cancel"), role: "cancel" },
+                    { id: "delete", label: t("Delete"), role: "destructive" },
+                  ],
+                })
+                  .then((r) => {
+                    if (r.action === "delete") {
+                      props.onDeleteArchivedThreads();
+                      flash(t("Archived threads deleted."));
+                    }
+                  })
+                  .catch(() => {});
               }}
             >
-              <Text
-                class={`text-sm ${armed() ? "text-red-600 font-medium" : "text-foreground"}`}
-              >
-                {armed() ? t("Confirm delete") : `${t("Delete")} (${archivedCount})`}
-              </Text>
+              <Text class="text-sm text-foreground">{`${t("Delete")} (${archivedCount})`}</Text>
             </Button>
           </SettingRow>
           <SettingRow
@@ -1939,7 +1939,7 @@ const renderMaintenance = () => {
             description={t("Forget recently used browser URLs.")}
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("Clear browser history")}
               onPress={() => {
                 void Storage.setItem(BROWSER_HISTORY_KEY, "[]")
@@ -1955,7 +1955,7 @@ const renderMaintenance = () => {
             description={t("Close all browser tabs and start with a blank one.")}
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("Reset browser tabs")}
               onPress={() => {
                 void Storage.setItem(
@@ -1977,7 +1977,7 @@ const renderMaintenance = () => {
             description={t("Copy all threads (including archived) as JSON to the clipboard.")}
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("Export threads JSON")}
               onPress={() => {
                 void Clipboard.writeText(JSON.stringify(props.threads, null, 2))
@@ -2004,7 +2004,7 @@ const renderMaintenance = () => {
             )}
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("View diagnostics")}
               onPress={() => props.onOpenSection("diagnostics")}
             >
@@ -2594,7 +2594,7 @@ const renderScheduled = () => {
             ) : null}
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => {
                   taskFormOpen.set(false);
@@ -2604,7 +2604,7 @@ const renderScheduled = () => {
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={editingTaskId() ? t("Save task") : t("Create task")}
                 onPress={() => saveTaskForm()}
               >
@@ -2667,7 +2667,7 @@ const renderScheduled = () => {
                     <Icon name="play" size={14} />
                   </Button>
                   <Button
-                    class="h-8 px-2.5 shrink-0 items-center rounded-md border border-border hover:bg-accent"
+                    class="h-8 px-2.5 shrink-0 items-center justify-center rounded-md border border-border hover:bg-accent"
                     accessibilityLabel={t("Edit")}
                     onPress={() => openEditTask(task)}
                   >
@@ -2894,7 +2894,7 @@ const renderTools = () => {
             </View>
           ) : null}
           <Button
-            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Refresh")}
             onPress={() => {
               mcpLoaded.set(false);
@@ -3009,7 +3009,7 @@ const renderTools = () => {
             ) : null}
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => {
                   mcpFormOpen.set(false);
@@ -3019,7 +3019,7 @@ const renderTools = () => {
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={t("Save")}
                 onPress={() => void saveMcpForm()}
               >
@@ -3096,7 +3096,7 @@ const renderTools = () => {
                             ) : null}
                           </View>
                           <Button
-                            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                             accessibilityLabel={t("Test")}
                             onPress={async () => {
                               mcpTestResults.set({
@@ -3114,7 +3114,7 @@ const renderTools = () => {
                           </Button>
                           {!readOnly ? (
                             <Button
-                              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                               accessibilityLabel={t("Edit")}
                               onPress={() => openMcpFormForEdit(entry)}
                             >
@@ -3267,14 +3267,14 @@ const renderSecrets = () => {
             ) : null}
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => secretPanelOpen.set(false)}
               >
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={t("Save")}
                 onPress={() => saveSecretPanel()}
               >
@@ -3319,19 +3319,27 @@ const renderSecrets = () => {
                     ) : null}
                     <Button
                       class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
-                      accessibilityLabel={secretDeleteArm() === entry.id ? t("Confirm delete") : t("Remove")}
+                      accessibilityLabel={t("Remove")}
                       onPress={() => {
-                        if (secretDeleteArm() === entry.id) {
-                          secretDeleteArm.set(null);
-                          props.onDeleteSecretProvider(entry.id);
-                        } else {
-                          secretDeleteArm.set(entry.id);
-                        }
+                        const usesNow = secretProviderUsesFor(entry);
+                        void AlertDialog.show({
+                          title: t("Remove %{label}?", { label: entry.label }),
+                          description:
+                            usesNow.length > 0
+                              ? usesNow.join("\n")
+                              : t("Nothing reads from %{label}. The secrets themselves are untouched.", { label: entry.label }),
+                          actions: [
+                            { id: "cancel", label: t("Cancel"), role: "cancel" },
+                            { id: "remove", label: t("Remove provider"), role: "destructive" },
+                          ],
+                        })
+                          .then((r) => {
+                            if (r.action === "remove") props.onDeleteSecretProvider(entry.id);
+                          })
+                          .catch(() => {});
                       }}
                     >
-                      <Text class={`text-xs ${secretDeleteArm() === entry.id ? "font-medium text-red-600" : "text-foreground"}`}>
-                        {secretDeleteArm() === entry.id ? t("Confirm delete") : t("Remove")}
-                      </Text>
+                      <Text class="text-xs text-foreground">{t("Remove")}</Text>
                     </Button>
                   </View>
                   {uses.length ? (
@@ -3542,10 +3550,10 @@ const renderDevices = () => {
               <Text class="text-xs text-red-600">{deviceError()}</Text>
             ) : null}
             <View class="flex-row items-center gap-2 justify-end">
-              <Button class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Cancel")} onPress={() => deviceEdit.set(null)}>
+              <Button class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Cancel")} onPress={() => deviceEdit.set(null)}>
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
-              <Button class="h-8 px-3 items-center rounded-md bg-primary" accessibilityLabel={t("Save")} onPress={() => saveDeviceEditor()}>
+              <Button class="h-8 px-3 items-center justify-center rounded-md bg-primary" accessibilityLabel={t("Save")} onPress={() => saveDeviceEditor()}>
                 <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
               </Button>
             </View>
@@ -3593,21 +3601,11 @@ const renderDevices = () => {
                         <Icon name="square-pen" size={14} />
                       </Button>
                       <Button
-                        class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
-                        accessibilityLabel={deviceDeleteArm() === host.id ? t("Confirm delete") : t("Remove")}
-                        onPress={() => {
-                          if (deviceDeleteArm() === host.id) {
-                            deviceDeleteArm.set(null);
-                            props.onDeleteDeviceHost(host.kind, host.id);
-                          } else {
-                            deviceDeleteArm.set(host.id);
-                          }
-                        }}
+                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Remove")}
+                        onPress={() => props.onDeleteDeviceHost(host.kind, host.id)}
                       >
-                        <Icon name="trash-2" size={14} color={deviceDeleteArm() === host.id ? "#dc2626" : undefined} />
-                        {deviceDeleteArm() === host.id ? (
-                          <Text class="text-xs font-medium text-red-600">{t("Confirm delete")}</Text>
-                        ) : null}
+                        <Icon name="trash-2" size={14} />
                       </Button>
                     </View>
                   </View>
@@ -3627,7 +3625,7 @@ const renderDevices = () => {
         <View class="flex-row items-center gap-2">
           <Text class="flex-1 text-base font-semibold text-foreground">{t("Local simulators")}</Text>
           <Button
-            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Refresh")}
             onPress={() => refreshSimulators()}
           >
@@ -3676,7 +3674,7 @@ const renderConnections = () => {
             }
           >
             <Button
-              class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
               accessibilityLabel={t("Refresh")}
               onPress={() => {
                 diagLoaded.set(false);
@@ -3823,14 +3821,14 @@ const renderBots = () => {
             </View>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => closeCreate()}
               >
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={t("Create bot")}
                 onPress={() => {
                   if (!createBotName().trim()) return;
@@ -3900,21 +3898,11 @@ const renderBots = () => {
                         <Icon name="square-pen" size={14} />
                       </Button>
                       <Button
-                        class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
-                        accessibilityLabel={deleteBotArm() === bot.slug ? t("Confirm delete") : t("Delete bot")}
-                        onPress={() => {
-                          if (deleteBotArm() === bot.slug) {
-                            deleteBotArm.set(null);
-                            props.onDeleteBot(bot.slug);
-                          } else {
-                            deleteBotArm.set(bot.slug);
-                          }
-                        }}
+                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Delete bot")}
+                        onPress={() => props.onDeleteBot(bot.slug)}
                       >
-                        <Icon name="trash-2" size={14} color={deleteBotArm() === bot.slug ? "#dc2626" : undefined} />
-                        {deleteBotArm() === bot.slug ? (
-                          <Text class="text-xs font-medium text-red-600">{t("Confirm delete")}</Text>
-                        ) : null}
+                        <Icon name="trash-2" size={14} />
                       </Button>
                     </View>
                   </View>
@@ -3960,14 +3948,14 @@ const renderBots = () => {
             </View>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => editBotSlug.set(null)}
               >
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={t("Save")}
                 onPress={() => {
                   const slug = editBotSlug();
@@ -4083,7 +4071,7 @@ const renderBots = () => {
                   />
                 </View>
                 <Button
-                  class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Add note")}
                   onPress={() => {
                     const name = newArchiveName().trim();
@@ -4114,14 +4102,14 @@ const renderBots = () => {
             </Text>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
-                class="h-8 px-3 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
                 onPress={() => memorySlug.set(null)}
               >
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center rounded-md bg-primary"
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
                 accessibilityLabel={t("Save")}
                 onPress={() => saveMemoryEditor()}
               >
@@ -4606,14 +4594,14 @@ const renderArchived = () => {
                   <Text class="text-xs text-muted-foreground">{x.updatedAt}</Text>
                 </View>
                 <Button
-                  class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                   accessibilityLabel={t("Unarchive")}
                   onPress={() => props.onUnarchiveThread(x.id)}
                 >
                   <Text class="text-sm text-foreground">{t("Unarchive")}</Text>
                 </Button>
                 <Button
-                  class="h-8 px-2.5 items-center rounded-md hover:bg-accent"
+                  class="h-8 px-2.5 items-center justify-center rounded-md hover:bg-accent"
                   accessibilityLabel={
                     deleteArmedId() === x.id ? t("Confirm delete") : t("Delete")
                   }
@@ -4665,7 +4653,7 @@ const renderSourceControl = () => {
             {t("Version Control")}
           </Text>
           <Button
-            class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Refresh")}
             onPress={() => scProbes.set({})}
           >
@@ -5277,7 +5265,7 @@ const renderProjects = () => {
           >
             <View class="flex-row justify-end">
               <Button
-                class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Add action")}
                 onPress={() => {
                   const id = `a-${Date.now()}`;
@@ -5300,7 +5288,7 @@ const renderProjects = () => {
                 <Text class="text-xs text-muted-foreground">{a.command}</Text>
               </Button>
               <Button
-                class="h-8 px-2.5 items-center rounded-md border border-border hover:bg-accent"
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Run")}
                 onPress={() => props.onRunProjectAction(projId(), a)}
               >
@@ -5355,9 +5343,9 @@ const renderProjects = () => {
   );
 };
   return (
-      <Scroll class="flex-1">
-        <View class="w-full max-w-[960px] self-center px-6 py-4 gap-6">
-          <View class="flex-row items-center gap-2">
+    <View class="flex-1">
+      <View class="w-full max-w-[960px] self-center px-6 pt-4 pb-3">
+        <View class="flex-row items-center gap-2">
             <Text class="text-sm text-muted-foreground">{t("Settings")}</Text>
             <Text class="text-sm text-muted-foreground">/</Text>
             <Text class="flex-1 text-sm font-medium text-foreground">
@@ -5378,7 +5366,10 @@ const renderProjects = () => {
             >
               <Icon name="x" size={16} />
             </Button>
-          </View>
+        </View>
+      </View>
+      <Scroll class="flex-1">
+        <View class="w-full max-w-[960px] self-center px-6 pb-4 gap-6">
           {section() === "general" ? (
             <View class="gap-8">
               <View class="gap-3">
@@ -5460,6 +5451,34 @@ const renderProjects = () => {
                             inAppNotificationsEnabled: e.checked,
                           })
                         }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Confirm thread deletion")}
+                    description={t("Ask before deleting a thread and its chat history.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmThreadDelete}
+                        accessibilityLabel={t("Confirm thread deletion")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Confirm thread archiving")}
+                    description={t("Ask before archiving a thread.")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmThreadArchive}
+                        accessibilityLabel={t("Confirm thread archiving")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadArchive: e.checked })}
                       />
                     </View>
                   </SettingRow>
@@ -6572,6 +6591,7 @@ const renderProjects = () => {
           )}
         </View>
       </Scroll>
+    </View>
   );
 }
 

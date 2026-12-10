@@ -184,6 +184,8 @@ export type TimestampFormat = "locale" | "12-hour" | "24-hour";
 
 export interface GeneralSettings {
   timestampFormat: TimestampFormat;
+  confirmThreadDelete: boolean;
+  confirmThreadArchive: boolean;
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
@@ -199,6 +201,8 @@ export interface GeneralSettings {
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   timestampFormat: "locale",
+  confirmThreadDelete: true,
+  confirmThreadArchive: false,
   notificationMode: "off",
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
@@ -224,6 +228,8 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.timestampFormat === "12-hour" || data?.timestampFormat === "24-hour"
           ? data.timestampFormat
           : "locale",
+      confirmThreadDelete: data?.confirmThreadDelete !== false,
+      confirmThreadArchive: data?.confirmThreadArchive === true,
       notificationMode:
         mode === "notifications" ||
         mode === "sound" ||

@@ -536,6 +536,8 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
   expect(sessionActiveV2Idle(null, "s1")).toBeNull();
   expect(parseGeneralSettings(null)).toEqual({
     timestampFormat: "locale",
+    confirmThreadDelete: true,
+    confirmThreadArchive: false,
     notificationMode: "off",
     inAppNotificationsEnabled: false,
     sidebarProjectGroupingMode: "repository",
@@ -558,6 +560,8 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     ),
   ).toEqual({
     timestampFormat: "locale",
+    confirmThreadDelete: true,
+    confirmThreadArchive: false,
     notificationMode: "sound",
     inAppNotificationsEnabled: true,
     sidebarProjectGroupingMode: "separate",
@@ -1691,6 +1695,7 @@ test("sidebar row operations: rename, regenerate, delete via context menu", asyn
     width: 1600,
     height: 900,
     platform: "macos",
+    storage: { [GENERAL_STORAGE_KEY]: JSON.stringify({ confirmThreadDelete: false }) },
   });
   const storedThread = (id: string) => {
     const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
@@ -1715,11 +1720,9 @@ test("sidebar row operations: rename, regenerate, delete via context menu", asyn
   );
   const regenerated: string = storedThread("t-desktop-rewrite").title;
   expect(regenerated.endsWith("!")).toBe(false);
-  // Delete is two-step: first choice arms, "Confirm delete" removes.
+  // Delete confirms via dialog by default; this test seeds it off (below).
   await openMenu(regenerated + " >> nth=0");
   await app.press("Delete");
-  await openMenu(regenerated + " >> nth=0");
-  await app.press("Confirm delete");
   await app.waitUntil(() => storedThread("t-desktop-rewrite") === undefined);
   await app.press("Settled");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Settled")));
@@ -2471,8 +2474,8 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   await app.press("Bots >> nth=2");
   await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
   await app.press("Delete bot");
-  await app.waitUntil(() => app.texts().includes("Confirm delete"));
-  await app.press("Confirm delete");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Delete Ada Lovelace?")));
+  await app.press("text:Delete bot");
   await app.waitUntil(() => storedBots().length === 0);
 });
 
@@ -2654,4 +2657,33 @@ test("settings deep search navigates and timestamp format persists", async () =>
   await app.waitUntil(() =>
     (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"timestampFormat":"24-hour"'),
   );
+});
+
+test("thread delete gated by confirm setting", async () => {
+  // Default (confirm on): Delete opens a confirmation dialog; Cancel keeps it.
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Delete"));
+  await app.press("Delete");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("permanently clears")));
+  await app.press("text:Cancel");
+  expect(app.texts().includes("Fix sidebar thread grouping")).toBe(true);
+  // Reopen and confirm this time.
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Delete"));
+  await app.press("Delete");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("permanently clears")));
+  await app.press("text:Delete");
+  await app.waitUntil(() => !app.texts().includes("Fix sidebar thread grouping"));
+  // Confirm off (seeded): Delete removes immediately, no dialog.
+  const app2 = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+    storage: { [GENERAL_STORAGE_KEY]: JSON.stringify({ confirmThreadDelete: false }) },
+  });
+  await app2.rightClick("Fix sidebar thread grouping");
+  await app2.waitUntil(() => app2.texts().includes("Delete"));
+  await app2.press("Delete");
+  await app2.waitUntil(() => !app2.texts().includes("Fix sidebar thread grouping"));
 });

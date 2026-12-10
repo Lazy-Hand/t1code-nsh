@@ -2726,3 +2726,42 @@ _version: 2
 "No matching settings.":
   en: "No matching settings."
   zh: "没有匹配的设置。"
+"Delete thread \"%{title}\"?":
+  en: "Delete thread \"%{title}\"?"
+  zh: "删除线程 \"%{title}\"？"
+"This permanently clears conversation history for this thread.":
+  en: "This permanently clears conversation history for this thread."
+  zh: "这将永久清除此线程的对话历史。"
+"Archive thread \"%{title}\"?":
+  en: "Archive thread \"%{title}\"?"
+  zh: "归档线程 \"%{title}\"？"
+"Confirm thread deletion":
+  en: "Confirm thread deletion"
+  zh: "删除线程时确认"
+"Ask before deleting a thread and its chat history.":
+  en: "Ask before deleting a thread and its chat history."
+  zh: "删除线程及其聊天历史前先询问。"
+"Confirm thread archiving":
+  en: "Confirm thread archiving"
+  zh: "归档线程时确认"
+"Ask before archiving a thread.":
+  en: "Ask before archiving a thread."
+  zh: "归档线程前先询问。"
+"Delete %{title}?":
+  en: "Delete %{title}?"
+  zh: "删除 %{title}？"
+"This removes the bot project and its threads from T3 Code. Optionally delete its markdown workspace folder from disk as well.":
+  en: "This removes the bot project and its threads from T3 Code. Optionally delete its markdown workspace folder from disk as well."
+  zh: "这将从 T3 Code 移除该 Bot 项目及其线程。可选择同时删除磁盘上的 Markdown 工作区文件夹。"
+"Also delete bot files on disk":
+  en: "Also delete bot files on disk"
+  zh: "同时删除磁盘上的 Bot 文件"
+"Remove %{label}?":
+  en: "Remove %{label}?"
+  zh: "移除 %{label}？"
+"Nothing reads from %{label}. The secrets themselves are untouched.":
+  en: "Nothing reads from %{label}. The secrets themselves are untouched."
+  zh: "没有内容从 %{label} 读取。密钥本身不受影响。"
+"Remove provider":
+  en: "Remove provider"
+  zh: "移除提供方"

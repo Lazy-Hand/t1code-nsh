@@ -174,12 +174,10 @@ export function Sidebar(props: {
   void props.groupingMode;
   const editingId = signal<string | null>(null);
   const renameDraft = signal("");
-  const armedDeleteId = signal<string | null>(null);
   const settledOpen = signal(false);
   const snoozedOpen = signal(false);
   const botsOpen = signal(true);
   const collapsedBotSlugs = signal<string[]>([]);
-  const armedBotDelete = signal<string | null>(null);
   const filteredThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
     const list = props.threads.filter(
@@ -628,17 +626,10 @@ export function Sidebar(props: {
         <MenuItem
           destructive
           class={itemClass + " text-red-600"}
-          onSelect={() => {
-            if (armedDeleteId() === thread.id) {
-              armedDeleteId.set(null);
-              props.onDeleteThread(thread.id);
-            } else {
-              armedDeleteId.set(thread.id);
-            }
-          }}
+          onSelect={() => props.onDeleteThread(thread.id)}
         >
           <Icon name="trash-2" size={14} />
-          <Text>{armedDeleteId() === thread.id ? t("Confirm delete") : t("Delete")}</Text>
+          <Text>{t("Delete")}</Text>
         </MenuItem>
       </ContextMenu>
     );
@@ -706,19 +697,10 @@ export function Sidebar(props: {
             <MenuItem
               destructive
               class={itemClass + " text-red-600"}
-              onSelect={() => {
-                if (armedBotDelete() === bot.slug) {
-                  armedBotDelete.set(null);
-                  props.onDeleteBot(bot.slug);
-                } else {
-                  armedBotDelete.set(bot.slug);
-                }
-              }}
+              onSelect={() => props.onDeleteBot(bot.slug)}
             >
               <Icon name="trash-2" size={14} />
-              <Text>
-                {armedBotDelete() === bot.slug ? t("Confirm delete") : t("Delete bot")}
-              </Text>
+              <Text>{t("Delete bot")}</Text>
             </MenuItem>
           </ContextMenu>
         </View>

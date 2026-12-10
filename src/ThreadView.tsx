@@ -437,12 +437,12 @@ export function ThreadView(props: {
       {msg.expanded ? (
         <View style={{ marginLeft: 28 }} class="gap-1 pt-1 pb-1">
           {msg.text ? (
-            <Text class="text-xs font-mono leading-5 text-foreground">
+            <Text class="text-xs font-mono leading-5 text-foreground" style={{ userSelect: "text" }}>
               {msg.text}
             </Text>
           ) : null}
           {msg.output ? (
-            <Text class="text-xs font-mono leading-5 text-foreground">
+            <Text class="text-xs font-mono leading-5 text-foreground" style={{ userSelect: "text" }}>
               {msg.output}
             </Text>
           ) : null}
@@ -754,23 +754,15 @@ export function ThreadView(props: {
           onPress={props.onToggleRightPanel}
         />
       </View>
+      <View selectable class="flex-1">
       <List
         class="flex-1 w-full"
         contentClass="px-6 py-6"
         // The list itself spans the full pane so its scrollbar sits at
         // the pane's right edge (original ScrollArea is size-full);
         // the chat column width is applied per row below instead.
-        // Scrollbar look mirrors the original: 6px lane, rounded
-        // rgb(217,217,217) thumb, visible only while scrolling.
-        scrollbar={{
-          mode: "scrolling",
-          motion: { idle: 1200, enter: 100, exit: 300 },
-          vertical: {
-            style: { width: 6 },
-            thumbClass: "rounded-full",
-            thumbStyle: { backgroundColor: "#d9d9d9" },
-          },
-        }}
+        // Scrollbar look comes from the global Scrollbar.setTheme in
+        // App.tsx (thin light-gray, unified), not a per-view theme.
         each={props.thread.messages}
         initialScrollAtEnd
         maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
@@ -817,7 +809,10 @@ export function ThreadView(props: {
                 <View class="w-6 shrink-0 items-center justify-center">
                   <Icon name={workIconForName(item().permissionType)} size={16} />
                 </View>
-                <Text class="flex-1 text-xs font-mono leading-5 text-foreground">
+                <Text
+                  class="flex-1 text-xs font-mono leading-5 text-foreground"
+                  style={{ userSelect: "text" }}
+                >
                   {(item().patterns ?? []).join("\n")}
                 </Text>
               </View>
@@ -958,7 +953,7 @@ export function ThreadView(props: {
                       </View>
                     ) : null}
                     {item().text ? (
-                      <Text class="text-[15px] leading-6">{item().text}</Text>
+                      <Text class="text-[15px] leading-6" style={{ userSelect: "text" }}>{item().text}</Text>
                     ) : null}
                   </View>
                 ) : null}
@@ -1097,6 +1092,7 @@ export function ThreadView(props: {
           </View>
         )}
       </List>
+      </View>
       <View class="px-6 pb-5 pt-2">
         <View
           class="w-full self-center gap-2"
