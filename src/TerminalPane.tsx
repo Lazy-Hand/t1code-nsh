@@ -2,6 +2,8 @@ import { effect, signal, Text, View } from "nsh";
 import { spawn } from "process";
 import { Button, Terminal, type TerminalRef } from "nsh/base";
 import { homedir } from "os";
+import type { EnvironmentRecord } from "./persistence";
+import { remotePathResolveSnippet } from "./workspace";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 import { mkdir, writeFile } from "fs/promises";
@@ -17,7 +19,7 @@ import { mkdir, writeFile } from "fs/promises";
  * (with manual echo), then to demo lines.
  */
 const PTY_BROKER = `
-import os, pty, select, sys, fcntl, termios, struct, signal
+import os, pty, select, sys, fcntl, termios, struct, signal, json
 NL = bytes([10])
 MAGIC = bytes([30]) + b"RESIZE:"
 def set_winsize(fd, cols, rows):
@@ -40,9 +42,16 @@ def main():
         env = dict(os.environ)
         if not env.get("TERM"):
             env["TERM"] = "xterm-256color"
-        shell = env.get("SHELL", "/bin/zsh")
+        argv = None
+        if len(sys.argv) > 1:
+            try: argv = json.loads(sys.argv[1])
+            except Exception: argv = None
         try:
-            os.execvpe(shell, [shell, "-i"], env)
+            if argv:
+                os.execvpe(argv[0], argv, env)
+            else:
+                shell = env.get("SHELL", "/bin/zsh")
+                os.execvpe(shell, [shell, "-i"], env)
         except Exception:
             os._exit(127)
     os.close(slave)
@@ -116,11 +125,26 @@ function brokerPath(): Promise<string> {
   });
 }
 
+/** Pure: broker argv for an SSH terminal (the broker execs this instead
+ * of a local shell; winsize ioctl on the local PTY slave drives ssh's
+ * window-change forwarding to the remote PTY). */
+export function buildSshTerminalArgv(env: EnvironmentRecord, cwd?: string): string[] {
+  const opts = ["-tt", "-o", "StrictHostKeyChecking=no"];
+  if (env.port) opts.push("-p", String(env.port));
+  if (env.identityFile) opts.push("-i", env.identityFile);
+  const remoteCmd =
+    (cwd ? remotePathResolveSnippet(cwd) + "cd -- \"$p\" && " : "") +
+    "exec \"${SHELL:-zsh}\" -i";
+  return ["/usr/bin/ssh", ...opts, env.target, remoteCmd];
+}
+
 export function TerminalPane(props: {
   note: string;
   fontFamily?: string;
   fontSize?: number;
   cwd?: string;
+  /** SSH environment: run the shell on that machine via ssh -tt. */
+  env?: EnvironmentRecord;
   /** Show the restart/close toolbar (false inside multi-pane drawer). */
   toolbar?: boolean;
   /** Focus this pane when it becomes the active one. */
@@ -157,18 +181,24 @@ export function TerminalPane(props: {
       try {
         const broker = await brokerPath();
         if (gen !== generation) return;
-        shell = spawn("/usr/bin/python3", [broker], {
-          stdin: "pipe",
-          // Project paths are stored display-style ("~/..."); spawn
-          // needs a real directory or it fails with ENOENT.
-          cwd: (() => {
-            const home = homedir();
-            const cwd = props.cwd ?? null;
-            if (!cwd || !home) return cwd;
-            if (cwd === "~") return home;
-            return cwd.startsWith("~/") ? `${home}/${cwd.slice(2)}` : cwd;
-          })(),
-        });
+        shell = props.env
+          ? spawn(
+              "/usr/bin/python3",
+              [broker, JSON.stringify(buildSshTerminalArgv(props.env, props.cwd))],
+              { stdin: "pipe" },
+            )
+          : spawn("/usr/bin/python3", [broker], {
+              stdin: "pipe",
+              // Project paths are stored display-style ("~/..."); spawn
+              // needs a real directory or it fails with ENOENT.
+              cwd: (() => {
+                const home = homedir();
+                const cwd = props.cwd ?? null;
+                if (!cwd || !home) return cwd;
+                if (cwd === "~") return home;
+                return cwd.startsWith("~/") ? `${home}/${cwd.slice(2)}` : cwd;
+              })(),
+            });
         ptyMode = true;
         shell.on("stdout", (chunk) => terminal?.write(chunk));
         shell.on("stderr", (chunk) => terminal?.write(chunk));
@@ -191,6 +221,13 @@ export function TerminalPane(props: {
           } catch {}
         }
       } catch {
+        if (props.env) {
+          // Never fall back to a local shell for a remote environment:
+          // commands would silently run on the wrong machine.
+          failed.set(true);
+          terminal?.write(t("Remote shell unavailable on this target.") + "\r\n");
+          return;
+        }
         try {
           shell = spawn("/bin/zsh", [], { stdin: "pipe", lines: true });
           ptyMode = false;

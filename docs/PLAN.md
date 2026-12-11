@@ -1943,3 +1943,390 @@ streaming verified by the user via nsh run.
   reset flows persisting contract defaults, snooze editor with
   Menu-now line); macOS screenshots (page top, snooze editor,
   advanced fold) via a temporary shot test (removed)."
+
+## Environments (SSH remote) — full plan (2026-12-11)
+
+Sources read: original ConnectionsSettings.tsx (1988 lines:
+This machine section, Authorized clients fold, Environments
+list/map section with SavedBackendListRow, EnvironmentRoutesList),
+AddEnvironmentDialog.tsx (Remote link tab: host+pairing code;
+SSH tab: saved backends from desktop SSH config + manual host,
+SSH-managed tunnels), LocalEnvironmentSetting.tsx,
+EnvironmentsMap.tsx (diagram view), contracts settings scopes
+(environment-defaults = serverScoped keys). NSH touchpoints:
+SettingsView renderConnections (hardcoded Local row only),
+renderDevices device-host editors + agent.ts probeSshDeviceHost/
+sshProbeArgs (reusable SSH probe), nsh.json already grants
+/usr/bin/ssh execute.
+
+Concept mapping: an original environment is a machine running
+the T3 backend server; the NSH equivalent is a machine running
+opencode serve (NSH's agent transport), reachable directly
+(local) or over an SSH-managed tunnel. Routes collapse to one
+SSH route per environment. Pairing codes, T3 Connect relay,
+Tailscale HTTPS and the map view have no NSH backend and are
+NOT faked — recorded deviations.
+
+### Data model (Phase 1)
+- Storage key t1code-nsh.environments.v1: { list: EnvRecord[] }
+  holding only SSH environments; "local" is implicit/reserved
+  (mirrors the device-host id rule forbidding "local").
+- EnvRecord { id (slug from label via deviceHostIdFromLabel),
+  label, kind: "ssh", target (ssh alias or user@host), identityFile?,
+  port? (ssh port), enabled, pinned, tunnelPort (allocated
+  14196+ at creation), remoteServePort (default 14096),
+  createdAt }. Parse sanitizes like device hosts; invalid →
+  dropped.
+- Thread/Project gain optional envId (undefined = "local") — no
+  migration of stored JSON needed. Threads inherit their
+  project's envId; the new-project flow picks the environment.
+
+### Phase 1 — registry + page (no execution)
+- renderConnections rewritten to the original structure:
+  environment selector (aria "Environment") driving a
+  This machine section for the selected env (Version row;
+  server/connection state row; Local-environment row shown as
+  state text for local since NSH local is always on — deviation
+  from the original restart toggle), Authorized clients folded
+  section and This app section kept as-is, then an Environments
+  section (list only; map view omitted deviation): rows with
+  label, target summary, connection state, enabled switch,
+  pin, Test/Edit/Remove, Pinned/Other headings when any pinned
+  (original semantics).
+- Add-environment dialog on the device-editor pattern (SSH tab
+  only): label (id derived), target, ssh port, identity file,
+  Test connection (probeSshDeviceHost), Add environment.
+  Saved-backends-from-ssh-config alias list deferred (needs a
+  ~/.ssh read grant + parser); Remote link tab omitted.
+- Editor supports rename (label edit; id stays stable). Remove
+  is immediate (original saved-backend removal also immediate;
+  no tunnel cleanup needed yet).
+- Tests: registry parse/slug/allocation pure tests; headless UI
+  with seeded envs (page sections, selector switch, add dialog
+  validation+save, rename/remove; connection test settles on
+  visible failure in test hosts, layout-only as on Devices).
+
+### Phase 2 — remote workspace transport
+- workspace.ts splits behind a transport resolved by project
+  envId: local impl = current fs/git functions; ssh impl runs
+  ssh <target> zsh -lc '<script>' (runQuiet-style, BatchMode)
+  with a single-quote shell quoting helper applied to every
+  path (pure-tested):
+  - loadProjectFiles: remote find with SKIP pruning, capped
+    output, client formats the same indent lines.
+  - loadFilePreview: remote cat with byte cap (head -c) +
+    client binary sniff; images over SSH deferred (error
+    kind with reason) unless base64 path proves cheap.
+  - loadGitDiff: remote git -C <path> diff HEAD, same
+    20k whole-hunk cap client-side.
+  - loadT3ProjectScripts: remote cat of t3.json.
+- New-project flow gains an environment choice (Local default);
+  for SSH, a minimal remote path entry (text + parent-dir ls
+  listing) instead of the local directory browser.
+- No UI file writes exist today (writes happen via agent and
+  terminal on the env machine) — transport stays read-only.
+- Tests: command builders + tree-output parser pure tests;
+  headless UI with a seeded remote project (demo fallback with
+  reason, as local does today).
+
+### Phase 3a — OpenCode serve over SSH (execution)
+- agent.ts serve singleton becomes a per-environment record map
+  (local = current behavior untouched, including --port 0
+  listening-line parse). SSH env: remote binary discovery
+  (ssh zsh -lc 'command -v opencode' + known dirs + --version,
+  mirroring probeProviderBinary; cached per env with the
+  10-min probe TTL precedent), then one ssh child combining
+  tunnel + remote serve:
+  ssh -L <tunnelPort>:127.0.0.1:<remoteServePort> <target>
+  "zsh -lc '<serveScript>'" where serveScript mirrors the
+  local one (XDG isolation for v1 binaries using the REMOTE
+  $HOME, generated OPENCODE_SERVER_PASSWORD export) but with
+  the fixed remoteServePort instead of --port 0. Startup
+  output captured like local (last lines shown on failure).
+- HTTP client unchanged: per-env baseUrl
+  http://127.0.0.1:<tunnelPort> with Basic auth. Session maps
+  are thread-keyed already; send path resolves the thread's
+  envId → ensure server → serve opts.
+- Catalog: cachedCatalog becomes Map<envId, ModelCatalog>;
+  fetchModelCatalog({envId}) ensures that env's server. App
+  catalogCache resolves per selected thread/project env for
+  the composer; settings ModelSelects keep the local catalog
+  (deviation recorded).
+- Sidebar: non-local thread rows get an environment chip;
+  grouping by environment deferred.
+- Removing an environment stops its tunnel/serve child and
+  clears its catalog/session entries.
+
+### Phase 3b — direct-CLI providers over SSH (follow-up)
+Claude/Codex/Pi/ACP drivers spawn local binaries today
+(ensureClaudeSession etc. via /bin/zsh -ilc exec). Over SSH the
+same stdio pipes work through ssh <target> zsh -lc 'exec …':
+remote binary discovery per driver + instance env export in
+the remote command string. Until a driver is wrapped, sending
+to it on an SSH env returns a clear unavailable reason (no
+silent local fallback — that would run on the wrong machine).
+
+### Phase 3c — terminal over SSH
+TerminalPane's python broker forks the shell; parameterize the
+broker argv: for SSH envs it forks
+ssh -tt <target> with a remote cd + login shell command (no
+local cwd). Resize control lines set winsize on the local PTY
+slave; ssh forwards window size to the remote PTY. Verify
+interactively on a real host.
+
+### Phase 4 (optional, deferred decision) — per-environment settings scope
+Original stores environment-defaults-scoped settings ON the
+environment server; NSH holds them globally. Emulation:
+t1code-nsh.environment-settings.v1 Map<envId, record> layered
+over global for the serverScoped key set only. This is a
+cross-cutting refactor of every settings surface — only worth
+it if multi-environment use becomes primary. Until then the
+Connections selector drives only its own page sections.
+
+### Verification & acceptance
+- Per phase: nsh check green (no unknown-class warnings),
+  pure-logic tests for builders/parsers/registry, targeted
+  headless UI tests, macOS screenshots via temporary shot test.
+- Test hosts cannot spawn ssh — connection/execution paths
+  verify only in the real desktop app. Acceptance checklist
+  (manual, real SSH host with opencode installed): add env →
+  Test shows Connected + remote version/path → create remote
+  project → Files tree + Diff render → send a message (answer
+  via tunnel serve) → terminal opens remote shell → remove
+  env kills tunnel (port freed, no orphan ssh/serve).
+- Known risks: GUI ssh auth (no agent/keychain access ⇒
+  explicit identityFile or ~/.ssh/config alias required;
+  BatchMode failures surface last stderr line), remote PATH
+  (zsh -lc for login PATH, same precedent as local probes),
+  remote port 14096 taken by user's own serve (startup logs
+  surface the clash; remoteServePort editable per env),
+  multiple tunnel children on quit (kill on env remove;
+  app-exit cleanup mirrors stopOpenCodeServer).
+
+Phase 1 implemented (uncommitted): EnvironmentRecord registry in
+persistence.ts (parse sanitizes like device hosts, "local" reserved,
+tunnelPort allocation from 14196, remoteServePort default 14096,
+formatSshTarget), Loading in App.tsx (environments signal +
+upsert/delete persisted), renderConnections rewritten to the
+original structure (environment selector, This machine section per
+selected env with Version/connection state, Local environment state
+row + Network access row for local, Environments list with
+Pinned/Other groups, pin buttons, enabled switches, ellipsis
+menus with Test/Edit/Pin/Remove, SSH add/edit dialog reusing
+probeSshDeviceHost), search index aligned to original searchable
+titles, pin/pin-off lucide icons added to Icon.tsx. Deviations
+beyond the plan: connection state is ephemeral per session (test
+results are not persisted, matching the original's live phase);
+This machine Version row for SSH shows probe state text (no
+server-push version in NSH) and drops the old hardcoded
+127.0.0.1:14096 claim for local (serve uses --port 0). Verified:
+nsh check green; full headless suite 88/91 with the same 3
+pre-existing failures; new tests (registry parse/allocation,
+pin groups + selector test + switch/remove/add-dialog flow);
+macOS screenshots (page, dialog) via a temporary shot test
+(removed). Phases 2-4 remain as planned above.
+
+Phase 2 implemented (uncommitted): remote workspace transport in
+workspace.ts — ssh exec helper (BatchMode args mirroring
+sshProbeArgs, PATH prefix, single-quote shellQuote, tilde-resolve
+snippet with escaped-pattern fix), python3 one-liners for tree
+walker (local-identical indent/dirs-first/SKIP output), directory
+listing, and preview (NSH1 header protocol; stdout flush ordering
+verified live); git diff and t3.json cat over ssh with the shared
+capDiffText whole-hunk cap. loadProjectFiles/loadGitDiff/
+loadFilePreview/loadT3ProjectScripts gain an optional env param;
+local behavior unchanged. Project.envId + persisted user projects
+(persistence.ts parseUserProjects, storage key
+t1code-nsh.user-projects.v1) merged over the seed projects in
+App allProjects(); SettingsView now receives seed+user projects
+(bots excluded). App resolves the selected project's env (missing
+env → target-less ssh record so reads fail visibly, never silently
+local), skips local ~ expansion for remote roots, and threads the
+env through load/preview/refresh calls. Projects page gains an
+Add project dialog (Environment select of enabled envs, Path,
+optional Name derived from the folder basename, remote parent-dir
+Browse listing via listRemoteDirectory). Deviations: no native
+folder picker exists in NSH, so both local and remote paths are
+text entries (remote adds parent listing); image previews over
+SSH return an error note; git status summary and git actions stay
+local-only this phase (remote projects report unavailable);
+preview cap is byte-based remotely vs char-based locally; the
+t3-scripts effect still passes display paths locally (pre-existing).
+Also fixed a pre-existing reactivity bug found by screenshot:
+MiniSelect/ModelSelect derived their trigger label from props in
+the component body, so labels went stale after external value
+changes — both now read props at the JSX use site.
+Verified: nsh check green; remote python scripts executed against
+a temp tree locally (tree/list/preview incl. binary + truncation,
+shell-quoted through sh); full headless suite 90/93 with the same
+3 pre-existing failures; new tests (quoting/builders/parsers,
+user-project parse, remote-project ssh-attempt fallback proof,
+add-project dialog envId persistence); macOS screenshots
+(Projects page, dialog with SSH env + Browse) via a temporary
+shot test (removed). Live ssh execution still needs a real host
+per the plan acceptance checklist.
+Phase 3 implemented (uncommitted): remote execution.
+3a (serve): agent.ts serve globals gain a per-environment record
+map (remoteServes) — local path untouched. fetchJson takes an
+optional ServeTarget {baseUrl,password,major}; isServerV2For
+derives protocol from the target. SSH discovery probes remote
+command -v opencode + known dirs + --version over ssh
+(zsh -lc), one ssh child combines -L tunnel (env.tunnelPort) with
+the remote serve on the fixed env.remoteServePort
+(buildRemoteServeCommand mirrors the local script incl. v1 XDG
+isolation + auth copy against the REMOTE $HOME); health loop and
+output capture mirror local. stopRemoteServe kills the child and
+clears the per-env catalog cache; App deleteEnvironment calls it.
+fetchServeCatalog extracted from fetchModelCatalog and shared;
+remote catalogs are serve-only (no local pi/stdio merges, no
+replay, no disk cache) and fail to an empty offline catalog.
+ensureSessionId/promptOpenCode/promptOpenCodeStreaming/
+steerOpenCode/replyPermission/setPermissionMode/stopGeneration
+thread the target; StreamOptions.env carries the record from App
+(startTurn availability + opts, steer, both reply sites, composer
+mode change, stop button; scheduled tasks ride startTurn).
+ModelPicker takes env: skips the local disk catalog, fetches the
+env catalog, resets its rail; App passes no providerInstances for
+remote threads (unfiltered serve providers).
+3b (direct CLI): spawnStdioShell (Claude/Codex/ACP) and the Pi
+session spawn wrap over sshRemoteCommandArgs when opts.env is
+set — same login-shell script, remote cwd via the tilde snippet,
+local spawn unchanged otherwise. Replay on a remote env throws a
+clear error. MCP stdio bridges/probes stay local (deviation:
+remote serve sessions do not get local stdio MCP servers).
+3c (terminal): PTY broker execs a JSON argv when given one;
+TerminalPane env prop builds ssh -tt argv (buildSshTerminalArgv)
+with remote cd + exec of the remote $SHELL; spawn failure writes
+an unavailable line instead of falling back to a local shell.
+Project-action runner terminal stays local (deviation).
+Verified: nsh check green; full headless suite 92/95 same 3
+pre-existing failures; new tests (remote serve command incl.
+password quoting + v1 XDG branch, ssh args, terminal argv,
+remote-thread send naming the environment in the unavailable
+reason); macOS screenshots (remote thread view, terminal tab)
+via temporary shot test (removed). Live verification still needs
+a real SSH host per the plan acceptance checklist — tunnel,
+serve, stdio and PTY paths are only exercised in the desktop app
+against a real machine.
+Phase 4 implemented (uncommitted): per-environment settings scope,
+following the original scoped-settings model (SettingsScopeContext,
+scopedSettings, useScopedSettings, SettingsScopeSentence, contracts
+ServerSettings vs ClientSettings key split).
+- Storage: t1code-nsh.environment-settings.v1 holds sparse per-SSH-env
+  records (only fields differing from contract defaults, mirroring the
+  original wire patch set/reset semantics). The local environment's
+  record remains the existing global stores. Fields scoped per-env:
+  threadDefaults (all server keys), sourceControl, worktree, labs,
+  providerInstances, mcpServers, usageSources, secretProviders,
+  deviceHosts. Client settings (general, appearance, chat, browser,
+  snapshots, model prefs incl. favorites which the original resolves
+  client-wins via the unified merge) stay device-global.
+- Scope UI: the original scope sentence (Applying settings for
+  [project] on/across [environment]) under the settings header, hidden
+  on the original device-only sections (general, appearance, chat,
+  diffs, snap-shot, bots, connections, access, about). Providers,
+  Tools and Secrets pages force single-environment scope exactly like
+  the original route. NSH bundler rejects a ternary-wrapped sentence
+  block ("text in <View>"), so it renders via a renderScopeSentence()
+  helper — same output, noted here because the pattern is not obvious.
+- Writes: App handlers route server patches by scope — all-environments
+  writes every target (local store + each env record), single-env
+  writes that env's sparse record, resets sparse-delete back to
+  defaults. Project scope writes the four project-default keys
+  (model, fallback model hidden, permissions, workspace) to the
+  existing project settings map with project-variant descriptions;
+  other rows stay env-scoped (deviation: original resolves project
+  overrides for all ProjectScopedServerSettingKeys through t3.json).
+- Mixed: all-environments scope compares effective values per env;
+  switches show a Mixed caption, selects become Mixed boxes, text
+  inputs show the Mixed placeholder (Threads, Maintenance,
+  SourceControl, Worktrees cleanup, Labs). Devices page under
+  all-scope shows the primary (local) list while writes fan out to
+  every env (deviation: original merges per-env lists).
+- Runtime resolution: thread defaults (model/permission fallbacks),
+  snooze presets (per-thread menu), source-control writer model and
+  worktree settings (creation + delete cleanup) resolve through the
+  thread's project environment. Machine-local behaviors (keep-awake,
+  update checks) stay on the local record. Found-in-agents MCP
+  discovery still scans the local machine only (deviation).
+Verified: nsh check green (no unknown-class warnings); full headless
+suite 94/97 with the same 3 pre-existing failures; new tests
+(sparse parse/effective/mixed pure logic; scope sentence mixed row,
+single-env write isolation, local write); macOS screenshots
+(sentence across-all with Mixed caption, sentence on Build box with
+scoped value) via a temporary shot test (removed).
+Map view follow-up (uncommitted): Environments page restructured to the
+original Connections layout per user screenshot review. Connections now
+shows This app (Local environment row with a checked disabled switch —
+NSH local cannot be turned off) then Environments with the original
+Map/List toggle (map default), machine search, zoom out/in/fit controls,
+route-state legend (In use/Standby/Not connected), fleet summary footer
+(N machines, no links), and the saved-environment rows below the diagram
+in both views. The map is a faithful subset of the original fleet graph
+(EnvironmentsMap + environmentsMap.logic metrics REGULAR: app 136x44,
+pill 82x18, card 164x56): client node, primary pill, per-env cards with
+presence dot + status subtext and edit (+) button, orthogonal wires
+colored by probe state (in-use success, standby muted, trying warning,
+down/idle muted faded). Deviations: no peer-link edges or link-several
+flow (NSH environments hold no peer links; linked-environments sections
+and load-balancing/PR-routing sections of the original Connections page
+remain unimplemented); no dotted canvas background (NSH ViewStyle has
+no backgroundSize); stack folding for many machines not implemented.
+Access page now matches the original split: environment selector +
+This machine section (Version/connection state) moved there, Authorized
+clients and T3 Connect cards below. The NSH bundler rejects a
+ternary-wrapped sentence block ("text in <View>"); the scope sentence
+renders via renderScopeSentence() instead — same output.
+Verified: nsh check green; full headless suite 94/97 same 3 pre-existing
+failures; updated environments/connections tests (map default, List
+toggle groups, selector on Access); macOS screenshot (zh map with
+client/pill/cards/legend/count) via a temporary shot test (removed).Linked environments + load balancing + PR routing (uncommitted): the
+remaining original Connections page sections, per
+LinkedEnvironmentsSettings.tsx / LinkSeveralEnvironments.tsx /
+LoadBalancingSettings.tsx / PullRequestRoutingSettings.tsx and
+contracts peerLink.ts + client-runtime peerLinks.ts (peerLinkHealth,
+EXPIRY_WARNING_DAYS = 5). Peer links are records in
+t1code-nsh.peer-links.v1 keyed by source environment id ("local" for
+This machine): target env id, label, urls, access level
+(approval-required -> Supervised / full -> Full access), linkedAt,
+expiry (linkedAt + 30 days), lastReachedAt/lastError. Health derives
+(expired > unreachable > failing > reachable, warning inside 5 days);
+DOT colors follow. List view gains one "Linked environments · <source>"
+section per machine (all machines, even empty) with Link / Link several…
+actions, link rows (status dot, label, access · status, urls, Forget)
+and the original empty-state copy. Map view draws one elbow edge per
+unordered linked pair between registry machines (color by worst
+health), card subtexts read "N links out" for probed machines, footer
+counts machines and links. Single Link dialog (Machine picker incl.
+local when source is remote, "Another address…" free-target entry
+stored unreachable until the target becomes a registry environment,
+access MiniSelect, reciprocal-link checkbox); Link several dialog
+multi-selects targets; Forget confirm dialog (description: agents here
+stop working there, session ends too if it answers). Link creation
+probes the target over ssh (registry targets) and records
+lastReachedAt/lastError. Load balancing and PR routing are client
+general settings (loadBalancingEnabled, loadBalancingWeights with
+100/50/25/0 preferences, pullRequestRouting off/read/read-write) shown
+as folded sections when 2+ machines exist, summaries "Off" or the
+non-default preferences / per-machine permissions; LB rows inert
+while the master switch is off. Deleting an environment also stops its
+remote serve and drops its peer links (both directions).
+Deviations: no pairing-code handshake / relay / Tailscale transports —
+registry targets are reached via the existing ssh environments;
+manual-address links start unreachable and never auto-resolve; LB
+preference rows are storage/UI only (NSH projects are pinned to one
+environment; no cross-machine thread placement); PR routing is
+storage/UI only (no cross-machine source-control calls); link edges
+draw only between registry machines. NSH bundler notes: a wrapper
+<View> around multi-child map edges and an empty-fragment dialog body
+both trip the spurious "text in <View>" build error — edges return a
+Fragment and the forget dialog body is an empty View; the three
+sections render via renderLinkedSections/renderLoadBalancingSection/
+renderPrSection helpers inside renderConnections.
+Verified: nsh check green; full headless suite 96/99 with the same 3
+pre-existing failures; new tests (peer-link health/parse/load-
+preference pure logic; create + forget flow, LB switch + preference
+persistence, PR routing persistence UI test); macOS screenshots
+(map with green peer edge, "1 link out", "3 machines, 1 link" footer;
+list with per-source linked sections) via a temporary shot test
+(removed).

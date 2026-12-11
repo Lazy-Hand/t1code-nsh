@@ -13,6 +13,7 @@ import {
   type CatalogProviderInstanceFilter,
   type PermissionMode,
 } from "./agent";
+import type { EnvironmentRecord } from "./persistence";
 import { brandIconName, Icon } from "./Icon";
 import { t } from "./i18n";
 import { REPLAY_PROVIDER } from "./replay";
@@ -33,6 +34,8 @@ export function ModelPicker(props: {
   onPermissionMode: (mode: PermissionMode) => void;
   onClose: () => void;
   providerInstances?: CatalogProviderInstanceFilter[];
+  /** SSH environment of the open thread; catalog comes from its serve. */
+  env?: EnvironmentRecord;
 }) {
   // Replay models are local data: show them immediately, then merge
   // in the server catalog when it arrives (instead of a blank list
@@ -48,19 +51,25 @@ export function ModelPicker(props: {
   const query = signal("");
   const rail = signal("");
   effect(() => {
+    const env = props.env;
     let cancelled = false;
+    if (env) rail.set("");
     void (async () => {
       // 1) Instant cached snapshot (real providers from last session),
       // merged over the synchronous replay-only initial catalog.
-      try {
-        const cached = await loadCatalogCache();
-        if (!cancelled && cached) catalog.set(withReplayProvider(cached));
-      } catch {
-        // no cache yet: replay-only is fine
+      // Skipped for SSH environments: the disk cache is the local
+      // machine's catalog, not the remote one's.
+      if (!env) {
+        try {
+          const cached = await loadCatalogCache();
+          if (!cancelled && cached) catalog.set(withReplayProvider(cached));
+        } catch {
+          // no cache yet: replay-only is fine
+        }
       }
       // 2) Fresh server catalog when it arrives.
       try {
-        const cat = await fetchModelCatalog();
+        const cat = env ? await fetchModelCatalog({ env }) : await fetchModelCatalog();
         if (cancelled) return;
         const alreadyRich = (catalog()?.providers.length ?? 0) > 1;
         if (!(cat.offline && alreadyRich)) catalog.set(cat);

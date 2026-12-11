@@ -31,7 +31,7 @@ import { PERMISSION_MODE_LABELS } from "./agent";
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
-import { PROJECT_ACTION_ICON_NAMES, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type VoiceShortcutMode } from "./persistence";
+import { PROJECT_ACTION_ICON_NAMES, type EnvironmentRecord, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type VoiceShortcutMode } from "./persistence";
 import { Speech, type SpeechSession } from "nsh-extra";
 
 function IconButton(props: {
@@ -319,6 +319,8 @@ export function ThreadView(props: {
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
   providerInstances?: ProviderInstance[];
+  /** SSH environment of the thread's project; undefined = local. */
+  env?: EnvironmentRecord;
 }) {
   const stopping = signal(false);
   const nowTick = signal(Date.now());
@@ -965,6 +967,7 @@ export function ThreadView(props: {
                 onPermissionMode={(mode) => props.onPermissionMode(mode)}
                 onClose={() => pickerOpen.set(false)}
                 providerInstances={props.providerInstances}
+                env={props.env}
               />
             </View>
           ) : null}
@@ -1897,6 +1900,7 @@ export function ThreadView(props: {
                   fontFamily={props.terminalFontFamily}
                   fontSize={props.terminalFontSize}
                   cwd={props.workspacePath ?? props.project.path}
+                  env={props.env}
                   toolbar={false}
                   active={id === paneStateOf(props.thread.id).active}
                 />

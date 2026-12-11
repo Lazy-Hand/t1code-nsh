@@ -63,6 +63,7 @@ import {
   speakText,
   stopSpeaking,
   probeSshDeviceHost,
+  stopRemoteServe,
   resetProviderSession,
 } from "./src/agent";
 import {
@@ -133,6 +134,22 @@ import {
   loadBrowserSettings,
   loadBots,
   loadDeviceHosts,
+  loadEnvironments,
+  loadEnvironmentSettings,
+  loadPeerLinks,
+  savePeerLinks,
+  saveEnvironmentSettings,
+  sparseDiff,
+  scopedMixed,
+  effectiveThreadDefaults,
+  effectiveSourceControl,
+  effectiveWorktree,
+  effectiveLabs,
+  loadUserProjects,
+  userProjectInitials,
+  userProjectBadgeColor,
+  LOCAL_ENVIRONMENT_ID,
+  DEFAULT_REMOTE_SERVE_PORT,
   loadLabsSettings,
   loadSecretProviders,
   loadScheduledTasks,
@@ -145,6 +162,8 @@ import {
   saveBrowserSettings,
   saveBots,
   saveDeviceHosts,
+  saveEnvironments,
+  saveUserProjects,
   saveLabsSettings,
   saveSecretProviders,
   saveScheduledTasks,
@@ -159,6 +178,12 @@ import {
   type BotRecord,
   type DeviceHost,
   type DeviceHostsState,
+  type EnvironmentRecord,
+  type EnvironmentSettingsMap,
+  type EnvironmentSettingsRecord,
+  type PeerLinkRecord,
+  type UserProjectRecord,
+  type UsageSource,
   type SecretProviderEntry,
   type BrowserSettings,
   type LabsSettings,
@@ -263,9 +288,23 @@ function App() {
     });
   };
   const updateProviders = (list: ProviderInstance[]) => {
-    providerInstances.set(list);
-    void saveProviderInstances(list);
-    applyProviderServe(list);
+    const envId = singleScopeEnvId();
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      providerInstances.set(list);
+      void saveProviderInstances(list);
+      applyProviderServe(list);
+    } else {
+      patchEnvRecord(envId, { providerInstances: list });
+    }
+  };
+  const updateUsageSources = (next: UsageSource[]) => {
+    const envId = singleScopeEnvId();
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      usageSources.set(next);
+      void saveUsageSources(next);
+    } else {
+      patchEnvRecord(envId, { usageSources: next });
+    }
   };
   /** Instance config for a model selection's provider (stdio transports). */
   const instanceOptsFor = (
@@ -314,17 +353,13 @@ function App() {
   };
   const worktreeSettings = signal<WorktreeSettings>({ ...DEFAULT_WORKTREE_SETTINGS });
   const updateWorktree = (patch: Partial<WorktreeSettings>) => {
-    const next = { ...worktreeSettings(), ...patch };
-    worktreeSettings.set(next);
-    void saveWorktreeSettings(next);
+    for (const envId of scopeEnvIds()) writeWorktreeForEnv(envId, patch);
   };
   const sourceControlSettings = signal<SourceControlSettings>({
     ...DEFAULT_SOURCE_CONTROL_SETTINGS,
   });
   const updateSourceControl = (patch: Partial<SourceControlSettings>) => {
-    const next = { ...sourceControlSettings(), ...patch };
-    sourceControlSettings.set(next);
-    void saveSourceControlSettings(next);
+    for (const envId of scopeEnvIds()) writeSourceControlForEnv(envId, patch);
   };
   /** Project defaults for a thread (send-time fallback for model/mode). */
   const projectDefaultsFor = (threadId: string): ProjectDefaults | null => {
@@ -333,9 +368,21 @@ function App() {
   };
   const threadDefaults = signal<ThreadDefaults>({ ...DEFAULT_THREAD_DEFAULTS });
   const updateThreadDefaults = (patch: Partial<ThreadDefaults>) => {
-    const next = { ...threadDefaults(), ...patch };
-    threadDefaults.set(next);
-    void saveThreadDefaults(next);
+    let rest: Partial<ThreadDefaults> = { ...patch };
+    const pid = settingsScopeProject();
+    if (pid) {
+      const projPatch: Partial<ProjectDefaults> = {};
+      if ("model" in patch) projPatch.model = patch.model ?? null;
+      if ("permissionMode" in patch) projPatch.permissionMode = patch.permissionMode;
+      if ("envMode" in patch) projPatch.envMode = patch.envMode;
+      if (Object.keys(projPatch).length) updateProject(pid, projPatch);
+      delete rest.model;
+      delete rest.fallbackModel;
+      delete rest.permissionMode;
+      delete rest.envMode;
+    }
+    if (!Object.keys(rest).length) return;
+    for (const envId of scopeEnvIds()) writeThreadDefaultsForEnv(envId, rest);
   };
   const requestDeleteThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
@@ -390,8 +437,12 @@ function App() {
   };
   const deleteThread = (threadId: string) => {
     const doomed = threads().find((t) => t.id === threadId);
-    if (doomed?.workspacePath && worktreeSettings().cleanup.onDelete) {
-      const proj = projects.find((p) => p.id === doomed.projectId);
+    const doomedProj = allProjects().find((p) => p.id === doomed?.projectId);
+    if (
+      doomed?.workspacePath &&
+      effectiveWorktree(doomedProj?.envId, worktreeSettings(), envSettings()).cleanup.onDelete
+    ) {
+      const proj = doomedProj;
       if (proj) {
         void removeGitWorktree(proj.path, doomed.workspacePath).then((ok) => {
           if (!ok) {
@@ -523,19 +574,24 @@ function App() {
   const prBody = signal("");
   const prError = signal("");
   let lastRootDir = "";
+  let lastWorkspaceEnv: EnvironmentRecord | undefined;
   const selectedProjectPath = () =>
     allProjects().find((p) => p.id === selected().projectId)?.path ?? "";
-  const generationModelFor = (): ModelSelection | null =>
-    sourceControlSettings().writerModel ??
-    modelPrefs().models[selected().id] ??
-    projectDefaultsFor(selected().id)?.model ??
-    threadDefaults().model;
+  const generationModelFor = (): ModelSelection | null => {
+    const envId = workspaceEnvForProject(selected().projectId)?.id;
+    return (
+      effectiveSourceControl(envId, sourceControlSettings(), envSettings()).writerModel ??
+      modelPrefs().models[selected().id] ??
+      projectDefaultsFor(selected().id)?.model ??
+      effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
+    );
+  };
   const refreshGit = async () => {
     if (!lastRootDir) return;
     const summary = await gitStatusSummary(lastRootDir).catch(() => null);
     gitStatus.set(summary);
     try {
-      diffText.set(await loadGitDiff(lastRootDir));
+      diffText.set(await loadGitDiff(lastRootDir, lastWorkspaceEnv));
       diffNote.set(`git diff HEAD — ${selected().projectId}`);
     } catch {}
   };
@@ -693,7 +749,11 @@ function App() {
     if (!thread || thread.workspacePath || thread.envMode !== "worktree") return;
     const proj = allProjects().find((p) => p.id === thread.projectId);
     if (!proj) return;
-    const wt = worktreeSettings();
+    const wt = effectiveWorktree(
+      workspaceEnvForProject(thread.projectId)?.id,
+      worktreeSettings(),
+      envSettings(),
+    );
     let branch = staticBranchName(firstText, wt.branchNamePrefix);
     if (wt.branchNamingMode !== "static") {
       try {
@@ -1016,9 +1076,7 @@ function App() {
   };
   setInterval(() => tickScheduledTasks(), 20000);  const labsSettings = signal<LabsSettings>({ ...DEFAULT_LABS_SETTINGS });
   const updateLabs = (patch: Partial<LabsSettings>) => {
-    const next = { ...labsSettings(), ...patch };
-    labsSettings.set(next);
-    void saveLabsSettings(next);
+    for (const envId of scopeEnvIds()) writeLabsForEnv(envId, patch);
   };
   const snapShotSettings = signal<SnapShotSettings>({ ...DEFAULT_SNAP_SHOT_SETTINGS });
   const updateSnapShot = (patch: Partial<SnapShotSettings>) => {
@@ -1089,6 +1147,12 @@ function App() {
   const bots = signal<BotRecord[]>([]);
   const secretProviders = signal<SecretProviderEntry[]>([]);
   const deviceHosts = signal<DeviceHostsState>({ ssh: [], eas: [], simlock: [] });
+  const environments = signal<EnvironmentRecord[]>([]);
+  const userProjects = signal<UserProjectRecord[]>([]);
+  const envSettings = signal<EnvironmentSettingsMap>({});
+  const peerLinks = signal<Record<string, PeerLinkRecord[]>>({});
+  const settingsScopeEnv = signal<string>("all");
+  const settingsScopeProject = signal<string>("");
   const botMemoryTarget = signal<string | null>(null);
   const botEditTarget = signal<string | null>(null);
   const setBots = (next: BotRecord[]) => {
@@ -1108,7 +1172,11 @@ function App() {
         .join("") || "B",
     badgeColor: "#0284c7",
   });
-  const allProjects = (): Project[] => [...projects, ...bots().map(botProjectOf)];
+  const allProjects = (): Project[] => [
+    ...projects,
+    ...userProjects().map(userProjectOf),
+    ...bots().map(botProjectOf),
+  ];
   for (let i = 1; i <= 9; i++) {
     keymap.bind(`mod+${i}`, () => {
       const target = orderThreadsForJump(threads(), Date.now())[i - 1];
@@ -1394,14 +1462,14 @@ function App() {
   const selectFile = (relPath: string) => {
     const root = lastRootDir;
     if (!root || !relPath) return;
-    void loadFilePreview(root, relPath).then((preview) => {
+    void loadFilePreview(root, relPath, lastWorkspaceEnv).then((preview) => {
       if (preview) previewFile.set(preview);
     });
   };
   const refreshFiles = () => {
     const root = lastRootDir;
     if (!root) return;
-    void loadProjectFiles(root)
+    void loadProjectFiles(root, 2, 200, lastWorkspaceEnv)
       .then((list) => {
         files.set(list.length ? list : ["(empty directory)"]);
       })
@@ -1479,6 +1547,10 @@ function App() {
     );
     secretProviders.set(await loadSecretProviders());
     deviceHosts.set(await loadDeviceHosts());
+    environments.set(await loadEnvironments());
+    userProjects.set(await loadUserProjects());
+    envSettings.set(await loadEnvironmentSettings());
+    peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
     browserSettings.set(await loadBrowserSettings());
     tickScheduledTasks();
@@ -1638,13 +1710,16 @@ function App() {
         // keep ~: loads below fall back to demo data with the reason
       }
     }
-    const rootDir = (thread.workspacePath ?? project.path).replace(/^~/, home);
+    const wsEnv = workspaceEnvForProject(project.id);
+    const rawRoot = thread.workspacePath ?? project.path;
+    const rootDir = wsEnv ? rawRoot : rawRoot.replace(/^~/, home);
     lastRootDir = rootDir;
+    lastWorkspaceEnv = wsEnv;
     void (async () => {
       try {
         const [list, diff, summary] = await Promise.all([
-          loadProjectFiles(rootDir),
-          loadGitDiff(rootDir),
+          loadProjectFiles(rootDir, 2, 200, wsEnv),
+          loadGitDiff(rootDir, wsEnv),
           gitStatusSummary(rootDir),
         ]);
         if (token !== loadToken) return;
@@ -1777,25 +1852,29 @@ function App() {
     messageId: string,
     decision: "once" | "session" | "reject",
   ) => {
-    let target: { sessionId: string; permissionId: string } | null = null;
+    let target: { sessionId: string; permissionId: string; threadId: string } | null = null;
     for (const thread of threads()) {
       for (const m of thread.messages) {
         if (m.id === messageId && m.role === "approval" && m.permissionId) {
           target = {
             sessionId: m.approvalSessionId ?? "",
             permissionId: m.permissionId,
+            threadId: thread.id,
           };
         }
       }
     }
     if (!target) return;
-    const { sessionId, permissionId } = target;
+    const { sessionId, permissionId, threadId: targetThreadId } = target;
     void (async () => {
       try {
         await replyPermission(
           sessionId,
           permissionId,
           decision === "reject" ? "reject" : "once",
+          workspaceEnvForProject(
+            threads().find((t) => t.id === targetThreadId)?.projectId ?? "",
+          ),
         );
         threads.set(
           threads().map((t) => ({
@@ -2019,7 +2098,11 @@ function App() {
                       : "Pi";
       const availability = isStdio
         ? ({ ok: true } as const)
-        : await ensureOpenCode();
+        : await ensureOpenCode(
+            workspaceEnvForProject(
+              threads().find((t) => t.id === threadId)?.projectId ?? "",
+            ),
+          );
       if (!availability.ok) {
         turnError = availability.reason;
         agentNote.set(t("OpenCode unavailable: %{reason}", { reason: availability.reason }));
@@ -2039,6 +2122,11 @@ function App() {
             : t("OpenCode · connected"),
       );
       try {
+        const tdForEnv = effectiveThreadDefaults(
+          workspaceEnvForProject(threads().find((t) => t.id === threadId)?.projectId ?? "")?.id,
+          threadDefaults(),
+          envSettings(),
+        );
         const botSlugForThread = threads().find((x) => x.id === threadId)?.botSlug;
         const botRecordForThread = botSlugForThread
           ? bots().find((b) => b.slug === botSlugForThread)
@@ -2123,12 +2211,12 @@ function App() {
           model:
             modelPrefs().models[threadId] ??
             projectDefaultsFor(threadId)?.model ??
-            threadDefaults().model ??
+            tdForEnv.model ??
             null,
           permissionMode:
             modelPrefs().modes[threadId] ??
             projectDefaultsFor(threadId)?.permissionMode ??
-            threadDefaults().permissionMode ??
+            tdForEnv.permissionMode ??
             "supervised",
           workspace:
             threads().find((t) => t.id === threadId)?.workspacePath ??
@@ -2147,6 +2235,9 @@ function App() {
             providerInstances().find((i) => i.driver === "pi" && i.enabled)
               ?.launchArgs ?? "",
           providerInstance: instanceOptsFor(replaySel?.providerID),
+          env: workspaceEnvForProject(
+            threads().find((t) => t.id === threadId)?.projectId ?? "",
+          ),
         });
         finalizeReasoning();
         landAssistant(reply || "(empty response)");
@@ -2224,7 +2315,7 @@ function App() {
     // Steer: decline visible pending approvals to redirect the run.
     for (const m of pendingApprovals) {
       if (m.permissionId) {
-        void replyPermission(m.approvalSessionId ?? "", m.permissionId, "reject").catch(
+        void replyPermission(m.approvalSessionId ?? "", m.permissionId, "reject", workspaceEnvForProject(threads().find((t) => t.id === threadId)?.projectId ?? "")).catch(
           () => {},
         );
       }
@@ -2262,7 +2353,12 @@ function App() {
     const steerMsgId = appendToThread(threadId, "user", text, "running");
     const steerTitle =
       threads().find((x) => x.id === threadId)?.title ?? "";
-    void steerOpenCode(threadId, steerTitle, text, { attachments: atts }).then(
+    void steerOpenCode(threadId, steerTitle, text, {
+        attachments: atts,
+        env: workspaceEnvForProject(
+          threads().find((t) => t.id === threadId)?.projectId ?? "",
+        ),
+      }).then(
       (ok) => {
         if (ok) return;
         threads.set(
@@ -2418,27 +2514,276 @@ function App() {
     void saveSecretProviders(next);
   };
   const upsertSecretProvider = (entry: SecretProviderEntry) => {
-    const list = secretProviders();
+    const envId = singleScopeEnvId();
+    const list = scopedSecretProviders();
     const idx = list.findIndex((e) => e.id === entry.id);
-    setSecretProviders(idx >= 0 ? list.map((e, i) => (i === idx ? entry : e)) : [...list, entry]);
+    const next = idx >= 0 ? list.map((e, i) => (i === idx ? entry : e)) : [...list, entry];
+    if (envId === LOCAL_ENVIRONMENT_ID) setSecretProviders(next);
+    else patchEnvRecord(envId, { secretProviders: next });
   };
-  const deleteSecretProvider = (id: string) =>
-    setSecretProviders(secretProviders().filter((e) => e.id !== id));
+  const deleteSecretProvider = (id: string) => {
+    const envId = singleScopeEnvId();
+    const next = scopedSecretProviders().filter((e) => e.id !== id);
+    if (envId === LOCAL_ENVIRONMENT_ID) setSecretProviders(next);
+    else patchEnvRecord(envId, { secretProviders: next });
+  };
   const setDeviceHostsState = (next: DeviceHostsState) => {
     deviceHosts.set(next);
     void saveDeviceHosts(next);
   };
   const upsertDeviceHost = (host: DeviceHost) => {
-    const state = deviceHosts();
-    const list = state[host.kind] as DeviceHost[];
-    const idx = list.findIndex((h) => h.id === host.id);
-    const nextList = idx >= 0 ? list.map((h, i) => (i === idx ? host : h)) : [...list, host];
-    setDeviceHostsState({ ...state, [host.kind]: nextList });
+    for (const envId of scopeEnvIds()) {
+      const state =
+        envId === LOCAL_ENVIRONMENT_ID
+          ? deviceHosts()
+          : (envSettings()[envId]?.deviceHosts ?? deviceHosts());
+      const list = state[host.kind] as DeviceHost[];
+      const idx = list.findIndex((h) => h.id === host.id);
+      const nextList = idx >= 0 ? list.map((h, i) => (i === idx ? host : h)) : [...list, host];
+      if (envId === LOCAL_ENVIRONMENT_ID) {
+        setDeviceHostsState({ ...state, [host.kind]: nextList });
+      } else {
+        patchEnvRecord(envId, { deviceHosts: { ...state, [host.kind]: nextList } });
+      }
+    }
   };
   const deleteDeviceHost = (kind: DeviceHost["kind"], id: string) => {
-    const state = deviceHosts();
-    const list = (state[kind] as DeviceHost[]).filter((h) => h.id !== id);
-    setDeviceHostsState({ ...state, [kind]: list });
+    for (const envId of scopeEnvIds()) {
+      const state =
+        envId === LOCAL_ENVIRONMENT_ID
+          ? deviceHosts()
+          : (envSettings()[envId]?.deviceHosts ?? deviceHosts());
+      const list = (state[kind] as DeviceHost[]).filter((h) => h.id !== id);
+      if (envId === LOCAL_ENVIRONMENT_ID) {
+        setDeviceHostsState({ ...state, [kind]: list });
+      } else {
+        patchEnvRecord(envId, { deviceHosts: { ...state, [kind]: list } });
+      }
+    }
+  };
+  const setEnvironmentsState = (next: EnvironmentRecord[]) => {
+    environments.set(next);
+    void saveEnvironments(next);
+  };
+  const upsertEnvironment = (env: EnvironmentRecord) => {
+    const list = environments();
+    const idx = list.findIndex((e) => e.id === env.id);
+    const next = idx >= 0 ? list.map((e, i) => (i === idx ? env : e)) : [...list, env];
+    setEnvironmentsState(next);
+  };
+  const deleteEnvironment = (id: string) => {
+    stopRemoteServe(id);
+    if (envSettings()[id]) {
+      const nextSettings = { ...envSettings() };
+      delete nextSettings[id];
+      envSettings.set(nextSettings);
+      void saveEnvironmentSettings(nextSettings);
+    }
+    if (settingsScopeEnv() === id) settingsScopeEnv.set("all");
+    setEnvironmentsState(environments().filter((e) => e.id !== id));
+  };
+  const patchEnvRecord = (envId: string, patch: Partial<EnvironmentSettingsRecord>) => {
+    const next = { ...envSettings(), [envId]: { ...envSettings()[envId], ...patch } };
+    envSettings.set(next);
+    void saveEnvironmentSettings(next);
+  };
+  const setPeerLinksState = (next: Record<string, PeerLinkRecord[]>) => {
+    peerLinks.set(next);
+    void savePeerLinks(next);
+  };
+  const linkEnvironment = (sourceId: string, link: PeerLinkRecord) => {
+    const list = [
+      ...(peerLinks()[sourceId] ?? []).filter((l) => l.environmentId !== link.environmentId),
+      link,
+    ];
+    setPeerLinksState({ ...peerLinks(), [sourceId]: list });
+  };
+  const unlinkEnvironment = (sourceId: string, targetId: string) => {
+    const list = (peerLinks()[sourceId] ?? []).filter((l) => l.environmentId !== targetId);
+    setPeerLinksState({ ...peerLinks(), [sourceId]: list });
+  };
+  /** Environment targets for settings writes at the current scope. */
+  const scopeEnvIds = (): string[] => {
+    const pid = settingsScopeProject();
+    if (pid) {
+      const envId = allProjects().find((p) => p.id === pid)?.envId;
+      return [envId && envId !== LOCAL_ENVIRONMENT_ID ? envId : LOCAL_ENVIRONMENT_ID];
+    }
+    return settingsScopeEnv() === "all"
+      ? [LOCAL_ENVIRONMENT_ID, ...environments().map((e) => e.id)]
+      : [singleScopeEnvId()];
+  };
+  /** Primary environment for single-environment pages and prop display. */
+  const singleScopeEnvId = (): string => {
+    const v = settingsScopeEnv();
+    if (v === "all" || v === LOCAL_ENVIRONMENT_ID) return LOCAL_ENVIRONMENT_ID;
+    return environments().some((e) => e.id === v) ? v : LOCAL_ENVIRONMENT_ID;
+  };
+  const writeThreadDefaultsForEnv = (envId: string, patch: Partial<ThreadDefaults>) => {
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      const next = { ...threadDefaults(), ...patch };
+      threadDefaults.set(next);
+      void saveThreadDefaults(next);
+    } else {
+      const merged = {
+        ...effectiveThreadDefaults(envId, threadDefaults(), envSettings()),
+        ...patch,
+      };
+      patchEnvRecord(envId, { threadDefaults: sparseDiff(merged, DEFAULT_THREAD_DEFAULTS) });
+    }
+  };
+  const writeSourceControlForEnv = (envId: string, patch: Partial<SourceControlSettings>) => {
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      const next = { ...sourceControlSettings(), ...patch };
+      sourceControlSettings.set(next);
+      void saveSourceControlSettings(next);
+    } else {
+      const merged = {
+        ...effectiveSourceControl(envId, sourceControlSettings(), envSettings()),
+        ...patch,
+      };
+      patchEnvRecord(envId, {
+        sourceControl: sparseDiff(merged, DEFAULT_SOURCE_CONTROL_SETTINGS),
+      });
+    }
+  };
+  const writeWorktreeForEnv = (envId: string, patch: Partial<WorktreeSettings>) => {
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      const next = { ...worktreeSettings(), ...patch };
+      worktreeSettings.set(next);
+      void saveWorktreeSettings(next);
+    } else {
+      const merged = {
+        ...effectiveWorktree(envId, worktreeSettings(), envSettings()),
+        ...patch,
+      };
+      patchEnvRecord(envId, { worktree: sparseDiff(merged, DEFAULT_WORKTREE_SETTINGS) });
+    }
+  };
+  const writeLabsForEnv = (envId: string, patch: Partial<LabsSettings>) => {
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      const next = { ...labsSettings(), ...patch };
+      labsSettings.set(next);
+      void saveLabsSettings(next);
+    } else {
+      const merged = { ...effectiveLabs(envId, labsSettings(), envSettings()), ...patch };
+      patchEnvRecord(envId, { labs: sparseDiff(merged, DEFAULT_LABS_SETTINGS) });
+    }
+  };
+  const scopedThreadDefaults = (): ThreadDefaults => {
+    const pid = settingsScopeProject();
+    if (pid) {
+      const envId = allProjects().find((p) => p.id === pid)?.envId;
+      let eff = effectiveThreadDefaults(envId, threadDefaults(), envSettings());
+      const pd = projectSettings()[pid];
+      if (pd) {
+        eff = {
+          ...eff,
+          model: pd.model ?? eff.model,
+          permissionMode: pd.permissionMode ?? eff.permissionMode,
+          envMode: pd.envMode ?? eff.envMode,
+        };
+      }
+      return eff;
+    }
+    return effectiveThreadDefaults(singleScopeEnvId(), threadDefaults(), envSettings());
+  };
+  const scopedSourceControl = () =>
+    effectiveSourceControl(singleScopeEnvId(), sourceControlSettings(), envSettings());
+  const scopedWorktree = () =>
+    effectiveWorktree(singleScopeEnvId(), worktreeSettings(), envSettings());
+  const scopedLabs = () => effectiveLabs(singleScopeEnvId(), labsSettings(), envSettings());
+  const scopedProviderInstances = (): ProviderInstance[] => {
+    const id = singleScopeEnvId();
+    return id === LOCAL_ENVIRONMENT_ID
+      ? providerInstances()
+      : (envSettings()[id]?.providerInstances ?? providerInstances());
+  };
+  const scopedUsageSources = (): UsageSource[] => {
+    const id = singleScopeEnvId();
+    return id === LOCAL_ENVIRONMENT_ID
+      ? usageSources()
+      : (envSettings()[id]?.usageSources ?? usageSources());
+  };
+  const scopedSecretProviders = (): SecretProviderEntry[] => {
+    const id = singleScopeEnvId();
+    return id === LOCAL_ENVIRONMENT_ID
+      ? secretProviders()
+      : (envSettings()[id]?.secretProviders ?? secretProviders());
+  };
+  const scopedDeviceHosts = (): DeviceHostsState => {
+    const id = singleScopeEnvId();
+    return id === LOCAL_ENVIRONMENT_ID
+      ? deviceHosts()
+      : (envSettings()[id]?.deviceHosts ?? deviceHosts());
+  };
+  const settingsMixedMap = (): Record<string, boolean> => {
+    if (settingsScopeProject() || settingsScopeEnv() !== "all") return {};
+    const ids = [LOCAL_ENVIRONMENT_ID, ...environments().map((e) => e.id)];
+    const withPrefix = <T extends object>(
+      prefix: string,
+      values: T[],
+      keys: (keyof T)[],
+    ): Record<string, boolean> =>
+      Object.fromEntries(
+        Object.entries(scopedMixed(values, keys)).map(([k, v]) => [`${prefix}.${k}`, v]),
+      );
+    return {
+      ...withPrefix(
+        "threadDefaults",
+        ids.map((id) => effectiveThreadDefaults(id, threadDefaults(), envSettings())),
+        Object.keys(DEFAULT_THREAD_DEFAULTS) as (keyof ThreadDefaults)[],
+      ),
+      ...withPrefix(
+        "sourceControl",
+        ids.map((id) => effectiveSourceControl(id, sourceControlSettings(), envSettings())),
+        Object.keys(DEFAULT_SOURCE_CONTROL_SETTINGS) as (keyof SourceControlSettings)[],
+      ),
+      ...withPrefix(
+        "worktree",
+        ids.map((id) => effectiveWorktree(id, worktreeSettings(), envSettings())),
+        Object.keys(DEFAULT_WORKTREE_SETTINGS) as (keyof WorktreeSettings)[],
+      ),
+      ...withPrefix(
+        "labs",
+        ids.map((id) => effectiveLabs(id, labsSettings(), envSettings())),
+        Object.keys(DEFAULT_LABS_SETTINGS) as (keyof LabsSettings)[],
+      ),
+    };
+  };
+  const userProjectOf = (rec: UserProjectRecord): Project => ({
+    id: rec.id,
+    name: rec.name,
+    path: rec.path,
+    initials: userProjectInitials(rec.name),
+    badgeColor: userProjectBadgeColor(rec.name),
+    ...(rec.envId ? { envId: rec.envId } : {}),
+  });
+  const addUserProject = (rec: UserProjectRecord) => {
+    const next = [...userProjects().filter((p) => p.id !== rec.id), rec];
+    userProjects.set(next);
+    void saveUserProjects(next);
+  };
+  const settingsProjects = (): Project[] => [...projects, ...userProjects().map(userProjectOf)];
+  /** SSH transport target for a project, or undefined for local reads. A
+   * deleted environment resolves to a target-less record so reads fail
+   * visibly instead of silently falling back to the local filesystem. */
+  const workspaceEnvForProject = (projectId: string): EnvironmentRecord | undefined => {
+    const envId = allProjects().find((p) => p.id === projectId)?.envId;
+    if (!envId || envId === LOCAL_ENVIRONMENT_ID) return undefined;
+    const found = environments().find((e) => e.id === envId);
+    if (found) return found;
+    return {
+      id: envId,
+      label: envId,
+      kind: "ssh",
+      target: "",
+      enabled: true,
+      pinned: false,
+      tunnelPort: 0,
+      remoteServePort: DEFAULT_REMOTE_SERVE_PORT,
+      createdAt: 0,
+    };
   };
   const openBotHomeChat = (slug: string) => {
     const bot = bots().find((b) => b.slug === slug);
@@ -2680,7 +3025,13 @@ function App() {
               }}
               onConsolidateBot={consolidateBot}
               onDeleteBot={deleteBot}
-              snoozePresets={threadDefaults().snoozePresets}
+              snoozePresetsForProject={(pid) =>
+                  effectiveThreadDefaults(
+                    allProjects().find((p) => p.id === pid)?.envId,
+                    threadDefaults(),
+                    envSettings(),
+                  ).snoozePresets
+                }
               onSnoozeThread={snoozeThread}
               onWakeThread={wakeThreadNow}
               onDismissWoke={dismissWoke}
@@ -2856,7 +3207,7 @@ function App() {
                 onStop={() => {
                   stopMarks.add(selected().id);
                   agentNote.set(t("Stopping…"));
-                  void stopGeneration(selectedId());
+                  void stopGeneration(selectedId(), workspaceEnvForProject(selected().projectId));
                 }}
                 modelLabel={
                   modelPrefs().models[selected().id]?.label ?? selected().model
@@ -2881,14 +3232,19 @@ function App() {
                       : [...favs, key],
                   });
                 }}
-                providerInstances={providerInstances()}
+                providerInstances={
+                  workspaceEnvForProject(selected().projectId)
+                    ? undefined
+                    : providerInstances()
+                }
+                env={workspaceEnvForProject(selected().projectId)}
                 onPermissionMode={(mode) => {
                   const threadId = selectedId();
                   modelPrefs.set({
                     ...modelPrefs(),
                     modes: { ...modelPrefs().modes, [threadId]: mode },
                   });
-                  void setPermissionMode(threadId, mode).catch((e) =>
+                  void setPermissionMode(threadId, mode, workspaceEnvForProject(threads().find((t) => t.id === threadId)?.projectId ?? "")).catch((e) =>
                     agentNote.set(
                       `Permission mode failed: ${errorText(e)}`,
                     ),
@@ -3713,11 +4069,8 @@ function App() {
                         })
                         .catch(() => {});
                     }}
-                    usageSources={usageSources()}
-                    onUsageSourcesChange={(next) => {
-                      usageSources.set(next);
-                      void saveUsageSources(next);
-                    }}
+                    usageSources={scopedUsageSources()}
+                    onUsageSourcesChange={updateUsageSources}
                     favorites={modelPrefs().favorites}
                     onToggleFavoriteModel={(key) => {
                       const favs = modelPrefs().favorites;
@@ -3731,18 +4084,18 @@ function App() {
                     onLanguageChange={setLanguageSetting}
                     general={general()}
                     onGeneralChange={updateGeneral}
-                    providers={providerInstances()}
+                    providers={scopedProviderInstances()}
                     onProvidersChange={updateProviders}
-                    projects={projects}
+                    projects={settingsProjects()}
                     projectSettings={projectSettings()}
                     onProjectChange={updateProject}
-                    worktree={worktreeSettings()}
+                    worktree={scopedWorktree()}
                     onWorktreeChange={updateWorktree}
-                    sourceControl={sourceControlSettings()}
+                    sourceControl={scopedSourceControl()}
                     onSourceControlChange={updateSourceControl}
                     catalog={catalogCache()}
                     onRunProjectAction={runProjectAction}
-                    threadDefaults={threadDefaults()}
+                    threadDefaults={scopedThreadDefaults()}
                     onThreadDefaultsChange={updateThreadDefaults}
                     threads={threads()}
                     onUnarchiveThread={unarchiveThread}
@@ -3757,7 +4110,7 @@ function App() {
                       settingsOpen.set(false);
                       selectedId.set(id);
                     }}
-                    labsSettings={labsSettings()}
+                    labsSettings={scopedLabs()}
                     onLabsChange={updateLabs}
                     snapShotSettings={snapShotSettings()}
                     onSnapShotChange={updateSnapShot}
@@ -3791,12 +4144,28 @@ function App() {
                       botMemoryTarget.set(null);
                       botEditTarget.set(null);
                     }}
-                    secretProviders={secretProviders()}
+                    secretProviders={scopedSecretProviders()}
                     onUpsertSecretProvider={upsertSecretProvider}
                     onDeleteSecretProvider={deleteSecretProvider}
-                    deviceHosts={deviceHosts()}
+                    deviceHosts={scopedDeviceHosts()}
                     onUpsertDeviceHost={upsertDeviceHost}
                     onDeleteDeviceHost={deleteDeviceHost}
+                    envSettings={envSettings()}
+                    onEnvSettingsChange={patchEnvRecord}
+                    settingsScopeEnv={settingsScopeEnv()}
+                    settingsScopeProject={settingsScopeProject()}
+                    onSettingsScopeChange={(envId, projectId) => {
+                      settingsScopeEnv.set(envId);
+                      settingsScopeProject.set(projectId);
+                    }}
+                    settingsMixed={settingsMixedMap()}
+                    peerLinks={peerLinks()}
+                    onLinkEnvironment={linkEnvironment}
+                    onUnlinkEnvironment={unlinkEnvironment}
+                    environments={environments()}
+                    onUpsertEnvironment={upsertEnvironment}
+                    onDeleteEnvironment={deleteEnvironment}
+                    onAddUserProject={addUserProject}
                     onProbeSshHost={(host) => probeSshDeviceHost(host)}
                     onProbeLocalSimulators={() => probeLocalSimulators()}
                     initialSection={settingsSection()}

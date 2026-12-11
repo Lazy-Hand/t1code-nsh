@@ -97,6 +97,8 @@ export interface Project {
   path: string;
   initials: string;
   badgeColor: string;
+  /** SSH environment id for remote projects; undefined = local machine. */
+  envId?: string;
 }
 
 /**

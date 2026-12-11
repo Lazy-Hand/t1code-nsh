@@ -4,7 +4,8 @@ import { platform, run, spawn } from "process";
 import { Storage } from "nsh";
 import { t, type TranslationKey } from "./i18n";
 import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
-import type { ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
+import { remotePathResolveSnippet, shellQuote } from "./workspace";
+import type { EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
   cancelReplayTurn,
@@ -79,16 +80,34 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Address + credentials + protocol major for one opencode serve
+ * (local process or one SSH environment's tunneled serve). */
+export interface ServeTarget {
+  baseUrl: string;
+  password: string;
+  major: number | null;
+}
+
+function localServeTarget(): ServeTarget {
+  return { baseUrl: serveBaseUrl, password: servePassword, major: serverMajor };
+}
+
+export function isServerV2For(target: ServeTarget): boolean {
+  return (target.major ?? 1) >= 2;
+}
+
 async function fetchJson(
   path: string,
   init?: RequestInit,
+  target?: ServeTarget,
 ): Promise<unknown> {
-  const res = await fetch(`${serveBaseUrl}${path}`, {
+  const t = target ?? localServeTarget();
+  const res = await fetch(`${t.baseUrl}${path}`, {
     ...init,
     headers: {
       "content-type": "application/json",
-      ...(servePassword
-        ? { authorization: basicAuthHeader(servePassword) }
+      ...(t.password
+        ? { authorization: basicAuthHeader(t.password) }
         : {}),
       ...(init?.headers ?? {}),
     },
@@ -667,11 +686,17 @@ async function ensurePiSession(
         : cwdRaw
     : undefined;
   const launchArgs = (opts.piLaunchArgs ?? "").trim();
-  const child = spawn("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}`], {
-    stdin: "pipe",
-    lines: true,
-    ...(cwd ? { cwd } : {}),
-  });
+  const piScript = `${envPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}`;
+  const child = opts.env
+    ? spawn(SSH_BINARY, sshRemoteCommandArgs(opts.env, piScript, cwdRaw || undefined), {
+        stdin: "pipe",
+        lines: true,
+      })
+    : spawn("/bin/zsh", ["-ilc", piScript], {
+        stdin: "pipe",
+        lines: true,
+        ...(cwd ? { cwd } : {}),
+      });
   const session: PiSession = {
     child,
     pending: new Map(),
@@ -992,7 +1017,19 @@ export async function withPiProvider(
 
 let ensureInFlight: Promise<AgentAvailability> | null = null;
 
-export function ensureOpenCode(): Promise<AgentAvailability> {
+export function ensureOpenCode(env?: EnvironmentRecord): Promise<AgentAvailability> {
+  if (env) {
+    const rec = remoteServeRecord(env);
+    if (rec.availability?.ok) return Promise.resolve(rec.availability);
+    rec.availability = null;
+    if (!rec.inFlight) {
+      rec.inFlight = ensureRemoteServeInner(env).then((result) => {
+        rec.inFlight = null;
+        return result;
+      });
+    }
+    return rec.inFlight;
+  }
   if (availability) return Promise.resolve(availability);
   if (!ensureInFlight) {
     ensureInFlight = ensureOpenCodeInner().then((result) => {
@@ -1170,13 +1207,23 @@ function spawnStdioShell(
   args: string[],
   inst: ProviderInstanceOptions | null | undefined,
   workspace?: string,
+  env?: EnvironmentRecord,
 ): ReturnType<typeof spawn> {
   const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
   const parts = [q(bin), ...args];
   const extra = (inst?.launchArgs ?? "").trim();
   if (extra) parts.push(extra);
+  const script = `${shellEnvPrefix(inst?.env)}exec ${parts.join(" ")}`;
+  if (env) {
+    // Remote stdio driver: same login-shell script over ssh stdin/stdout
+    // pipes; cwd stays a remote path (tilde resolved remotely).
+    return spawn(SSH_BINARY, sshRemoteCommandArgs(env, script, workspace), {
+      stdin: "pipe",
+      lines: true,
+    });
+  }
   const cwd = expandWorkspaceCwd(workspace);
-  return spawn("/bin/zsh", ["-ilc", `${shellEnvPrefix(inst?.env)}exec ${parts.join(" ")}`], {
+  return spawn("/bin/zsh", ["-ilc", script], {
     stdin: "pipe",
     lines: true,
     ...(cwd ? { cwd } : {}),
@@ -1590,7 +1637,7 @@ async function ensureAcpSession(
       existing.child.kill();
     } catch {}
   }
-  const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace);
+  const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace, opts.env);
   const session: AcpSession = {
     child,
     pending: new Map(),
@@ -2127,7 +2174,7 @@ async function ensureCodexSession(
       existing.child.kill();
     } catch {}
   }
-  const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace);
+  const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace, opts.env);
   const session: CodexSession = {
     child,
     pending: new Map(),
@@ -2533,7 +2580,7 @@ async function ensureClaudeSession(
     ...(resumeId ? ["--resume", resumeId] : []),
     ...(mode === "full" ? ["--allow-dangerously-skip-permissions"] : []),
   ];
-  const child = spawnStdioShell(bin, args, inst, opts.workspace);
+  const child = spawnStdioShell(bin, args, inst, opts.workspace, opts.env);
   const session: ClaudeSession = {
     child,
     sessionId: resumeId,
@@ -4678,7 +4725,7 @@ export function speakText(text: string): boolean {
 export const SSH_BINARY = "/usr/bin/ssh";
 
 /** Pure: ssh CLI args for a BatchMode connect probe against an SSH device host. */
-export function sshProbeArgs(host: { target: string; identityFile?: string; port?: number }): string[] {
+function sshBaseArgs(host: { target: string; identityFile?: string; port?: number }): string[] {
   const args = [
     "-o",
     "BatchMode=yes",
@@ -4689,8 +4736,22 @@ export function sshProbeArgs(host: { target: string; identityFile?: string; port
   ];
   if (host.port) args.push("-p", String(host.port));
   if (host.identityFile) args.push("-i", host.identityFile);
-  args.push(host.target, "true");
   return args;
+}
+
+export function sshProbeArgs(host: { target: string; identityFile?: string; port?: number }): string[] {
+  return [...sshBaseArgs(host), host.target, "true"];
+}
+
+/** Pure: ssh argv running a login-shell script on the environment
+ * machine, optionally cd-ing to a (possibly ~-style) remote cwd. */
+export function sshRemoteCommandArgs(
+  env: EnvironmentRecord,
+  script: string,
+  cwd?: string,
+): string[] {
+  const inner = (cwd ? remotePathResolveSnippet(cwd) + "cd -- \"$p\" && " : "") + script;
+  return [...sshBaseArgs(env), env.target, "zsh -lc " + shellQuote(inner)];
 }
 
 export interface SshProbeResult {
@@ -4766,17 +4827,23 @@ export async function promptOpenCode(
   model?: ModelSelection | null,
   permissionMode: PermissionMode = "supervised",
   attachments: AttachmentInput[] = [],
+  env?: EnvironmentRecord,
 ): Promise<string> {
-  if (isServerV2()) {
+  if (env) {
+    const avail = await ensureOpenCode(env);
+    if (!avail.ok) throw new Error(avail.reason);
+  }
+  const target = serveTargetFor(env) ?? localServeTarget();
+  if (isServerV2For(target)) {
     return promptOpenCodeStreaming(
       threadKey,
       title,
       text,
       { onText: () => {}, onTool: () => {} },
-      { model: model ?? null, permissionMode },
+      { model: model ?? null, permissionMode, env },
     );
   }
-  const sessionId = await ensureSessionId(threadKey, title, permissionMode);
+  const sessionId = await ensureSessionId(threadKey, title, permissionMode, target);
   const reply = await fetchJson(`/session/${sessionId}/message`, {
     method: "POST",
     body: JSON.stringify({
@@ -4786,7 +4853,7 @@ export async function promptOpenCode(
       ...(sendableEffort(model) ? { variant: sendableEffort(model) } : {}),
       parts: buildV1Parts(text, attachments),
     }),
-  });
+  }, target);
   return parseAssistantText(reply);
 }
 
@@ -4810,7 +4877,7 @@ const stopRequested = new Set<string>();
  * execution (v1 POST /session/{id}/abort; v2 POST
  * /api/session/{id}/interrupt). Idempotent; never throws.
  */
-export async function stopGeneration(threadKey: string): Promise<void> {
+export async function stopGeneration(threadKey: string, env?: EnvironmentRecord): Promise<void> {
   stopRequested.add(threadKey);
   const pi = piSessions.get(threadKey);
   if (pi && !pi.dead) {
@@ -4827,16 +4894,185 @@ export async function stopGeneration(threadKey: string): Promise<void> {
     return;
   }
   try {
-    if (isServerV2()) {
-      await fetchJson(`/api/session/${sessionId}/interrupt`, { method: "POST" });
+    const target = serveTargetFor(env) ?? localServeTarget();
+    if (isServerV2For(target)) {
+      await fetchJson(`/api/session/${sessionId}/interrupt`, { method: "POST" }, target);
     } else {
-      await fetchJson(`/session/${sessionId}/abort`, { method: "POST" });
+      await fetchJson(`/session/${sessionId}/abort`, { method: "POST" }, target);
     }
   } catch {
     // The local flag still ends our stream loop with partial text.
   }
 }
 
+// --- Remote (SSH environment) opencode serve ---------------------------
+// One ssh child per environment combines the -L tunnel and the remote
+// `opencode serve` (fixed remote port, unlike the local --port 0 spawn).
+// The local serve above keeps its singleton globals untouched.
+
+interface RemoteServeRecord {
+  child: ReturnType<typeof spawn> | null;
+  password: string;
+  major: number | null;
+  availability: AgentAvailability | null;
+  inFlight: Promise<AgentAvailability> | null;
+}
+
+const remoteServes = new Map<string, RemoteServeRecord>();
+const remoteCatalogCache = new Map<string, ModelCatalog>();
+
+function remoteServeRecord(env: EnvironmentRecord): RemoteServeRecord {
+  let rec = remoteServes.get(env.id);
+  if (!rec) {
+    rec = { child: null, password: "", major: null, availability: null, inFlight: null };
+    remoteServes.set(env.id, rec);
+  }
+  return rec;
+}
+
+/** Pure: remote serve shell command (mirrors the local serve script). */
+export function buildRemoteServeCommand(
+  env: EnvironmentRecord,
+  binary: string,
+  password: string,
+  v2: boolean,
+): string {
+  const iso = `"$HOME/.local/share/t1code-nsh-iso"`;
+  const authCopy = v2
+    ? ""
+    : `[ -f "$HOME/.local/share/opencode/auth.json" ] && [ ! -f ${iso}/opencode/auth.json ] && cp "$HOME/.local/share/opencode/auth.json" ${iso}/opencode/auth.json; `;
+  const envExport = v2
+    ? `export OPENCODE_SERVER_PASSWORD=${shellQuote(password)}; `
+    : `export XDG_DATA_HOME=${iso} OPENCODE_SERVER_PASSWORD=${shellQuote(password)}; `;
+  return (
+    `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; mkdir -p ${iso}/opencode; ` +
+    `${authCopy}${envExport}exec ${shellQuote(binary)} serve --hostname 127.0.0.1 --port ${env.remoteServePort} --print-logs`
+  );
+}
+
+export function serveTargetFor(env?: EnvironmentRecord): ServeTarget | null {
+  if (!env) return localServeTarget();
+  const rec = remoteServes.get(env.id);
+  if (!rec) return null;
+  return {
+    baseUrl: `http://127.0.0.1:${env.tunnelPort}`,
+    password: rec.password,
+    major: rec.major,
+  };
+}
+
+export function stopRemoteServe(id: string): void {
+  const rec = remoteServes.get(id);
+  if (!rec) return;
+  try {
+    rec.child?.kill();
+  } catch {
+    // already gone
+  }
+  remoteServes.delete(id);
+  remoteCatalogCache.delete(id);
+}
+
+async function discoverRemoteOpenCode(
+  env: EnvironmentRecord,
+): Promise<{ binary: string; major: number | null }> {
+  const probeScript =
+    `export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$PATH"; ` +
+    `command -v opencode; ` +
+    `for d in "$HOME/.opencode/bin/opencode" "$HOME/.bun/bin/opencode" "$HOME/.local/bin/opencode" "/opt/homebrew/bin/opencode" "/usr/local/bin/opencode"; do [ -x "$d" ] && echo "$d"; done; true`;
+  const r = await run(
+    SSH_BINARY,
+    [...sshBaseArgs(env), env.target, "zsh -lc " + shellQuote(probeScript)],
+    { timeoutMs: 15000 },
+  );
+  const candidates = r.stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((s) => s.startsWith("/"));
+  const binary = candidates[0];
+  if (!binary) throw new Error(`opencode binary not found on ${env.target}`);
+  let major: number | null = null;
+  try {
+    const v = await run(
+      SSH_BINARY,
+      [...sshBaseArgs(env), env.target, "zsh -lc " + shellQuote(binary) + " --version"],
+      { timeoutMs: 10000 },
+    );
+    major = parseServerMajor(v.stdout + (v.stderr ?? ""));
+  } catch {
+    // The serve spawn below will surface the failure with its output.
+  }
+  return { binary, major };
+}
+
+async function ensureRemoteServeInner(env: EnvironmentRecord): Promise<AgentAvailability> {
+  const rec = remoteServeRecord(env);
+  try {
+    const { binary, major } = await discoverRemoteOpenCode(env);
+    rec.major = major;
+    rec.password = generateServePassword();
+    const v2 = (major ?? 1) >= 2;
+    const cmd = buildRemoteServeCommand(env, binary, rec.password, v2);
+    const child = spawn(
+      SSH_BINARY,
+      [
+        ...sshBaseArgs(env),
+        "-L",
+        `${env.tunnelPort}:127.0.0.1:${env.remoteServePort}`,
+        env.target,
+        "zsh -lc " + shellQuote(cmd),
+      ],
+      { lines: true },
+    );
+    rec.child = child;
+    const output: string[] = [];
+    let exitInfo: string | null = null;
+    const note = (line: string) => {
+      output.push(line);
+      if (output.length > 12) output.shift();
+    };
+    child.on("stdout", note);
+    child.on("stderr", note);
+    child.on("exit", (r) => {
+      exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
+    });
+    const target = serveTargetFor(env)!;
+    const healthPath = v2 ? "/api/provider" : "/global/health";
+    let lastError = "health check timed out";
+    for (let i = 0; i < 120; i++) {
+      if (exitInfo) break;
+      try {
+        const payload = await fetchJson(healthPath, undefined, target);
+        if (v2 && !Array.isArray(asRecord(payload)?.data)) {
+          throw new Error("v2 health payload unexpected");
+        }
+        rec.availability = { ok: true };
+        return rec.availability;
+      } catch (e) {
+        lastError = errorText(e);
+        await delay(250);
+      }
+    }
+    const tail = output.join(" ").replace(/\s+/g, " ").trim().slice(-300);
+    throw new Error(
+      exitInfo
+        ? `${exitInfo}${tail ? `: ${tail}` : ""}`
+        : `${lastError} at ${target.baseUrl}${tail ? `; serve output: ${tail}` : ""}`,
+    );
+  } catch (e) {
+    try {
+      rec.child?.kill();
+    } catch {
+      // already gone
+    }
+    rec.child = null;
+    rec.availability = {
+      ok: false,
+      reason: `opencode serve unavailable on ${env.label} (${errorText(e)})`,
+    };
+    return rec.availability;
+  }
+}
 export function stopOpenCodeServer(): void {
   try {
     serverChild?.kill();
@@ -5167,6 +5403,7 @@ export async function replyPermission(
   sessionId: string,
   permissionId: string,
   reply: PermissionReply,
+  env?: EnvironmentRecord,
 ): Promise<void> {
   if (sessionId.startsWith("replay-")) {
     if (!resolveReplayPermission(permissionId, reply)) {
@@ -5190,17 +5427,26 @@ export async function replyPermission(
     resolve(reply);
     return;
   }
-  if (isServerV2()) {
-    await fetchJson(`/api/session/${sessionId}/permission/${permissionId}/reply`, {
-      method: "POST",
-      body: JSON.stringify({ decision: reply }),
-    });
+  const target = serveTargetFor(env) ?? localServeTarget();
+  if (isServerV2For(target)) {
+    await fetchJson(
+      `/api/session/${sessionId}/permission/${permissionId}/reply`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision: reply }),
+      },
+      target,
+    );
     return;
   }
-  await fetchJson(`/session/${sessionId}/permissions/${permissionId}`, {
-    method: "POST",
-    body: JSON.stringify({ response: reply }),
-  });
+  await fetchJson(
+    `/session/${sessionId}/permissions/${permissionId}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ response: reply }),
+    },
+    target,
+  );
 }
 
 /** Whether `/session/status` reports this session idle (null = unknown). */
@@ -5488,17 +5734,11 @@ export async function withStdioProviders(
   return { ...catalog, providers, connected: [...connected] };
 }
 
-export async function fetchModelCatalog(opts?: {
-  refresh?: boolean;
-  instances?: ProviderInstanceOptions[];
-}): Promise<ModelCatalog> {
-  if (opts?.refresh) cachedCatalog = null;
-  if (cachedCatalog) return cachedCatalog;
-  try {
-    const availabilityNow = await ensureOpenCode();
-    if (!availabilityNow.ok) throw new Error(availabilityNow.reason);
-    let catalog: ModelCatalog;
-    if (isServerV2()) {
+async function fetchServeCatalog(target: ServeTarget): Promise<ModelCatalog> {
+  const v2 = isServerV2For(target);
+  const fetchT = (path: string, init?: RequestInit) => fetchJson(path, init, target);
+  let catalog: ModelCatalog;
+  if (v2) {
       // Mirrors t1-code settleOpenCode2Catalog (provider-opencode status.ts:571-591):
       // a cold OpenCode v2 server first returns an unsettled pre-auth snapshot
       // (e.g. 87 models under only `opencode` with activation="auto") for ~3-5s
@@ -5515,24 +5755,24 @@ export async function fetchModelCatalog(opts?: {
           return false;
         }
         try {
-          const prov = asRecord(await fetchJson("/api/provider"));
+          const prov = asRecord(await fetchT("/api/provider"));
           const arr = Array.isArray(prov?.data) ? prov.data : [];
           return !arr.some((p) => asRecord(p)?.activation === "enabled");
         } catch {
           return false;
         }
       };
-      let v2Providers = parseV2ModelList(await fetchJson("/api/model"));
+      let v2Providers = parseV2ModelList(await fetchT("/api/model"));
       for (let attempt = 0; attempt < 20 && !v2Providers.length; attempt++) {
         await delay(500);
-        v2Providers = parseV2ModelList(await fetchJson("/api/model"));
+        v2Providers = parseV2ModelList(await fetchT("/api/model"));
       }
       if (!v2Providers.length) throw new Error("v2 model list is empty");
       let prevFp = fingerprint(v2Providers);
       for (let settle = 0; settle < 20; settle++) {
         const stillCold = await providersActivating(v2Providers);
         await delay(500);
-        const next = parseV2ModelList(await fetchJson("/api/model"));
+        const next = parseV2ModelList(await fetchT("/api/model"));
         if (next.length) {
           const nextFp = fingerprint(next);
           v2Providers = next;
@@ -5542,7 +5782,7 @@ export async function fetchModelCatalog(opts?: {
       }
       const v2Defaults: Record<string, string> = {};
       try {
-        const def = asRecord(asRecord(await fetchJson("/api/model/default"))?.data);
+        const def = asRecord(asRecord(await fetchT("/api/model/default"))?.data);
         if (typeof def?.providerID === "string" && typeof def?.modelID === "string") {
           v2Defaults[def.providerID] = def.modelID;
         }
@@ -5557,11 +5797,49 @@ export async function fetchModelCatalog(opts?: {
     } else {
       // /config/providers is the small effective-config catalog;
       // /provider is a multi-MB full catalog and only a fallback.
-      catalog = parseProviderCatalog(await fetchJson("/config/providers"));
+      catalog = parseProviderCatalog(await fetchT("/config/providers"));
       if (!catalog.providers.length) {
-        catalog = parseProviderCatalog(await fetchJson("/provider"));
+        catalog = parseProviderCatalog(await fetchT("/provider"));
       }
     }
+    return catalog;
+}
+
+export async function fetchModelCatalog(opts?: {
+  refresh?: boolean;
+  instances?: ProviderInstanceOptions[];
+  env?: EnvironmentRecord;
+}): Promise<ModelCatalog> {
+  if (opts?.env) {
+    const env = opts.env;
+    if (!opts.refresh) {
+      const hit = remoteCatalogCache.get(env.id);
+      if (hit) return hit;
+    }
+    try {
+      const availabilityNow = await ensureOpenCode(env);
+      if (!availabilityNow.ok) throw new Error(availabilityNow.reason);
+      const target = serveTargetFor(env);
+      if (!target) throw new Error(`opencode serve unavailable on ${env.label}`);
+      const catalog = await fetchServeCatalog(target);
+      remoteCatalogCache.set(env.id, catalog);
+      return catalog;
+    } catch (e) {
+      return {
+        providers: [],
+        connected: [],
+        defaults: {},
+        offline: true,
+        offlineReason: errorText(e),
+      };
+    }
+  }
+  if (opts?.refresh) cachedCatalog = null;
+  if (cachedCatalog) return cachedCatalog;
+  try {
+    const availabilityNow = await ensureOpenCode();
+    if (!availabilityNow.ok) throw new Error(availabilityNow.reason);
+    const catalog = await fetchServeCatalog(localServeTarget());
     cachedCatalog = withReplayProvider(catalog);
     void saveCatalogCache(catalog);
     void withPiProvider(catalog).then(async (merged) => {
@@ -5845,14 +6123,18 @@ async function ensureSessionId(
   threadKey: string,
   title: string,
   permissionMode: PermissionMode = "supervised",
+  target?: ServeTarget,
 ): Promise<string> {
   const rules = permissionRulesForMode(permissionMode);
+  const t = target ?? localServeTarget();
+  const v2 = isServerV2For(t);
+  const fetchT = (path: string, init?: RequestInit) => fetchJson(path, init, t);
   let sessionId = sessionByThread.get(threadKey);
   if (!sessionId) {
-    const created = await fetchJson(isServerV2() ? "/api/session" : "/session", {
+    const created = await fetchT(v2 ? "/api/session" : "/session", {
       method: "POST",
       body: JSON.stringify(
-        isServerV2()
+        v2
           ? { title, permissions: toV2Rules(rules) }
           : { title, permission: rules },
       ),
@@ -5866,12 +6148,12 @@ async function ensureSessionId(
     // Restored or mode-changed session: PATCH appends server-side, so
     // only patch when the mode actually changed in this app process.
     try {
-      await fetchJson(
-        isServerV2() ? `/api/session/${sessionId}` : `/session/${sessionId}`,
+      await fetchT(
+        v2 ? `/api/session/${sessionId}` : `/session/${sessionId}`,
         {
           method: "PATCH",
           body: JSON.stringify(
-            isServerV2()
+            v2
               ? { permissions: toV2Rules(rules) }
               : { permission: rules },
           ),
@@ -5890,19 +6172,23 @@ async function ensureSessionId(
 export async function setPermissionMode(
   threadKey: string,
   mode: PermissionMode,
+  env?: EnvironmentRecord,
 ): Promise<void> {
   const sessionId = sessionByThread.get(threadKey);
   if (!sessionId) return;
   if (lastRulesKeyBySession.get(sessionId) === mode) return;
   const rules = permissionRulesForMode(mode);
+  const target = serveTargetFor(env) ?? localServeTarget();
+  const v2 = isServerV2For(target);
   await fetchJson(
-    isServerV2() ? `/api/session/${sessionId}` : `/session/${sessionId}`,
+    v2 ? `/api/session/${sessionId}` : `/session/${sessionId}`,
     {
       method: "PATCH",
       body: JSON.stringify(
-        isServerV2() ? { permissions: toV2Rules(rules) } : { permission: rules },
+        v2 ? { permissions: toV2Rules(rules) } : { permission: rules },
       ),
     },
+    target,
   );
   lastRulesKeyBySession.set(sessionId, mode);
 }
@@ -6174,6 +6460,8 @@ export interface StreamOptions {
   piLaunchArgs?: string;
   /** Resolved provider instance for stdio transports. */
   providerInstance?: ProviderInstanceOptions | null;
+  /** SSH environment for remote execution; undefined = this machine. */
+  env?: EnvironmentRecord;
 }
 
 /** Fold one v2 envelope event ({type,data}) into the streaming state. */
@@ -6375,11 +6663,16 @@ export async function steerOpenCode(
   threadKey: string,
   title: string,
   text: string,
-  opts: { attachments?: AttachmentInput[] } = {},
+  opts: { attachments?: AttachmentInput[]; env?: EnvironmentRecord } = {},
 ): Promise<boolean> {
-  if (!isServerV2()) return false;
+  if (opts.env) {
+    const avail = await ensureOpenCode(opts.env);
+    if (!avail.ok) return false;
+  }
+  const target = serveTargetFor(opts.env) ?? localServeTarget();
+  if (!isServerV2For(target)) return false;
   try {
-    const sessionId = await ensureSessionId(threadKey, title, "supervised");
+    const sessionId = await ensureSessionId(threadKey, title, "supervised", target);
     let skillIds: string[] = [];
     const mentions = skillMentionsOf(text);
     if (mentions.length) {
@@ -6389,12 +6682,12 @@ export async function steerOpenCode(
       } catch {}
     }
     const id = `msg_t3_steer_${sessionId}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const res = await fetch(`${serveBaseUrl}/api/session/${sessionId}/prompt`, {
+    const res = await fetch(`${target.baseUrl}/api/session/${sessionId}/prompt`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(servePassword
-          ? { authorization: basicAuthHeader(servePassword) }
+        ...(target.password
+          ? { authorization: basicAuthHeader(target.password) }
           : {}),
       },
       body: JSON.stringify({
@@ -6431,6 +6724,9 @@ export async function promptOpenCodeStreaming(
   steerIdsByThread.delete(threadKey);
   if (opts.model?.providerID === "pi") {
     return piPromptStreaming(threadKey, text, handlers, opts);
+  }
+  if (opts.env && opts.model?.providerID === "replay") {
+    throw new Error(`Replay is not available on remote environment "${opts.env.label}".`);
   }
   if (opts.model?.providerID === "replay") {
     const replaySessionId = `replay-${threadKey}`;
@@ -6482,21 +6778,29 @@ export async function promptOpenCodeStreaming(
   if (isAcpProviderID(opts.model?.providerID)) {
     return acpPromptStreaming(threadKey, text, handlers, opts);
   }
+  if (opts.env) {
+    const avail = await ensureOpenCode(opts.env);
+    if (!avail.ok) throw new Error(avail.reason);
+  }
+  const target = serveTargetFor(opts.env) ?? localServeTarget();
+  const v2 = isServerV2For(target);
+  const fetchT = (path: string, init?: RequestInit) => fetchJson(path, init, target);
   const sessionId = await ensureSessionId(
     threadKey,
     title,
     opts.permissionMode ?? "supervised",
+    target,
   );
   // Baseline: the previous turn's assistant message is already
   // "completed" — without excluding it, the first poll would return
   // the old reply instantly instead of waiting for the new one.
-  const messagesPath = isServerV2()
+  const messagesPath = v2
     ? `/api/session/${sessionId}/message`
     : `/session/${sessionId}/message`;
   let baselineAssistantId: string | null = null;
   try {
-    const baselinePayload = await fetchJson(messagesPath);
-    baselineAssistantId = isServerV2()
+    const baselinePayload = await fetchT(messagesPath);
+    baselineAssistantId = v2
       ? lastAssistantIdV2(baselinePayload)
       : lastAssistantId(baselinePayload);
   } catch {
@@ -6571,12 +6875,12 @@ export async function promptOpenCodeStreaming(
   const sseTask = (async () => {
     try {
       const res = await fetch(
-        isServerV2() ? `${serveBaseUrl}/api/event` : `${serveBaseUrl}/event`,
+        v2 ? `${target.baseUrl}/api/event` : `${target.baseUrl}/event`,
         {
         headers: {
           accept: "text/event-stream",
-          ...(servePassword
-            ? { authorization: basicAuthHeader(servePassword) }
+          ...(target.password
+            ? { authorization: basicAuthHeader(target.password) }
             : {}),
         },
         ...(controller ? { signal: controller.signal } : {}),
@@ -6592,7 +6896,7 @@ export async function promptOpenCodeStreaming(
         const { events, rest } = parseSseFrames(buffer);
         buffer = rest;
         for (const ev of events) {
-          if (isServerV2()) applySseEventV2(sseState, ev, sessionId);
+          if (v2) applySseEventV2(sseState, ev, sessionId);
           else applySseEvent(sseState, ev, sessionId);
           drainSseTools();
           drainPermissions();
@@ -6624,13 +6928,13 @@ export async function promptOpenCodeStreaming(
       const knownCmd =
         isCompactCmd || list.some((c) => c.name === cmd.name);
       if (isCompactCmd) {
-        if (isServerV2()) {
-          await fetchJson(`/api/session/${sessionId}/compact`, {
+        if (v2) {
+          await fetchT(`/api/session/${sessionId}/compact`, {
             method: "POST",
             body: JSON.stringify({}),
           });
         } else {
-          await fetchJson(`/session/${sessionId}/summarize`, {
+          await fetchT(`/session/${sessionId}/summarize`, {
             method: "POST",
             body: JSON.stringify({
               ...(opts.model
@@ -6649,13 +6953,13 @@ export async function promptOpenCodeStreaming(
           cmd.name === "goal" &&
           (args.trim() === "pause" || args.trim() === "clear");
         try {
-          if (isServerV2()) {
-            await fetchJson(`/api/session/${sessionId}/command`, {
+          if (v2) {
+            await fetchT(`/api/session/${sessionId}/command`, {
               method: "POST",
               body: JSON.stringify({ name: cmd.name, text: args }),
             });
           } else {
-            await fetchJson(`/session/${sessionId}/command`, {
+            await fetchT(`/session/${sessionId}/command`, {
               method: "POST",
               body: JSON.stringify({ command: cmd.name, arguments: args }),
             });
@@ -6669,7 +6973,7 @@ export async function promptOpenCodeStreaming(
         asyncAccepted = true;
       }
     }
-    if (!cmd && isServerV2()) {
+    if (!cmd && v2) {
       const mentions = skillMentionsOf(text);
       if (mentions.length) {
         try {
@@ -6681,13 +6985,13 @@ export async function promptOpenCodeStreaming(
       }
     }
     if (!asyncAccepted && !goalDone) {
-    if (isServerV2()) {
-      const res = await fetch(`${serveBaseUrl}/api/session/${sessionId}/prompt`, {
+    if (v2) {
+      const res = await fetch(`${target.baseUrl}/api/session/${sessionId}/prompt`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(servePassword
-            ? { authorization: basicAuthHeader(servePassword) }
+          ...(target.password
+            ? { authorization: basicAuthHeader(target.password) }
             : {}),
         },
         body: JSON.stringify({
@@ -6716,12 +7020,12 @@ export async function promptOpenCodeStreaming(
         asyncError = `prompt failed HTTP ${res.status}`;
       }
     } else {
-      const res = await fetch(`${serveBaseUrl}/session/${sessionId}/prompt_async`, {
+      const res = await fetch(`${target.baseUrl}/session/${sessionId}/prompt_async`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(servePassword
-            ? { authorization: basicAuthHeader(servePassword) }
+          ...(target.password
+            ? { authorization: basicAuthHeader(target.password) }
             : {}),
         },
         body: JSON.stringify({
@@ -6752,7 +7056,7 @@ export async function promptOpenCodeStreaming(
   }
   if (!asyncAccepted) {
     try {
-      if (isServerV2()) {
+      if (v2) {
         throw new Error(asyncError ?? "v2 prompt not accepted");
       }
       const full = await promptOpenCode(
@@ -6781,9 +7085,9 @@ export async function promptOpenCodeStreaming(
   let steerIdlePolls = 0;
   const finalSnapshotText = async (): Promise<string> => {
     try {
-      const payload = await fetchJson(messagesPath);
+      const payload = await fetchT(messagesPath);
       consumeSteerIds(payload);
-      const snap = isServerV2()
+      const snap = v2
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
       return recordSnap(snap);
@@ -6805,13 +7109,13 @@ export async function promptOpenCodeStreaming(
       drainSseTools();
       drainPermissions();
       try {
-        const idleNow = isServerV2()
+        const idleNow = v2
           ? sessionActiveV2Idle(
-              await fetchJson("/api/session/active"),
+              await fetchT("/api/session/active"),
               sessionId,
             )
           : sessionStatusIdle(
-              await fetchJson("/session/status"),
+              await fetchT("/session/status"),
               sessionId,
             );
         if (idleNow === true) break;
@@ -6829,8 +7133,8 @@ export async function promptOpenCodeStreaming(
       drainSseTools();
       drainPermissions();
       try {
-        const pending = await fetchJson(
-          isServerV2()
+        const pending = await fetchT(
+          v2
             ? `/api/session/${sessionId}/permission`
             : `/session/${sessionId}/permission`,
         );
@@ -6839,7 +7143,7 @@ export async function promptOpenCodeStreaming(
           : (asRecord(pending)?.data as unknown[] | undefined);
         if (Array.isArray(list)) {
           for (const entry of list) {
-            const req = isServerV2()
+            const req = v2
               ? parsePermissionRequestV2(entry)
               : parsePermissionRequest(entry);
             if (req) emitPermission(req);
@@ -6860,9 +7164,9 @@ export async function promptOpenCodeStreaming(
         // this turn (original: steers.size > 0 holds the end open).
         sseState.idle = false;
       }
-      const payload = await fetchJson(messagesPath);
+      const payload = await fetchT(messagesPath);
       consumeSteerIds(payload);
-      const snap = isServerV2()
+      const snap = v2
         ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
         : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
       if (snap.found) {
@@ -6878,13 +7182,13 @@ export async function promptOpenCodeStreaming(
           // Only the session-level status distinguishes them.
           let idle: boolean | null = null;
           try {
-            idle = isServerV2()
+            idle = v2
               ? sessionActiveV2Idle(
-                  await fetchJson("/api/session/active"),
+                  await fetchT("/api/session/active"),
                   sessionId,
                 )
               : sessionStatusIdle(
-                  await fetchJson("/session/status"),
+                  await fetchT("/session/status"),
                   sessionId,
                 );
           } catch {

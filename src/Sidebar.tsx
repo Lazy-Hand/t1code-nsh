@@ -338,7 +338,7 @@ export function Sidebar(props: {
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
   groupsEnabled: boolean;
-  snoozePresets: SnoozePresetSetting[];
+  snoozePresetsForProject: (projectId: string) => SnoozePresetSetting[];
   onSnoozeThread: (id: string, untilMs: number) => void;
   onWakeThread: (id: string) => void;
   onDismissWoke: (id: string) => void;
@@ -690,7 +690,7 @@ export function Sidebar(props: {
         </MenuItem>
         {!thread.settled && canSnoozeThread(thread) && !isThreadSnoozed(thread, Date.now()) ? (
           <Submenu trigger={submenuTrigger(t("Snooze"), "history")} back={backRow}>
-            {resolveSnoozePresets(props.snoozePresets, Date.now()).map((preset) => (
+            {resolveSnoozePresets(props.snoozePresetsForProject(thread.projectId), Date.now()).map((preset) => (
               <MenuItem
                 class={itemClass}
                 onSelect={() => props.onSnoozeThread(thread.id, preset.snoozedUntil)}

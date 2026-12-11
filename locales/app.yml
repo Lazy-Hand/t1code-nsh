@@ -1589,6 +1589,243 @@ _version: 2
 "Path":
   en: "Path"
   zh: "路径"
+"Mixed. Enter instructions to apply to all selected targets.":
+  en: "Mixed. Enter instructions to apply to all selected targets."
+  zh: "各不相同。输入指令后将应用到所有所选目标。"
+"Cleanup rules":
+  en: "Cleanup rules"
+  zh: "清理规则"
+"Cleanup rules differ across environments.":
+  en: "Cleanup rules differ across environments."
+  zh: "各环境清理规则不同。"
+"This device":
+  en: "This device"
+  zh: "此设备"
+"In use":
+  en: "In use"
+  zh: "正在使用"
+"Standby":
+  en: "Standby"
+  zh: "备用"
+"No links out":
+  en: "No links out"
+  zh: "没有向外的关联"
+"Find a machine":
+  en: "Find a machine"
+  zh: "查找机器"
+"No machine by that name":
+  en: "No machine by that name"
+  zh: "没有该名称的机器"
+"Fit the map to view":
+  en: "Fit the map to view"
+  zh: "让地图适应视图"
+"Map":
+  en: "Map"
+  zh: "地图"
+"List":
+  en: "List"
+  zh: "列表"
+"%{n} machine":
+  en: "%{n} machine"
+  zh: "%{n} 台机器"
+"%{n} machines":
+  en: "%{n} machines"
+  zh: "%{n} 台机器"
+"no links":
+  en: "no links"
+  zh: "没有关联"
+"Load balancing":
+  en: "Load balancing"
+  zh: "负载均衡"
+"Pull request sharing":
+  en: "Pull request sharing"
+  zh: "PR 共享"
+"Automatically balance load":
+  en: "Automatically balance load"
+  zh: "自动均衡负载"
+"New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference.":
+  en: "New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference."
+  zh: "共享项目的新会话会根据各机器的偏好权重，在空闲 CPU 和内存最多的机器上启动。"
+"Prefer":
+  en: "Prefer"
+  zh: "优先"
+"Normal":
+  en: "Normal"
+  zh: "普通"
+"Less often":
+  en: "Less often"
+  zh: "较少使用"
+"Manual only":
+  en: "Manual only"
+  zh: "仅手动"
+"%{environment} prefer":
+  en: "%{environment} prefer"
+  zh: "%{environment} 优先"
+"%{environment} less often":
+  en: "%{environment} less often"
+  zh: "%{environment} 较少使用"
+"%{environment} manual only":
+  en: "%{environment} manual only"
+  zh: "%{environment} 仅手动"
+"%{label} load preference":
+  en: "%{label} load preference"
+  zh: "%{label} 负载偏好"
+"Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.":
+  en: "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device."
+  zh: "你在此信任的机器可通过彼此的源代码管理权限读取 PR 数据。请同时启用两台机器。读取并操作可能使用比拥有方机器更广泛的权限。此设置仅适用于此设备。"
+"Read PRs":
+  en: "Read PRs"
+  zh: "读取 PR"
+"Read and act":
+  en: "Read and act"
+  zh: "读取并操作"
+"%{machines} read PRs":
+  en: "%{machines} read PRs"
+  zh: "%{machines} 读取 PR"
+"%{machines} read and act":
+  en: "%{machines} read and act"
+  zh: "%{machines} 读取并操作"
+"%{label} pull request routing":
+  en: "%{label} pull request routing"
+  zh: "%{label} PR 路由权限"
+"Linked environments":
+  en: "Linked environments"
+  zh: "关联环境"
+"No linked environments":
+  en: "No linked environments"
+  zh: "没有已关联的环境"
+"Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.":
+  en: "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there."
+  zh: "关联另一台运行 T3 Code 的机器（例如 VPS），以便这里的智能体可以在那里启动并驱动会话。"
+"Link":
+  en: "Link"
+  zh: "关联"
+"Link several…":
+  en: "Link several…"
+  zh: "关联多台…"
+"Link an environment":
+  en: "Link an environment"
+  zh: "关联环境"
+"Link %{source} to %{target}":
+  en: "Link %{source} to %{target}"
+  zh: "将 %{source} 关联到 %{target}"
+"Link %{label} to another machine":
+  en: "Link %{label} to another machine"
+  zh: "将 %{label} 关联到另一台机器"
+"Link several machines from %{source}":
+  en: "Link several machines from %{source}"
+  zh: "从 %{source} 关联多台机器"
+"Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.":
+  en: "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked."
+  zh: "这里的智能体随后可以在你选择的每台机器上启动、发送消息并等待会话。每个关联都会出现在该机器共享与访问的已授权客户端中，可在那里撤销。"
+"Another address…":
+  en: "Another address…"
+  zh: "其他地址…"
+"What agents here may do there":
+  en: "What agents here may do there"
+  zh: "这里的智能体在另一环境中的权限"
+"An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.":
+  en: "An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings."
+  zh: "智能体在另一环境中的权限不会高于它在这里的运行模式。未授予完全访问权限时，它只能更改通过此连接启动的会话，不能更改该机器自身的会话、项目或设置。"
+"Read only":
+  en: "Read only"
+  zh: "只读"
+"Read projects and threads. Cannot start, message or change anything.":
+  en: "Read projects and threads. Cannot start, message or change anything."
+  zh: "读取项目和会话。不能启动、发送消息或更改任何内容。"
+"Ask before commands and file changes.":
+  en: "Ask before commands and file changes."
+  zh: "在命令和文件变更前询问。"
+"Auto-approve edits, ask before other actions.":
+  en: "Auto-approve edits, ask before other actions."
+  zh: "自动批准编辑，其他操作仍需询问。"
+"Supported providers approve routine actions; others still ask.":
+  en: "Supported providers approve routine actions; others still ask."
+  zh: "受支持的提供商会批准常规操作；其他仍会询问。"
+"Allow commands and edits without prompts.":
+  en: "Allow commands and edits without prompts."
+  zh: "无需提示即可运行命令和编辑。"
+"Also link %{target} back to %{source}":
+  en: "Also link %{target} back to %{source}"
+  zh: "同时将 %{target} 关联回 %{source}"
+"Agents on %{target} can then work on %{source} too.":
+  en: "Agents on %{target} can then work on %{source} too."
+  zh: "%{target} 上的智能体随后也可以在 %{source} 上工作。"
+"Forget":
+  en: "Forget"
+  zh: "移除"
+"Forgetting…":
+  en: "Forgetting…"
+  zh: "正在移除…"
+"Forget %{label}?":
+  en: "Forget %{label}?"
+  zh: "移除 %{label}？"
+"Agents here stop working there, and their session on %{label} ends too if it answers.":
+  en: "Agents here stop working there, and their session on %{label} ends too if it answers."
+  zh: "这里的智能体会停止在 %{label} 上工作，如果关联端有响应，其会话也会一并结束。"
+"Reachable":
+  en: "Reachable"
+  zh: "可访问"
+"Not answering right now.":
+  en: "Not answering right now."
+  zh: "暂时没有响应。"
+"Expired. Link it again with a new pairing code.":
+  en: "Expired. Link it again with a new pairing code."
+  zh: "已过期。请使用新的配对码重新关联。"
+"Expires in %{days} day. Link it again to renew.":
+  en: "Expires in %{days} day. Link it again to renew."
+  zh: "%{days} 天后过期。重新关联即可续期。"
+"Expires in %{days} days. Link it again to renew.":
+  en: "Expires in %{days} days. Link it again to renew."
+  zh: "%{days} 天后过期。重新关联即可续期。"
+"%{n} link out":
+  en: "%{n} link out"
+  zh: "%{n} 个向外关联"
+"%{n} links out":
+  en: "%{n} links out"
+  zh: "%{n} 个向外关联"
+"%{n} link":
+  en: "%{n} link"
+  zh: "%{n} 个关联"
+"%{n} links":
+  en: "%{n} links"
+  zh: "%{n} 个关联"
+"Machine":
+  en: "Machine"
+  zh: "机器"
+"Address":
+  en: "Address"
+  zh: "地址"
+"Already linked":
+  en: "Already linked"
+  zh: "已关联"
+"Enter an address.":
+  en: "Enter an address."
+  zh: "请输入地址。"
+"Mixed":
+  en: "Mixed"
+  zh: "各不相同"
+"All environments":
+  en: "All environments"
+  zh: "所有环境"
+"on":
+  en: "on"
+  zh: "在"
+"across":
+  en: "across"
+  zh: "在以下所有环境中"
+"Remote shell unavailable on this target.":
+  en: "Remote shell unavailable on this target."
+  zh: "此目标上的远程 shell 不可用。"
+"Enter a path.":
+  en: "Enter a path."
+  zh: "请输入路径。"
+"Browse":
+  en: "Browse"
+  zh: "浏览"
+"Optional":
+  en: "Optional"
+  zh: "可选"
 "Branch":
   en: "Branch"
   zh: "分支"
@@ -2717,6 +2954,69 @@ _version: 2
 "Target":
   en: "Target"
   zh: "目标"
+"Add environment":
+  en: "Add environment"
+  zh: "添加环境"
+"Edit environment":
+  en: "Edit environment"
+  zh: "编辑环境"
+"Pin":
+  en: "Pin"
+  zh: "置顶"
+"Unpin":
+  en: "Unpin"
+  zh: "取消置顶"
+"Pin %{label}":
+  en: "Pin %{label}"
+  zh: "置顶 %{label}"
+"Unpin %{label}":
+  en: "Unpin %{label}"
+  zh: "取消置顶 %{label}"
+"Switch on %{label}":
+  en: "Switch on %{label}"
+  zh: "开启 %{label}"
+"Switch off %{label}":
+  en: "Switch off %{label}"
+  zh: "关闭 %{label}"
+"More actions for %{label}":
+  en: "More actions for %{label}"
+  zh: "%{label}的更多操作"
+"Connection failed: %{error}":
+  en: "Connection failed: %{error}"
+  zh: "连接失败：%{error}"
+"Not connected":
+  en: "Not connected"
+  zh: "未连接"
+"Connected":
+  en: "Connected"
+  zh: "已连接"
+"Pinned":
+  en: "Pinned"
+  zh: "已置顶"
+"Other environments":
+  en: "Other environments"
+  zh: "其他环境"
+"Local environment":
+  en: "Local environment"
+  zh: "本地环境"
+"Network access":
+  en: "Network access"
+  zh: "网络访问"
+"Run agents on this computer. Turn off to use T3 Code only with remote environments.":
+  en: "Run agents on this computer. Turn off to use T3 Code only with remote environments."
+  zh: "在本机上运行智能体。关闭后，T3 Code 将仅使用远程环境。"
+"On":
+  en: "On"
+  zh: "开启"
+"No remote environments yet.":
+  en: "No remote environments yet."
+  zh: "尚无远程环境。"
+"Add an SSH machine to run agents there later.":
+  en: "Add an SSH machine to run agents there later."
+  zh: "添加一台 SSH 机器，之后可在那里运行智能体。"
+"SSH environments can be added and tested now; running agents on them, pairing links, and T3 Connect need a T3 server and are not available in NSH yet.":
+  en: "SSH environments can be added and tested now; running agents on them, pairing links, and T3 Connect need a T3 server and are not available in NSH yet."
+  zh: "SSH 环境现在即可添加和测试；在其上运行智能体、配对链接和 T3 Connect 需要 T3 服务器，NSH 暂不支持。"
 "Test connection":
   en: "Test connection"
   zh: "测试连接"

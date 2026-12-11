@@ -27,6 +27,7 @@ import {
   SNAP_SHOT_SETTINGS_KEY,
   BROWSER_SETTINGS_KEY,
   MCP_SERVERS_STORAGE_KEY,
+  ENVIRONMENTS_STORAGE_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import { parseT3ProjectScripts } from "./src/workspace";
@@ -616,6 +617,9 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
     voiceShortcutMode: "auto",
+    loadBalancingEnabled: false,
+    loadBalancingWeights: {},
+    pullRequestRouting: {},
   });
   expect(
     parseGeneralSettings(
@@ -651,6 +655,9 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
     voiceShortcutMode: "auto",
+    loadBalancingEnabled: false,
+    loadBalancingWeights: {},
+    pullRequestRouting: {},
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
@@ -2870,13 +2877,462 @@ test("connections and access pages render local state", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
   await app.press("Environments");
-  await app.waitUntil(() => app.texts().includes("This machine"));
-  await app.waitUntil(() =>
-    app.texts().some((x) => x.includes("127.0.0.1:14096") || x.includes("Not installed") || x.includes("Checking")),
-  );
+  await app.waitUntil(() => app.texts().includes("Local environment"));
+  await app.waitUntil(() => app.texts().some((x) => x.includes("1 machine, no links")));
+  await app.press("List");
+  await app.waitUntil(() => app.texts().includes("No remote environments yet."));
   await app.press("Sharing & access");
   await app.waitUntil(() => app.texts().includes("No pairing links or client sessions."));
   await app.waitUntil(() => app.texts().includes("No device has connected through T3 Connect yet."));
+});
+
+test("environments registry parse, allocation, formatting", async () => {
+  const { parseEnvironments, allocateTunnelPort, formatSshTarget, ENVIRONMENTS_STORAGE_KEY: ENV_KEY } =
+    await import("./src/persistence");
+  expect(ENV_KEY).toBe("t1code-nsh.environments.v1");
+  expect(parseEnvironments(null)).toEqual([]);
+  const parsed = parseEnvironments(
+    JSON.stringify({
+      list: [
+        { id: "a-box", label: "A", kind: "ssh", target: "u@h1", tunnelPort: 14196 },
+        { id: "local", label: "Local", kind: "ssh", target: "u@h2" },
+        { id: "a-box", label: "dup", kind: "ssh", target: "u@h3" },
+        { id: "bad", label: "Bad", kind: "eas", target: "u@h4" },
+        { id: "spaced", label: "S", kind: "ssh", target: "has space" },
+        { id: "b-box", label: "B", kind: "ssh", target: "u@h5", port: 2222, identityFile: "~/.ssh/id", enabled: false, pinned: true },
+      ],
+    }),
+  );
+  expect(parsed.map((e) => e.id)).toEqual(["a-box", "b-box"]);
+  expect(parsed[0].enabled).toBe(true);
+  expect(parsed[0].remoteServePort).toBe(14096);
+  expect(parsed[1].tunnelPort).toBe(14197);
+  expect(parsed[1].enabled).toBe(false);
+  expect(parsed[1].pinned).toBe(true);
+  expect(allocateTunnelPort(parsed)).toBe(14198);
+  expect(formatSshTarget(parsed[1])).toBe("u@h5:2222");
+  expect(formatSshTarget(parsed[0])).toBe("u@h1");
+});
+
+test("environments page: pin groups, selector test, switch, remove, add flow", async () => {
+  const seeded = JSON.stringify({
+    list: [
+      { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: true, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+      { id: "dev-vm", label: "Dev VM", kind: "ssh", target: "dev@vm.local", port: 2222, enabled: true, pinned: false, tunnelPort: 14197, remoteServePort: 14096, createdAt: 2 },
+    ],
+  });
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [ENVIRONMENTS_STORAGE_KEY]: seeded },
+  });
+  const storedEnvs = () =>
+    (JSON.parse(app.storage()[ENVIRONMENTS_STORAGE_KEY] ?? '{"list":[]}').list ?? []) as any[];
+  await app.press("Settings");
+  await app.press("Environments");
+  await app.waitUntil(() => app.texts().includes("Build box"));
+  // Map is the default view: client node, primary pill, env cards, count.
+  await app.waitUntil(() => app.texts().includes("This device"));
+  expect(app.texts().some((x) => x.includes("3 machines, no links"))).toBe(true);
+  expect(app.texts().some((x) => x.includes("Not connected"))).toBe(true);
+  // List view carries the pinned groups and target subtitles.
+  await app.press("List");
+  await app.waitUntil(() => app.texts().includes("Pinned"));
+  await app.waitUntil(() => app.texts().includes("Other environments"));
+  expect(app.texts().some((x) => x.includes("SSH user@build.local"))).toBe(true);
+  // The environment selector lives on Sharing & access (original split);
+  // Test connection settles on a visible failure in the test host.
+  await app.press("Sharing & access");
+  await app.waitUntil(() => app.texts().includes("This machine"));
+  await app.press("Environment");
+  await app.press("Dev VM");
+  await app.waitUntil(() => app.texts().includes("SSH dev@vm.local:2222"));
+  await app.press("Test connection");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Connection failed")));
+  // Enabled switch persists (back on the Environments list).
+  await app.press("Environments");
+  await app.waitUntil(() => app.texts().includes("Dev VM"));
+  await app.press("Switch off Dev VM");
+  await app.waitUntil(() => storedEnvs().find((e) => e.id === "dev-vm")?.enabled === false);
+  // Ellipsis menu remove persists.
+  await app.press("More actions for Build box");
+  await app.press("Remove");
+  await app.waitUntil(() => !storedEnvs().some((e) => e.id === "build-box"));
+  // Add flow: empty submit validates, then valid save allocates next tunnel port.
+  await app.press("Add environment");
+  await app.waitUntil(() => app.texts().includes("Identity file"));
+  await app.press("Save");
+  await app.waitUntil(() => app.texts().includes("Enter a name."));
+  await app.type("label:Name", "Lab");
+  await app.type("label:Target", "lab@host.local");
+  await app.press("Save");
+  await app.waitUntil(() => storedEnvs().some((e) => e.target === "lab@host.local"));
+  // Build box (14196) was removed above, so allocation reuses the first free port.
+  expect(storedEnvs().find((e) => e.target === "lab@host.local")?.tunnelPort).toBe(14196);
+});
+
+test("environment settings: sparse parse, effective layering, mixed detection", async () => {
+  const P = await import("./src/persistence");
+  expect(P.parseEnvironmentSettings(null)).toEqual({});
+  const map = P.parseEnvironmentSettings(
+    JSON.stringify({
+      "build-box": {
+        threadDefaults: {
+          ghqCloneLayout: true,
+          model: { providerID: "opencode", modelID: "x", label: "X" },
+        },
+        labs: { mcpGatewayEnabled: true },
+        bogus: 1,
+      },
+      local: { threadDefaults: { ghqCloneLayout: true } },
+      "bad id!": { threadDefaults: { ghqCloneLayout: true } },
+    }),
+  );
+  expect(Object.keys(map)).toEqual(["build-box"]);
+  expect(map["build-box"].threadDefaults?.ghqCloneLayout).toBe(true);
+  expect(map["build-box"].labs).toEqual({ mcpGatewayEnabled: true });
+  const global = { ...P.DEFAULT_THREAD_DEFAULTS };
+  const eff = P.effectiveThreadDefaults("build-box", global, map);
+  expect(eff.ghqCloneLayout).toBe(true);
+  expect(eff.model?.modelID).toBe("x");
+  expect(eff.responseStreamingMode).toBe("paragraph");
+  expect(P.effectiveThreadDefaults("local", global, map)).toBe(global);
+  expect(P.effectiveThreadDefaults(undefined, global, map)).toBe(global);
+  const mixed = P.scopedMixed([global, eff], ["ghqCloneLayout", "responseStreamingMode"]);
+  expect(mixed.ghqCloneLayout).toBe(true);
+  expect(mixed.responseStreamingMode).toBe(false);
+  const merged = { ...eff, ghqCloneLayout: false };
+  expect(P.sparseDiff(merged, P.DEFAULT_THREAD_DEFAULTS).ghqCloneLayout).toBeUndefined();
+});
+
+test("settings scope: all-environments mixed row, single-env write, local write", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [
+          { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+        ],
+      }),
+      "t1code-nsh.environment-settings.v1": JSON.stringify({
+        "build-box": { threadDefaults: { ghqCloneLayout: true } },
+      }),
+    },
+  });
+  const envMap = () => JSON.parse(app.storage()["t1code-nsh.environment-settings.v1"] ?? "{}");
+  await app.press("Settings");
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().includes("Applying settings for"));
+  await app.waitUntil(() => app.texts().includes("Clone into host folders"));
+  // Default scope is all environments: local (false) vs build-box (true) = Mixed.
+  await app.waitUntil(() => app.texts().includes("Mixed"));
+  // Narrow scope to Build box, toggle the switch off there only.
+  await app.press("text:All environments");
+  await app.press("text:Build box");
+  await app.waitUntil(() => !app.texts().includes("Mixed"));
+  await app.press("Clone into host folders");
+  await app.waitUntil(() => envMap()["build-box"]?.threadDefaults?.ghqCloneLayout !== true);
+  expect(THREAD_DEFAULTS_KEY).toBeTruthy();
+  expect((app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"ghqCloneLayout":true')).toBe(false);
+  // Back to This machine: toggling writes the global (local) record.
+  await app.press("text:Build box");
+  await app.press("text:This machine");
+  await app.waitUntil(() => app.texts().includes("Clone into host folders"));
+  await app.press("Clone into host folders");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"ghqCloneLayout":true'),
+  );
+});
+
+test("peer links: health derivation, parse, load preference buckets", async () => {
+  const P = await import("./src/persistence");
+  const now = 1700000000000;
+  const base = {
+    environmentId: "build-box",
+    label: "Build box",
+    urls: ["user@build.local"],
+    access: "full-access" as const,
+    linkedAt: now - 1000,
+    expiresAt: now + 40 * 24 * 3600 * 1000,
+    lastReachedAt: now - 1000,
+    lastError: null,
+  };
+  expect(P.peerLinkHealth(base, now, true)).toEqual({ kind: "reachable", expiresInDays: null });
+  expect(P.peerLinkHealth({ ...base, expiresAt: now - 1 }, now, true)).toEqual({ kind: "expired" });
+  expect(P.peerLinkHealth(base, now, false)).toEqual({ kind: "unreachable", detail: null });
+  expect(P.peerLinkHealth({ ...base, lastError: "boom" }, now, true)).toEqual({ kind: "failing", detail: "boom" });
+  expect(P.peerLinkHealth({ ...base, expiresAt: now + 2 * 86400000 }, now, true)).toEqual({
+    kind: "reachable",
+    expiresInDays: 2,
+  });
+  const parsed = P.parsePeerLinks(
+    JSON.stringify({
+      local: [
+        base,
+        { ...base },
+        { environmentId: "", label: "x", urls: [], access: "auto", linkedAt: 1, expiresAt: 2, lastReachedAt: null, lastError: null },
+        { environmentId: "m1", label: "Manual", urls: ["h"], access: "bogus" as never, linkedAt: 1, expiresAt: 2, lastReachedAt: null, lastError: null },
+      ],
+    }),
+  );
+  expect(parsed.local.map((l) => l.environmentId)).toEqual(["build-box", "m1"]);
+  expect(parsed.local[1].access).toBe("approval-required");
+  expect(P.loadPreferenceForWeight(undefined)).toBe(50);
+  expect(P.loadPreferenceForWeight(50)).toBe(50);
+  expect(P.loadPreferenceForWeight(0)).toBe(0);
+  expect(P.loadPreferenceForWeight(25)).toBe(25);
+  expect(P.loadPreferenceForWeight(80)).toBe(100);
+});
+
+test("linked environments: create + forget; load balancing and PR routing persist", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [
+          { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+          { id: "dev-vm", label: "Dev VM", kind: "ssh", target: "dev@vm.local", port: 2222, enabled: true, pinned: false, tunnelPort: 14197, remoteServePort: 14096, createdAt: 2 },
+        ],
+      }),
+    },
+  });
+  const storedLinks = () =>
+    (JSON.parse(app.storage()["t1code-nsh.peer-links.v1"] ?? "{}").local ?? []) as any[];
+  await app.press("Settings");
+  await app.press("Environments");
+  await app.press("List");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Linked environments")));
+  // First Link button is the This machine (local) section header action.
+  await app.press("Link >> nth=0");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Link This machine to Build box")));
+  await app.press("Link >> nth=3");
+  await app.waitUntil(() => storedLinks().some((l) => l.environmentId === "build-box"));
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Full access")));
+  // Forget flow with confirm dialog.
+  await app.press("Forget");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Forget Build box?")));
+  await app.press("Forget >> nth=1");
+  await app.waitUntil(() => !storedLinks().some((l) => l.environmentId === "build-box"));
+  // Load balancing folded section (client settings).
+  await app.press("Load balancing");
+  await app.waitUntil(() => app.texts().includes("Dev VM"));
+  await app.press("Automatically balance load");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"loadBalancingEnabled":true'),
+  );
+  await app.press("Dev VM load preference");
+  await app.press("Prefer");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"dev-vm":100'),
+  );
+  // Pull request sharing folded section.
+  await app.press("Pull request sharing");
+  await app.press("Build box pull request routing");
+  await app.press("Read PRs");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"build-box":"read"'),
+  );
+});
+
+test("remote execution: serve command, ssh args, terminal argv", async () => {
+  const { buildRemoteServeCommand, sshRemoteCommandArgs, sshProbeArgs } =
+    await import("./src/agent");
+  const { buildSshTerminalArgv } = await import("./src/TerminalPane");
+  const env = {
+    id: "build-box",
+    label: "Build box",
+    kind: "ssh" as const,
+    target: "user@build.local",
+    port: 2222,
+    identityFile: "~/.ssh/id",
+    enabled: true,
+    pinned: false,
+    tunnelPort: 14196,
+    remoteServePort: 14096,
+    createdAt: 0,
+  };
+  const v2 = buildRemoteServeCommand(env, "/opt/homebrew/bin/opencode", "pw", true);
+  expect(v2).toContain("exec '/opt/homebrew/bin/opencode' serve --hostname 127.0.0.1 --port 14096 --print-logs");
+  expect(v2).toContain("export OPENCODE_SERVER_PASSWORD='pw';");
+  expect(v2).not.toContain("XDG_DATA_HOME");
+  const v1 = buildRemoteServeCommand(env, "opencode", "p'w", false);
+  expect(v1).toContain("XDG_DATA_HOME=");
+  expect(v1).toContain("auth.json");
+  expect(v1).toContain("'p'\\''w'");
+  const args = sshRemoteCommandArgs(env, "exec claude", "~/proj");
+  expect(args).toContain("user@build.local");
+  expect(args[args.length - 1].startsWith("zsh -lc '")).toBe(true);
+  expect(args.join(" ")).toContain("cd --");
+  expect(sshProbeArgs(env)).toEqual([
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=5",
+    "-o",
+    "StrictHostKeyChecking=no",
+    "-p",
+    "2222",
+    "-i",
+    "~/.ssh/id",
+    "user@build.local",
+    "true",
+  ]);
+  const term = buildSshTerminalArgv(env, "~/proj");
+  expect(term[0]).toBe("/usr/bin/ssh");
+  expect(term).toContain("-tt");
+  expect(term[term.length - 2]).toBe("user@build.local");
+  expect(term[term.length - 1]).toContain("exec \"${SHELL:-zsh}\" -i");
+  expect(term[term.length - 1]).toContain("cd --");
+});
+
+test("remote workspace: quoting, command builders, parsers, user projects", async () => {
+  const ws = await import("./src/workspace");
+  expect(ws.shellQuote("plain")).toBe("'plain'");
+  expect(ws.shellQuote("a'b")).toBe("'a'\\''b'");
+  const snippet = ws.remotePathResolveSnippet("~/x y");
+  expect(snippet).toContain("p='~/x y';");
+  expect(snippet).toContain("${p#\\~/}");
+  const tree = ws.buildRemoteTreeCommand("~/proj", 2, 200);
+  expect(tree.startsWith("export PATH=")).toBe(true);
+  expect(tree).toContain("python3 -c 'import os,sys");
+  expect(tree.endsWith("'~/proj' 2 200")).toBe(true);
+  const diff = ws.buildRemoteDiffCommand("~/repo");
+  expect(diff).toContain("git -C \"$p\" diff HEAD");
+  expect(diff).toContain("case \"$p\"");
+  expect(ws.buildRemoteCatCommand("~/repo/t3.json")).toContain("cat -- \"$p\"");
+  expect(ws.parseRemoteDirListing("d\tsub\nf\ta.ts\n\nbadline\n")).toEqual([
+    { name: "sub", isDir: true },
+    { name: "a.ts", isDir: false },
+  ]);
+  const text = ws.parseRemotePreview("NSH1 0 0\nhello\n", "a.ts", "/x/a.ts");
+  expect(text.kind).toBe("text");
+  expect(text.content).toBe("hello\n");
+  expect(ws.parseRemotePreview("NSH1 0 1\n", "b.dat", "/x/b.dat").kind).toBe("binary");
+  const trunc = ws.parseRemotePreview("NSH1 1 0\nabc", "c.ts", "/x/c.ts");
+  expect(trunc.truncated).toBe(true);
+  expect(trunc.content).toBe("abc");
+  expect(ws.parseRemotePreview("garbage", "d.ts", "/x/d.ts").kind).toBe("error");
+  const longDiff = "x".repeat(19990) + "\n@@ -1 +1 @@\n" + "y".repeat(200);
+  const capped = ws.capDiffText(longDiff);
+  expect(capped.length).toBe(19990);
+  expect(capped.endsWith("xxx")).toBe(true);
+  expect(ws.capDiffText("short")).toBe("short");
+  expect(ws.buildRemotePreviewCommand("/x/a.ts", 1024).endsWith("'/x/a.ts' 1024")).toBe(true);
+  const { parseUserProjects } = await import("./src/persistence");
+  expect(parseUserProjects(null)).toEqual([]);
+  const recs = parseUserProjects(
+    JSON.stringify({
+      list: [
+        { id: "p1", name: "One", path: "~/one" },
+        { id: "p1", name: "Dup", path: "~/dup" },
+        { id: "p2", name: "Two", path: "~/two", envId: "local" },
+        { id: "p3", name: "", path: "~/three" },
+        { id: "p4", name: "Four", path: "~/four", envId: "build-box" },
+      ],
+    }),
+  );
+  expect(recs.map((r) => r.id)).toEqual(["p1", "p2", "p4"]);
+  expect(recs[1].envId).toBeUndefined();
+  expect(recs[2].envId).toBe("build-box");
+});
+
+test("remote project: files load attempts ssh transport; add-project dialog persists envId", async () => {
+  const envSeed = JSON.stringify({
+    list: [
+      { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+    ],
+  });
+  const remoteThread = {
+    id: "t-remote",
+    title: "Remote work",
+    projectId: "p-remote",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [{ id: "m1", role: "user", text: "hi" }],
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: envSeed,
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-remote", name: "RemoteProj", path: "~/remote-proj", envId: "build-box" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({ threads: [remoteThread], selectedId: "t-remote", sessions: {} }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Open in Zed"), { timeout: 15000 });
+  await app.press("Changes");
+  await app.press("label:New panel tab");
+  await app.press("text:Files");
+  // ssh spawn is unavailable in the test host: the demo fallback carries
+  // the platform error, proving the remote transport was attempted
+  // (a local read of ~/remote-proj would fail with a path error instead).
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("ERR_FEATURE_UNAVAILABLE_ON_PLATFORM")),
+    { timeout: 15000 },
+  );
+  // Add-project dialog: choose the SSH environment, path fills the name.
+  await app.press("Settings");
+  await app.press("Projects >> nth=1");
+  await app.waitUntil(() => app.texts().includes("Applying settings for"));
+  await app.press("Add project");
+  await app.waitUntil(() => app.texts().includes("Environment"));
+  await app.press("label:Environment");
+  await app.press("Build box");
+  await app.type("label:Path", "~/lab-proj");
+  await app.press("Add project >> nth=1");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.user-projects.v1"] ?? "").includes('"envId":"build-box"'),
+  );
+  const saved = JSON.parse(app.storage()["t1code-nsh.user-projects.v1"]).list;
+  const lab = saved.find((p: any) => p.path === "~/lab-proj");
+  expect(lab?.name).toBe("lab-proj");
+});
+
+test("remote thread send: serve-backed model fails visibly naming the environment", async () => {
+  const envSeed = JSON.stringify({
+    list: [
+      { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+    ],
+  });
+  const remoteThread = {
+    id: "t-remote",
+    title: "Remote work",
+    projectId: "p-remote",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [{ id: "m1", role: "user", text: "hi" }],
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: envSeed,
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-remote", name: "RemoteProj", path: "~/remote-proj", envId: "build-box" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({ threads: [remoteThread], selectedId: "t-remote", sessions: {} }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: { "t-remote": { providerID: "opencode", modelID: "gpt-5", label: "GPT-5" } },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Open in Zed"), { timeout: 15000 });
+  await app.type("Ask anything. @ files, $ skills, / commands", "hello remote");
+  await app.press("Send message");
+  // Test hosts cannot spawn ssh: discovery fails and the unavailable
+  // reason names the environment instead of silently using the local serve.
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("opencode serve unavailable on Build box")),
+    { timeout: 30000 },
+  );
 });
 
 test("gap sweep pure helpers: timestamp, usage, preview", async () => {

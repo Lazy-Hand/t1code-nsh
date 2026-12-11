@@ -144,6 +144,20 @@ import {
   DEFAULT_SNOOZE_PRESETS,
   classifySecretProvider,
   deviceHostIdFromLabel,
+  allocateTunnelPort,
+  formatSshTarget,
+  LOCAL_ENVIRONMENT_ID,
+  DEFAULT_REMOTE_SERVE_PORT,
+  type EnvironmentRecord,
+  type UserProjectRecord,
+  type PeerLinkRecord,
+  type PeerLinkAccess,
+  type PeerLinkHealth,
+  peerLinkHealth,
+  PEER_LINK_EXPIRY_MS,
+  loadPreferenceForWeight,
+  type EnvironmentSettingsMap,
+  type EnvironmentSettingsRecord,
   fallbackSecretProviderId,
   isValidBotMemoryFilePath,
   isValidDeviceHostId,
@@ -157,7 +171,7 @@ import {
   SOURCE_CONTROL_PROVIDERS,
   validateInstanceId,
 } from "./persistence";
-import { loadT3ProjectScripts } from "./workspace";
+import { listRemoteDirectory, loadT3ProjectScripts, type RemoteDirEntry } from "./workspace";
 import { TerminalPane } from "./TerminalPane";
 import { BOT_TEMPLATES, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, formatByteCount, utf8ByteLength, type BotTemplateId } from "./bots";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
@@ -736,13 +750,104 @@ function SettingsSwitch(props: {
   );
 }
 
+/** Switch for scoped (server) settings: shows a Mixed caption when the
+ * all-environments scope disagrees across environments. */
+function ScopedSettingsSwitch(props: {
+  checked: boolean;
+  mixed?: boolean;
+  label: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return props.mixed ? (
+    <View class="flex-row items-center gap-2 justify-end">
+      <Text class="text-xs text-muted-foreground">{t("Mixed")}</Text>
+      <SettingsSwitch checked={props.checked} label={props.label} onChange={props.onChange} />
+    </View>
+  ) : (
+    <SettingsSwitch checked={props.checked} label={props.label} onChange={props.onChange} />
+  );
+}
+
+/** Static Mixed select box (original Mixed trigger label). */
+function MixedSelectBox(props: { label: string }) {
+  return (
+    <View
+      class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2"
+      accessibilityLabel={props.label}
+    >
+      <Text class="flex-1 text-sm text-muted-foreground">{t("Mixed")}</Text>
+      <Icon name="chevron-down" size={14} />
+    </View>
+  );
+}
+/** Folded settings section (original FoldedSettingsSection, inside variant):
+ * header row with title, summary and optional control; card body when open. */
+function FoldedSettingsSection(props: {
+  title: string;
+  summary?: string | null;
+  control?: JSX.Element;
+  children?: JSX.Element;
+}) {
+  const open = signal(false);
+  return (
+    <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
+      <View class="flex-row items-center gap-2 px-4 py-2">
+        <Button
+          class="flex-1 flex-row items-center gap-2 min-w-0 h-8"
+          accessibilityLabel={props.title}
+          onPress={() => open.set(!open())}
+        >
+          <Icon name={open() ? "chevron-down" : "chevron-right"} size={16} color={token("muted-foreground")} />
+          <Text class="text-sm font-medium text-foreground shrink-0">{props.title}</Text>
+          {props.summary ? (
+            <Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+              {props.summary}
+            </Text>
+          ) : null}
+        </Button>
+        {props.control}
+      </View>
+      {open() ? <View class="border-t border-border/60 px-4">{props.children}</View> : null}
+    </View>
+  );
+}
+
+const PEER_ACCESS_META: Record<
+  PeerLinkAccess,
+  { label: TranslationKey; description: TranslationKey; icon: string }
+> = {
+  "read-only": {
+    label: "Read only",
+    description: "Read projects and threads. Cannot start, message or change anything.",
+    icon: "eye",
+  },
+  "approval-required": {
+    label: "Supervised",
+    description: "Ask before commands and file changes.",
+    icon: "shield",
+  },
+  "auto-accept-edits": {
+    label: "Auto-accept edits",
+    description: "Auto-approve edits, ask before other actions.",
+    icon: "square-pen",
+  },
+  auto: {
+    label: "Auto",
+    description: "Supported providers approve routine actions; others still ask.",
+    icon: "shield-check",
+  },
+  "full-access": {
+    label: "Full access",
+    description: "Allow commands and edits without prompts.",
+    icon: "shield-off",
+  },
+};
 function MiniSelect(props: {
   value: string;
   options: { value: string; label: string }[];
   onChange: (value: string) => void;
   accessibilityLabel: string;
 }) {
-  const current = props.options.find((o) => o.value === props.value) ?? props.options[0];
   return (
     <Select
       class="w-full"
@@ -754,7 +859,11 @@ function MiniSelect(props: {
       itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
       trigger={
         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-          <Text class="flex-1 text-sm text-foreground">{current?.label ?? ""}</Text>
+          <Text class="flex-1 text-sm text-foreground">
+            {props.options.find((o) => o.value === props.value)?.label ??
+              props.options[0]?.label ??
+              ""}
+          </Text>
           <Icon name="chevron-down" size={14} />
         </View>
       }
@@ -791,13 +900,6 @@ function ModelSelect(props: {
     return <Text class="text-sm text-muted-foreground">{t("No providers available")}</Text>;
   }
   const NONE = "__none__";
-  const currentValue = props.value
-    ? `${props.value.providerID}::${props.value.modelID}`
-    : NONE;
-  const currentEntry = entries.find((e) => e.value === currentValue);
-  const currentLabel = props.value
-    ? (currentEntry?.label ?? `${props.value.providerID} · ${props.value.modelID}`)
-    : (props.noneLabel ?? "");
   const options = [
     ...(props.noneLabel ? [{ value: NONE, label: props.noneLabel }] : []),
     ...entries.map((e) => ({ value: e.value, label: e.label })),
@@ -813,11 +915,22 @@ function ModelSelect(props: {
       itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
       trigger={
         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-          <Text class="flex-1 text-sm text-foreground">{currentLabel}</Text>
+          <Text class="flex-1 text-sm text-foreground">
+            {props.value
+              ? (entries.find(
+                  (e) =>
+                    e.value === `${props.value!.providerID}::${props.value!.modelID}`,
+                )?.label ?? `${props.value.providerID} · ${props.value.modelID}`)
+              : (props.noneLabel ?? "")}
+          </Text>
           <Icon name="chevron-down" size={14} />
         </View>
       }
-      value={props.value ? currentValue : (options[0]?.value ?? NONE)}
+      value={
+        props.value
+          ? `${props.value.providerID}::${props.value.modelID}`
+          : (options[0]?.value ?? NONE)
+      }
       onChange={(e) => {
         if (e.value == null) return;
         if (e.value === NONE) {
@@ -1696,7 +1809,7 @@ export function SettingsView(props: {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string; path?: string }[];
+  projects: { id: string; name: string; path?: string; envId?: string }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -1743,6 +1856,19 @@ export function SettingsView(props: {
   deviceHosts: DeviceHostsState;
   onUpsertDeviceHost: (host: DeviceHost) => void;
   onDeleteDeviceHost: (kind: DeviceHost["kind"], id: string) => void;
+  environments: EnvironmentRecord[];
+  onUpsertEnvironment: (env: EnvironmentRecord) => void;
+  onDeleteEnvironment: (id: string) => void;
+  onAddUserProject: (rec: UserProjectRecord) => void;
+  envSettings: EnvironmentSettingsMap;
+  onEnvSettingsChange: (envId: string, patch: Partial<EnvironmentSettingsRecord>) => void;
+  settingsScopeEnv: string;
+  settingsScopeProject: string;
+  onSettingsScopeChange: (envId: string, projectId: string) => void;
+  settingsMixed: Record<string, boolean>;
+  peerLinks: Record<string, PeerLinkRecord[]>;
+  onLinkEnvironment: (sourceId: string, link: PeerLinkRecord) => void;
+  onUnlinkEnvironment: (sourceId: string, targetId: string) => void;
   onProbeSshHost: (host: SshDeviceHost) => Promise<SshProbeResult>;
   onProbeLocalSimulators: () => Promise<LocalSimulatorProbe>;
   labsSettings: LabsSettings;
@@ -1855,8 +1981,9 @@ export function SettingsView(props: {
     { section: "devices", label: "Device sources" },
     { section: "devices", label: "Local simulators" },
     { section: "devices", label: "Test connection", keywords: "ssh probe" },
-    { section: "connections", label: "Network exposure" },
-    { section: "connections", label: "Provider server" },
+    { section: "connections", label: "Environments", keywords: "add pair backend host code ssh config agent tunnel saved remote" },
+    { section: "connections", label: "Local environment", keywords: "turn off on disable enable local server agents remote only restart" },
+    { section: "connections", label: "Network access", keywords: "expose backend remote pairing local machine interfaces host restart" },
     { section: "access", label: "Authorized clients" },
     { section: "access", label: "T3 Connect devices" },
     { section: "diagnostics", label: "Copy diagnostics" },
@@ -2019,6 +2146,19 @@ export function SettingsView(props: {
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
           deviceHosts={props.deviceHosts}
+          environments={props.environments}
+          onUpsertEnvironment={props.onUpsertEnvironment}
+          onDeleteEnvironment={props.onDeleteEnvironment}
+          onAddUserProject={props.onAddUserProject}
+          envSettings={props.envSettings}
+          onEnvSettingsChange={props.onEnvSettingsChange}
+          settingsScopeEnv={props.settingsScopeEnv}
+          settingsScopeProject={props.settingsScopeProject}
+          onSettingsScopeChange={props.onSettingsScopeChange}
+          settingsMixed={props.settingsMixed}
+          peerLinks={props.peerLinks}
+          onLinkEnvironment={props.onLinkEnvironment}
+          onUnlinkEnvironment={props.onUnlinkEnvironment}
           onUpsertDeviceHost={props.onUpsertDeviceHost}
           onDeleteDeviceHost={props.onDeleteDeviceHost}
           onProbeSshHost={props.onProbeSshHost}
@@ -2091,6 +2231,19 @@ export function SettingsView(props: {
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
           deviceHosts={props.deviceHosts}
+          environments={props.environments}
+          onUpsertEnvironment={props.onUpsertEnvironment}
+          onDeleteEnvironment={props.onDeleteEnvironment}
+          onAddUserProject={props.onAddUserProject}
+          envSettings={props.envSettings}
+          onEnvSettingsChange={props.onEnvSettingsChange}
+          settingsScopeEnv={props.settingsScopeEnv}
+          settingsScopeProject={props.settingsScopeProject}
+          onSettingsScopeChange={props.onSettingsScopeChange}
+          settingsMixed={props.settingsMixed}
+          peerLinks={props.peerLinks}
+          onLinkEnvironment={props.onLinkEnvironment}
+          onUnlinkEnvironment={props.onUnlinkEnvironment}
           onUpsertDeviceHost={props.onUpsertDeviceHost}
           onDeleteDeviceHost={props.onDeleteDeviceHost}
           onProbeSshHost={props.onProbeSshHost}
@@ -2174,7 +2327,7 @@ type SettingsContentProps = {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string; path?: string }[];
+  projects: { id: string; name: string; path?: string; envId?: string }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -2221,6 +2374,19 @@ type SettingsContentProps = {
   deviceHosts: DeviceHostsState;
   onUpsertDeviceHost: (host: DeviceHost) => void;
   onDeleteDeviceHost: (kind: DeviceHost["kind"], id: string) => void;
+  environments: EnvironmentRecord[];
+  onUpsertEnvironment: (env: EnvironmentRecord) => void;
+  onDeleteEnvironment: (id: string) => void;
+  onAddUserProject: (rec: UserProjectRecord) => void;
+  envSettings: EnvironmentSettingsMap;
+  onEnvSettingsChange: (envId: string, patch: Partial<EnvironmentSettingsRecord>) => void;
+  settingsScopeEnv: string;
+  settingsScopeProject: string;
+  onSettingsScopeChange: (envId: string, projectId: string) => void;
+  settingsMixed: Record<string, boolean>;
+  peerLinks: Record<string, PeerLinkRecord[]>;
+  onLinkEnvironment: (sourceId: string, link: PeerLinkRecord) => void;
+  onUnlinkEnvironment: (sourceId: string, targetId: string) => void;
   onProbeSshHost: (host: SshDeviceHost) => Promise<SshProbeResult>;
   onProbeLocalSimulators: () => Promise<LocalSimulatorProbe>;
   labsSettings: LabsSettings;
@@ -2802,6 +2968,128 @@ function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
   const LAST_ENABLED_GROUPING_MODE_KEY = "t1code-nsh.last-enabled-project-grouping-mode.v1";
   const mutedFg = () => token("muted-foreground");
+  const SETTINGS_DEVICE_ONLY_SECTIONS = new Set([
+    "general",
+    "appearance",
+    "chat",
+    "diffs",
+    "snap-shot",
+    "bots",
+    "connections",
+    "access",
+    "about",
+  ]);
+  const singleEnvPage = () =>
+    section() === "providers" || section() === "tools" || section() === "secrets";
+  const scopeEnvValue = (): string => {
+    const v = props.settingsScopeEnv;
+    if (singleEnvPage()) return v === "all" ? LOCAL_ENVIRONMENT_ID : v;
+    return v;
+  };
+  const selectedScopeProject = () =>
+    props.settingsScopeProject
+      ? props.projects.find((p) => p.id === props.settingsScopeProject)
+      : undefined;
+  const scopeEnvLabel = (): string => {
+    const v = scopeEnvValue();
+    if (v === "all") return t("All environments");
+    if (v === LOCAL_ENVIRONMENT_ID) return t("This machine");
+    return props.environments.find((e) => e.id === v)?.label ?? t("This machine");
+  };
+  const tdMixed = (key: string) => props.settingsMixed[`threadDefaults.${key}`] === true;
+  const renderScopeSentence = () => {
+    if (SETTINGS_DEVICE_ONLY_SECTIONS.has(section())) return null;
+    return (
+        <View class="w-full max-w-[896px] self-center px-6 py-2 flex-row flex-wrap items-center gap-x-1.5">
+          <Text class="text-sm text-muted-foreground shrink-0">{t("Applying settings for")}</Text>
+          <Menu
+            trigger={
+              <View
+                class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
+                accessibilityLabel={t("Project") + ": " + (selectedScopeProject()?.name ?? t("All projects"))}
+              >
+                <Icon name="folder-tree" size={14} />
+                <Text class="text-sm text-foreground">{selectedScopeProject()?.name ?? t("All projects")}</Text>
+                <Icon name="chevron-down" size={13} />
+              </View>
+            }
+            popupClass="min-w-60 rounded-lg bg-popover border border-border p-1 shadow-lg"
+          >
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("All projects")}
+              onSelect={() => props.onSettingsScopeChange(props.settingsScopeEnv, "")}
+            >
+              <Icon name="folder-tree" size={14} />
+              <Text class="flex-1 text-sm text-foreground">{t("All projects")}</Text>
+              {props.settingsScopeProject === "" ? <Icon name="check" size={13} /> : null}
+            </MenuItem>
+            {props.projects.map((p) => (
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                accessibilityLabel={p.name}
+                onSelect={() => props.onSettingsScopeChange(props.settingsScopeEnv, p.id)}
+              >
+                <View class="flex-1">
+                  <Text class="text-sm text-foreground">{p.name}</Text>
+                  {p.path ? <Text class="text-[11px] text-muted-foreground">{p.path}</Text> : null}
+                </View>
+                {props.settingsScopeProject === p.id ? <Icon name="check" size={13} /> : null}
+              </MenuItem>
+            ))}
+          </Menu>
+          <Text class="text-sm text-muted-foreground">
+            {props.settingsScopeEnv !== "all" ? t("on") : t("across")}
+          </Text>
+          <Menu
+            trigger={
+              <View
+                class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
+                accessibilityLabel={t("Environment") + ": " + scopeEnvLabel()}
+              >
+                <Icon name="server" size={14} />
+                <Text class="text-sm text-foreground">{scopeEnvLabel()}</Text>
+                <Icon name="chevron-down" size={13} />
+              </View>
+            }
+            popupClass="min-w-60 rounded-lg bg-popover border border-border p-1 shadow-lg"
+          >
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("All environments")}
+              onSelect={() => props.onSettingsScopeChange("all", props.settingsScopeProject)}
+            >
+              <Icon name="server" size={14} />
+              <Text class="flex-1 text-sm text-foreground">{t("All environments")}</Text>
+              {scopeEnvValue() === "all" ? <Icon name="check" size={13} /> : null}
+            </MenuItem>
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("This machine")}
+              onSelect={() => props.onSettingsScopeChange(LOCAL_ENVIRONMENT_ID, props.settingsScopeProject)}
+            >
+              <Icon name="laptop" size={14} />
+              <Text class="flex-1 text-sm text-foreground">{t("This machine")}</Text>
+              {scopeEnvValue() === LOCAL_ENVIRONMENT_ID ? <Icon name="check" size={13} /> : null}
+            </MenuItem>
+            {props.environments.map((e) => (
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                accessibilityLabel={e.label}
+                onSelect={() => props.onSettingsScopeChange(e.id, props.settingsScopeProject)}
+              >
+                <Icon name="server" size={14} />
+                <View class="flex-1">
+                  <Text class="text-sm text-foreground">{e.label}</Text>
+                  <Text class="text-[11px] text-muted-foreground">{formatSshTarget(e)}</Text>
+                </View>
+                {scopeEnvValue() === e.id ? <Icon name="check" size={13} /> : null}
+              </MenuItem>
+            ))}
+          </Menu>
+        </View>
+    );
+  };
   const navVisibleCount = () =>
     [
       props.general.navigationEntries.pullRequests,
@@ -2924,6 +3212,31 @@ function SettingsContent(props: SettingsContentProps) {
   const devMaxLeases = signal("2");
   const devMaxLeaseMinutes = signal("60");
   const deviceError = signal("");
+  const envEdit = signal<{ id: string | null } | null>(null);
+  const envLabel = signal("");
+  const envTarget = signal("");
+  const envIdentityFile = signal("");
+  const envPort = signal("");
+  const envError = signal("");
+  const envProbeById = signal<Record<string, { testing: boolean; ok: boolean | null; detail: string }>>({});
+  const envDraftProbe = signal<{ testing: boolean; ok: boolean | null; detail: string }>({ testing: false, ok: null, detail: "" });
+  const linkDialog = signal<{ sourceId: string } | null>(null);
+  const linkChoice = signal("");
+  const linkAddress = signal("");
+  const linkLabelDraft = signal("");
+  const linkAccessState = signal<PeerLinkAccess>("approval-required");
+  const linkAlsoBack = signal(false);
+  const linkBusy = signal(false);
+  const linkError = signal("");
+  const linkSeveralSource = signal<string | null>(null);
+  const severalSelected = signal<Record<string, boolean>>({});
+  const severalAccess = signal<PeerLinkAccess>("approval-required");
+  const severalBusy = signal(false);
+  const forgetTarget = signal<{ sourceId: string; link: PeerLinkRecord } | null>(null);
+  const selectedEnvironmentId = signal<string>(LOCAL_ENVIRONMENT_ID);
+  const envView = signal<"map" | "list">("map");
+  const envSearch = signal("");
+  const envZoom = signal(1);
   const sshProbeById = signal<Record<string, { testing: boolean; ok: boolean | null; detail: string }>>({});
   const localSimProbe = signal<LocalSimulatorProbe | null>(null);
   const localSimLoaded = signal(false);
@@ -3346,8 +3659,9 @@ const renderLabs = () => {
               "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={labs.threadGroupsEnabled}
+              mixed={props.settingsMixed["labs.threadGroupsEnabled"] === true}
               label={t("Thread groups")}
               onChange={(v) => setLabs({ threadGroupsEnabled: v })}
             />
@@ -3358,13 +3672,17 @@ const renderLabs = () => {
               "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={labs.fastWorktreeCheckout}
+              mixed={props.settingsMixed["labs.fastWorktreeCheckout"] === true}
               label={t("Fast worktree checkout")}
               onChange={(v) => setLabs({ fastWorktreeCheckout: v })}
             />
           </SettingRow>
           <SettingRow label={t("Agent feedback")} description={feedbackDesc}>
+            {props.settingsMixed["labs.agentFeedbackMode"] ? (
+              <MixedSelectBox label={t("Agent feedback")} />
+            ) : (
             <MiniSelect
               value={labs.agentFeedbackMode}
               options={[
@@ -3380,6 +3698,7 @@ const renderLabs = () => {
                 })
               }
             />
+            )}
           </SettingRow>
           <SettingRow
             label={t("Suggest next prompt")}
@@ -3387,8 +3706,9 @@ const renderLabs = () => {
               "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={labs.promptSuggestionsEnabled}
+              mixed={props.settingsMixed["labs.promptSuggestionsEnabled"] === true}
               label={t("Suggest next prompt")}
               onChange={(v) => setLabs({ promptSuggestionsEnabled: v })}
             />
@@ -3399,8 +3719,9 @@ const renderLabs = () => {
               "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={labs.mcpGatewayEnabled}
+              mixed={props.settingsMixed["labs.mcpGatewayEnabled"] === true}
               label={t("MCP gateway")}
               onChange={(v) => setLabs({ mcpGatewayEnabled: v })}
             />
@@ -3411,12 +3732,16 @@ const renderLabs = () => {
               "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
             )}
           >
+            {props.settingsMixed["labs.workflowSkippedRunsKept"] ? (
+              <MixedSelectBox label={t("Skipped runs kept")} />
+            ) : (
             <RetentionInput
               label={t("Skipped runs kept")}
               value={labs.workflowSkippedRunsKept}
               min={0}
               onChange={(n) => setLabs({ workflowSkippedRunsKept: n ?? 500 })}
             />
+            )}
           </SettingRow>
         </View>
       </View>
@@ -3495,8 +3820,9 @@ const renderMaintenance = () => {
               "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.threadDefaults.checkProviderUpdates}
+              mixed={props.settingsMixed["threadDefaults.checkProviderUpdates"] === true}
               label={t("Check provider versions")}
               onChange={(v) => props.onThreadDefaultsChange({ checkProviderUpdates: v })}
             />
@@ -3507,8 +3833,9 @@ const renderMaintenance = () => {
               "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.threadDefaults.continueAfterRestarts}
+              mixed={props.settingsMixed["threadDefaults.continueAfterRestarts"] === true}
               label={t("Continue threads after restarts")}
               onChange={(v) => props.onThreadDefaultsChange({ continueAfterRestarts: v })}
             />
@@ -3527,8 +3854,9 @@ const renderMaintenance = () => {
               "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.threadDefaults.keepAwake}
+              mixed={props.settingsMixed["threadDefaults.keepAwake"] === true}
               label={t("Keep awake while agents work")}
               onChange={(v) => props.onThreadDefaultsChange({ keepAwake: v })}
             />
@@ -4118,15 +4446,29 @@ const mcpErrors = signal<string[]>([]);
 const mcpFilter = signal("all");
 const mcpServers = signal<Record<string, McpServerConfig>>({});
 const mcpServersReady = signal(false);
+const toolsSingleEnvId = (): string => {
+  const v = props.settingsScopeEnv;
+  if (v === "all" || v === LOCAL_ENVIRONMENT_ID) return LOCAL_ENVIRONMENT_ID;
+  return props.environments.some((e) => e.id === v) ? v : LOCAL_ENVIRONMENT_ID;
+};
 effect(() => {
+  const envId = toolsSingleEnvId();
+  if (envId !== LOCAL_ENVIRONMENT_ID) {
+    mcpServers.set(props.envSettings[envId]?.mcpServers ?? {});
+    mcpServersReady.set(true);
+    return;
+  }
   void loadMcpServers().then((servers) => {
+    if (toolsSingleEnvId() !== LOCAL_ENVIRONMENT_ID) return;
     mcpServers.set(servers);
     mcpServersReady.set(true);
   });
 });
 const saveMcpServersLocal = (next: Record<string, McpServerConfig>) => {
   mcpServers.set(next);
-  void saveMcpServers(next);
+  const envId = toolsSingleEnvId();
+  if (envId === LOCAL_ENVIRONMENT_ID) void saveMcpServers(next);
+  else props.onEnvSettingsChange(envId, { mcpServers: next });
 };
 const loadMcp = async () => {
   try {
@@ -4840,6 +5182,329 @@ const saveDeviceEditor = () => {
   }
   deviceEdit.set(null);
 };
+const openEnvEditor = (env: EnvironmentRecord | null) => {
+  envEdit.set({ id: env?.id ?? null });
+  envError.set("");
+  envDraftProbe.set({ testing: false, ok: null, detail: "" });
+  envLabel.set(env?.label ?? "");
+  envTarget.set(env?.target ?? "");
+  envIdentityFile.set(env?.identityFile ?? "");
+  envPort.set(env?.port ? String(env.port) : "");
+};
+const envEditorTarget = (): { target: string; identityFile?: string; port?: number } | null => {
+  const target = envTarget().trim();
+  if (!target || /^[-\s]/.test(target) || /\s/.test(target)) return null;
+  const portNum = envPort().trim() ? Number(envPort()) : undefined;
+  if (portNum !== undefined && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) return null;
+  return {
+    target,
+    ...(envIdentityFile().trim() ? { identityFile: envIdentityFile().trim() } : {}),
+    ...(portNum !== undefined ? { port: portNum } : {}),
+  };
+};
+const testEnvDraft = () => {
+  const target = envEditorTarget();
+  if (!target) {
+    envError.set(t("Enter a target like user@host."));
+    return;
+  }
+  envError.set("");
+  envDraftProbe.set({ testing: true, ok: null, detail: "" });
+  void props
+    .onProbeSshHost({ kind: "ssh", id: "env-draft", label: envLabel().trim() || "env", ...target })
+    .then((r) => envDraftProbe.set({ testing: false, ok: r.ok, detail: r.detail }));
+};
+const testEnvironment = (env: EnvironmentRecord) => {
+  envProbeById.set({ ...envProbeById(), [env.id]: { testing: true, ok: null, detail: "" } });
+  void props.onProbeSshHost(env).then((r) =>
+    envProbeById.set({ ...envProbeById(), [env.id]: { testing: false, ok: r.ok, detail: r.detail } }),
+  );
+};
+  const peerHealthOf = (link: PeerLinkRecord): PeerLinkHealth => {
+    const target =
+      link.environmentId === LOCAL_ENVIRONMENT_ID
+        ? undefined
+        : props.environments.find((e) => e.id === link.environmentId);
+    const probe = target ? envProbeById()[target.id] : undefined;
+    const reachable = target
+      ? probe
+        ? probe.ok === true
+        : target.enabled
+      : link.lastReachedAt !== null && link.lastError === null;
+    return peerLinkHealth(link, Date.now(), reachable);
+  };
+  const peerStatusTextOf = (h: PeerLinkHealth): string =>
+    h.kind === "expired"
+      ? t("Expired. Link it again with a new pairing code.")
+      : h.kind === "unreachable"
+        ? (h.detail ?? t("Not answering right now."))
+        : h.kind === "failing"
+          ? h.detail
+          : h.expiresInDays !== null
+            ? h.expiresInDays === 1
+              ? t("Expires in %{days} day. Link it again to renew.", { days: "1" })
+              : t("Expires in %{days} days. Link it again to renew.", {
+                  days: String(h.expiresInDays),
+                })
+            : t("Reachable");
+  const linksOutText = (sourceId: string): string => {
+    const n = props.peerLinks[sourceId]?.length ?? 0;
+    return n === 0
+      ? t("No links out")
+      : n === 1
+        ? t("%{n} link out", { n: "1" })
+        : t("%{n} links out", { n: String(n) });
+  };
+  const envLabelOf = (envId: string): string =>
+    envId === LOCAL_ENVIRONMENT_ID
+      ? t("This machine")
+      : (props.environments.find((e) => e.id === envId)?.label ?? envId);
+  const isSshTargetLike = (s: string): boolean =>
+    s.length > 0 && !/\s/.test(s) && !s.includes("://") && !s.startsWith("-");
+  const probeLinkTarget = async (
+    targetId: string,
+    label: string,
+    address: string,
+  ): Promise<{ lastReachedAt: number | null; lastError: string | null }> => {
+    const rec =
+      targetId === LOCAL_ENVIRONMENT_ID
+        ? undefined
+        : props.environments.find((e) => e.id === targetId);
+    if (targetId === LOCAL_ENVIRONMENT_ID) return { lastReachedAt: Date.now(), lastError: null };
+    const host =
+      rec ??
+      (isSshTargetLike(address)
+        ? { kind: "ssh" as const, id: targetId, label, target: address }
+        : undefined);
+    if (!host) return { lastReachedAt: null, lastError: null };
+    try {
+      const r = await props.onProbeSshHost(host);
+      return r.ok
+        ? { lastReachedAt: Date.now(), lastError: null }
+        : { lastReachedAt: null, lastError: r.detail };
+    } catch (e) {
+      return { lastReachedAt: null, lastError: errorText(e) };
+    }
+  };
+  const openLinkDialog = (sourceId: string, presetTargetId?: string) => {
+    linkDialog.set({ sourceId });
+    const others = [
+      ...(sourceId !== LOCAL_ENVIRONMENT_ID ? [LOCAL_ENVIRONMENT_ID] : []),
+      ...props.environments.filter((e) => e.id !== sourceId).map((e) => e.id),
+    ];
+    linkChoice.set(presetTargetId ?? others[0] ?? "__another__");
+    linkAddress.set("");
+    linkLabelDraft.set("");
+    linkAccessState.set("approval-required");
+    linkAlsoBack.set(false);
+    linkBusy.set(false);
+    linkError.set("");
+  };
+  const submitLinkDialog = async () => {
+    const dlg = linkDialog();
+    if (!dlg || linkBusy()) return;
+    const sourceId = dlg.sourceId;
+    const choice = linkChoice();
+    let targetId: string;
+    let label: string;
+    let urls: string[];
+    if (choice === "__another__") {
+      const addr = linkAddress().trim();
+      if (!addr) {
+        linkError.set(t("Enter an address."));
+        return;
+      }
+      label = linkLabelDraft().trim() || addr;
+      targetId =
+        "manual:" +
+        deviceHostIdFromLabel(
+          label,
+          new Set([
+            LOCAL_ENVIRONMENT_ID,
+            ...props.environments.map((e) => e.id),
+            ...Object.values(props.peerLinks)
+              .flat()
+              .map((l) => l.environmentId),
+          ]),
+        );
+      urls = [addr];
+    } else {
+      const target =
+        choice === LOCAL_ENVIRONMENT_ID
+          ? undefined
+          : props.environments.find((e) => e.id === choice);
+      targetId = choice;
+      label = target ? target.label : t("This machine");
+      urls = [target ? formatSshTarget(target) : "loopback"];
+    }
+    linkBusy.set(true);
+    linkError.set("");
+    const probed = await probeLinkTarget(targetId, label, urls[0] ?? "");
+    const now = Date.now();
+    const access = linkAccessState();
+    props.onLinkEnvironment(sourceId, {
+      environmentId: targetId,
+      label,
+      urls,
+      access,
+      linkedAt: now,
+      expiresAt: now + PEER_LINK_EXPIRY_MS,
+      lastReachedAt: probed.lastReachedAt,
+      lastError: probed.lastError,
+    });
+    if (linkAlsoBack()) {
+      const sourceEnv =
+        sourceId === LOCAL_ENVIRONMENT_ID
+          ? undefined
+          : props.environments.find((e) => e.id === sourceId);
+      props.onLinkEnvironment(targetId, {
+        environmentId: sourceId,
+        label: envLabelOf(sourceId),
+        urls: [sourceEnv ? formatSshTarget(sourceEnv) : "loopback"],
+        access,
+        linkedAt: now,
+        expiresAt: now + PEER_LINK_EXPIRY_MS,
+        lastReachedAt: probed.lastReachedAt,
+        lastError: probed.lastError,
+      });
+    }
+    linkBusy.set(false);
+    linkDialog.set(null);
+  };
+  const openLinkSeveral = (sourceId: string) => {
+    linkSeveralSource.set(sourceId);
+    severalSelected.set({});
+    severalAccess.set("approval-required");
+    severalBusy.set(false);
+  };
+  const submitLinkSeveral = async () => {
+    const sourceId = linkSeveralSource();
+    if (!sourceId || severalBusy()) return;
+    const chosen = props.environments.filter(
+      (e) => e.id !== sourceId && severalSelected()[e.id] === true,
+    );
+    if (!chosen.length) return;
+    severalBusy.set(true);
+    const access = severalAccess();
+    const linkedIds = new Set(
+      (props.peerLinks[sourceId] ?? []).map((l) => l.environmentId),
+    );
+    for (const target of chosen) {
+      if (linkedIds.has(target.id)) continue;
+      const probed = await probeLinkTarget(target.id, target.label, formatSshTarget(target));
+      const now = Date.now();
+      props.onLinkEnvironment(sourceId, {
+        environmentId: target.id,
+        label: target.label,
+        urls: [formatSshTarget(target)],
+        access,
+        linkedAt: now,
+        expiresAt: now + PEER_LINK_EXPIRY_MS,
+        lastReachedAt: probed.lastReachedAt,
+        lastError: probed.lastError,
+      });
+    }
+    severalBusy.set(false);
+    linkSeveralSource.set(null);
+  };
+const saveEnvEditor = () => {
+  const edit = envEdit();
+  if (!edit) return;
+  const label = envLabel().trim();
+  if (!label) {
+    envError.set(t("Enter a name."));
+    return;
+  }
+  const target = envTarget().trim();
+  if (!target || /^[-\s]/.test(target) || /\s/.test(target)) {
+    envError.set(t("Enter a target like user@host."));
+    return;
+  }
+  const portNum = envPort().trim() ? Number(envPort()) : undefined;
+  if (portNum !== undefined && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+    envError.set(t("Enter a port between 1 and 65535."));
+    return;
+  }
+  const existing = edit.id ? props.environments.find((e) => e.id === edit.id) : undefined;
+  const identityFile = envIdentityFile().trim();
+  const rec: EnvironmentRecord = existing
+    ? {
+        ...existing,
+        label,
+        target,
+        ...(identityFile ? { identityFile } : {}),
+        ...(portNum !== undefined ? { port: portNum } : {}),
+      }
+    : {
+        id: deviceHostIdFromLabel(label, new Set(props.environments.map((e) => e.id))),
+        label,
+        kind: "ssh",
+        target,
+        ...(identityFile ? { identityFile } : {}),
+        ...(portNum !== undefined ? { port: portNum } : {}),
+        enabled: true,
+        pinned: false,
+        tunnelPort: allocateTunnelPort(props.environments),
+        remoteServePort: DEFAULT_REMOTE_SERVE_PORT,
+        createdAt: Date.now(),
+      };
+  if (existing && !identityFile) delete rec.identityFile;
+  if (existing && portNum === undefined) delete rec.port;
+  props.onUpsertEnvironment(rec);
+  envEdit.set(null);
+};
+  const openAddProjectDialog = () => {
+    projAddOpen.set(true);
+    projPathDraft.set("");
+    projNameDraft.set("");
+    projEnvDraft.set(LOCAL_ENVIRONMENT_ID);
+    projAddError.set("");
+    projRemoteList.set({ loading: false, error: "", dir: "", entries: [] });
+  };
+  const selectedAddEnv = (): EnvironmentRecord | undefined =>
+    projEnvDraft() === LOCAL_ENVIRONMENT_ID
+      ? undefined
+      : props.environments.find((e) => e.id === projEnvDraft());
+  const parentRemotePath = (p: string): string => {
+    const trimmed = p.trim().replace(/\/+$/, "");
+    if (!trimmed || trimmed === "~") return "~";
+    const idx = trimmed.lastIndexOf("/");
+    if (idx < 0) return "~";
+    return idx === 0 ? "/" : trimmed.slice(0, idx);
+  };
+  const browseRemoteParent = () => {
+    const env = selectedAddEnv();
+    if (!env) return;
+    const dir = parentRemotePath(projPathDraft());
+    projRemoteList.set({ loading: true, error: "", dir, entries: [] });
+    void listRemoteDirectory(env, dir)
+      .then((entries) => projRemoteList.set({ loading: false, error: "", dir, entries }))
+      .catch((e) =>
+        projRemoteList.set({
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+          dir,
+          entries: [],
+        }),
+      );
+  };
+  const saveAddProject = () => {
+    const path = projPathDraft().trim();
+    if (!path) {
+      projAddError.set(t("Enter a path."));
+      return;
+    }
+    const name =
+      projNameDraft().trim() || path.replace(/\/+$/, "").split("/").pop() || path;
+    const taken = new Set(props.projects.map((p) => p.id));
+    props.onAddUserProject({
+      id: deviceHostIdFromLabel(name, taken),
+      name,
+      path,
+      ...(projEnvDraft() !== LOCAL_ENVIRONMENT_ID ? { envId: projEnvDraft() } : {}),
+    });
+    projAddOpen.set(false);
+  };
 const renderDevices = () => {
   const hosts = allDeviceHosts();
   const sim = localSimProbe();
@@ -4962,79 +5627,870 @@ const renderDevices = () => {
   );
 };
 const renderConnections = () => {
-  const opencodeProbe = diagProbes()["opencode"];
-  return (
-    <View class="gap-6">
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("This machine")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow first label={t("Environment")} description={t("This machine")}>
-            <Text class="text-xs text-foreground">{t("Local")}</Text>
-          </SettingRow>
-          <SettingRow
-            label={t("Provider server")}
-            description={
-              opencodeProbe
-                ? opencodeProbe.path
-                  ? [opencodeProbe.version ? "v" + opencodeProbe.version : "", "127.0.0.1:14096"].filter(Boolean).join(" · ")
-                  : t("Not installed")
-                : t("Checking…")
-            }
-          >
-            <Button
-              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-              accessibilityLabel={t("Refresh")}
-              onPress={() => {
-                diagLoaded.set(false);
-                void loadDiagnostics();
-              }}
+  const envs = props.environments;
+  const statusText = (e: EnvironmentRecord) => {
+    if (!e.enabled) return t("Off");
+    const p = envProbeById()[e.id];
+    if (p?.testing) return t("Testing connection");
+    if (p && p.ok !== null)
+      return p.ok ? t("Connected") : t("Connection failed: %{error}", { error: p.detail });
+    return t("Not connected");
+  };
+  const envRow = (env: EnvironmentRecord, first: boolean) => (
+    <View class={`flex-row items-center gap-3 py-2.5 ${first ? "" : "border-t border-border/50"}`}>
+      <Icon name="server" size={16} color={mutedFg()} />
+      <View class="flex-1 min-w-0">
+        <Text
+          class="text-sm font-medium text-foreground"
+          style={{ numberOfLines: 1 }}
+        >
+          {env.label}
+        </Text>
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+          {"SSH " + formatSshTarget(env) + " \u00b7 " + statusText(env)}
+        </Text>
+      </View>
+      <Button
+        class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+        accessibilityLabel={
+          env.pinned
+            ? t("Unpin %{label}", { label: env.label })
+            : t("Pin %{label}", { label: env.label })
+        }
+        onPress={() => props.onUpsertEnvironment({ ...env, pinned: !env.pinned })}
+      >
+        <Icon
+          name={env.pinned ? "pin" : "pin"}
+          size={14}
+          color={env.pinned ? token("foreground") : mutedFg()}
+        />
+      </Button>
+      <SettingsSwitch
+        checked={env.enabled}
+        label={
+          env.enabled
+            ? t("Switch off %{label}", { label: env.label })
+            : t("Switch on %{label}", { label: env.label })
+        }
+        onChange={(v) => props.onUpsertEnvironment({ ...env, enabled: v })}
+      />
+      <View class="shrink-0">
+        <Menu
+          trigger={
+            <View
+              class="size-7 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("More actions for %{label}", { label: env.label })}
             >
-              <Text class="text-sm text-foreground">{t("Refresh")}</Text>
-            </Button>
-          </SettingRow>
-          <SettingRow
-            label={t("Network exposure")}
-            description={t("Loopback only. NSH agents run on this machine; nothing remote can connect.")}
+              <Icon name="ellipsis" size={15} />
+            </View>
+          }
+          popupClass="min-w-36 rounded-lg bg-popover border border-border p-1 shadow-md"
+        >
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            accessibilityLabel={t("Test connection")}
+            onSelect={() => testEnvironment(env)}
+          >
+            <Icon name="rotate-cw" size={14} />
+            <Text class="text-sm text-foreground">{t("Test connection")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            accessibilityLabel={
+              env.pinned
+                ? t("Unpin %{label}", { label: env.label })
+                : t("Pin %{label}", { label: env.label })
+            }
+            onSelect={() => props.onUpsertEnvironment({ ...env, pinned: !env.pinned })}
+          >
+            <Icon name={env.pinned ? "pin-off" : "pin"} size={14} />
+            <Text class="text-sm text-foreground">
+              {env.pinned ? t("Unpin") : t("Pin")}
+            </Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            accessibilityLabel={t("Edit")}
+            onSelect={() => openEnvEditor(env)}
+          >
+            <Icon name="square-pen" size={14} />
+            <Text class="text-sm text-foreground">{t("Edit")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            accessibilityLabel={t("Remove")}
+            onSelect={() => props.onDeleteEnvironment(env.id)}
+          >
+            <Icon name="trash-2" size={14} />
+            <Text class="text-sm text-foreground">{t("Remove")}</Text>
+          </MenuItem>
+        </Menu>
+      </View>
+    </View>
+  );
+  const pinnedEnvs = envs.filter((e) => e.pinned);
+  const otherEnvs = envs.filter((e) => !e.pinned);
+  const lbSummary = (): string | null => {
+    const parts = [LOCAL_ENVIRONMENT_ID, ...envs.map((e) => e.id)].flatMap((id) => {
+      const pref = loadPreferenceForWeight(props.general.loadBalancingWeights[id]);
+      return pref === 50
+        ? []
+        : [
+            pref === 100
+              ? t("%{environment} prefer", { environment: envLabelOf(id) })
+              : pref === 25
+                ? t("%{environment} less often", { environment: envLabelOf(id) })
+                : t("%{environment} manual only", { environment: envLabelOf(id) }),
+          ];
+    });
+    return parts.length ? parts.join(" · ") : null;
+  };
+  const prSummary = (): string | null => {
+    const entries = [LOCAL_ENVIRONMENT_ID, ...envs.map((e) => e.id)].map((id) => ({
+      label: envLabelOf(id),
+      permission: props.general.pullRequestRouting[id] ?? ("off" as const),
+    }));
+    const groups = (["read-write", "read"] as const).flatMap((p) => {
+      const labels = entries.filter((e) => e.permission === p).map((e) => e.label);
+      return labels.length === 0
+        ? []
+        : [
+            p === "read-write"
+              ? t("%{machines} read and act", { machines: labels.join(", ") })
+              : t("%{machines} read PRs", { machines: labels.join(", ") }),
+          ];
+    });
+    return groups.length ? groups.join(" · ") : null;
+  };
+  const view = envView();
+  const renderLinkedSections = () => {
+    if (view !== "list") return null;
+    return (
+        [LOCAL_ENVIRONMENT_ID, ...envs.map((e) => e.id)].map((sourceId) => {
+            const links = props.peerLinks[sourceId] ?? [];
+            const hostsTotal = 1 + envs.length;
+            return (
+              <View class="gap-2.5">
+                <View class="px-4 flex-row items-center gap-2">
+                  <Text class="flex-1 text-base font-semibold text-foreground">
+                    {hostsTotal > 1
+                      ? t("Linked environments") + " \u00b7 " + envLabelOf(sourceId)
+                      : t("Linked environments")}
+                  </Text>
+                  {envs.length >= 2 ? (
+                    <Button
+                      class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Link several…")}
+                      onPress={() => openLinkSeveral(sourceId)}
+                    >
+                      <Text class="text-sm text-foreground">{t("Link several…")}</Text>
+                    </Button>
+                  ) : null}
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md bg-primary"
+                    accessibilityLabel={t("Link")}
+                    onPress={() => openLinkDialog(sourceId)}
+                  >
+                    <Icon name="plus" size={14} color={token("primary-foreground")} />
+                    <Text class="text-sm text-primary-foreground">{t("Link")}</Text>
+                  </Button>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  {links.length === 0 ? (
+                    <SettingRow
+                      first
+                      label={t("No linked environments")}
+                      description={t(
+                        "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.",
+                      )}
+                    />
+                  ) : (
+                    links.map((link, idx) => {
+                      const health = peerHealthOf(link);
+                      const dotColor =
+                        health.kind === "reachable"
+                          ? health.expiresInDays === null
+                            ? token("success-foreground")
+                            : token("warning")
+                          : health.kind === "expired" || health.kind === "failing"
+                            ? token("destructive")
+                            : token("muted-foreground");
+                      return (
+                        <View
+                          class={`flex-row items-start gap-3 py-2.5 ${idx === 0 ? "" : "border-t border-border/50"}`}
+                        >
+                          <View class="flex-1 min-w-0">
+                            <View class="flex-row items-center gap-1.5">
+                              <View
+                                class="size-2 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: dotColor,
+                                  opacity: health.kind === "unreachable" ? 0.35 : 1,
+                                }}
+                              />
+                              <Text class="text-sm font-medium text-foreground">{link.label}</Text>
+                            </View>
+                            <Text class="text-xs text-muted-foreground">
+                              {t(PEER_ACCESS_META[link.access].label) + " \u00b7 " + peerStatusTextOf(health)}
+                            </Text>
+                            <Text class="text-xs text-muted-foreground/80" style={{ numberOfLines: 1 }}>
+                              {link.urls.join(", ")}
+                            </Text>
+                          </View>
+                          <Button
+                            class="h-7 px-2.5 shrink-0 items-center justify-center rounded-md border border-red-300 hover:bg-accent"
+                            accessibilityLabel={t("Forget")}
+                            onPress={() => forgetTarget.set({ sourceId, link })}
+                          >
+                            <Text class="text-sm text-red-600">{t("Forget")}</Text>
+                          </Button>
+                        </View>
+                      );
+                    })
+                  )}
+                </View>
+              </View>
+            );
+          })
+    );
+  };
+  const renderLoadBalancingSection = () => {
+    if (1 + envs.length < 2) return null;
+    return (
+        <FoldedSettingsSection
+          title={t("Load balancing")}
+          summary={props.general.loadBalancingEnabled ? lbSummary() : t("Off")}
+          control={
+            <Switch
+              trackClass={SWITCH_TRACK}
+              thumbClass={SWITCH_THUMB}
+              checked={props.general.loadBalancingEnabled}
+              accessibilityLabel={t("Automatically balance load")}
+              onChange={(e) => props.onGeneralChange({ loadBalancingEnabled: e.checked })}
+            />
+          }
+        >
+          <>
+            <Text class="py-2.5 text-xs text-muted-foreground">
+              {t(
+                "New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference.",
+              )}
+            </Text>
+            {[{ id: LOCAL_ENVIRONMENT_ID, label: envLabelOf(LOCAL_ENVIRONMENT_ID), sub: t("This machine") }, ...envs.map((e) => ({ id: e.id, label: e.label, sub: "SSH " + formatSshTarget(e) }))].map((h, idx) => (
+              <View
+                class={`flex-row items-center gap-3 py-2.5 ${idx === 0 ? "" : "border-t border-border/50"}`}
+                style={{ opacity: props.general.loadBalancingEnabled ? 1 : 0.5 }}
+              >
+                <Icon name={h.id === LOCAL_ENVIRONMENT_ID ? "laptop" : "server"} size={16} color={mutedFg()} />
+                <View class="flex-1 min-w-0">
+                  <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                    {h.label}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                    {h.sub}
+                  </Text>
+                </View>
+                <View style={{ width: 128 }}>
+                  <MiniSelect
+                    value={String(loadPreferenceForWeight(props.general.loadBalancingWeights[h.id]))}
+                    options={[
+                      { value: "100", label: t("Prefer") },
+                      { value: "50", label: t("Normal") },
+                      { value: "25", label: t("Less often") },
+                      { value: "0", label: t("Manual only") },
+                    ]}
+                    accessibilityLabel={t("%{label} load preference", { label: h.label })}
+                    onChange={(v) => {
+                      if (!props.general.loadBalancingEnabled) return;
+                      props.onGeneralChange({
+                        loadBalancingWeights: {
+                          ...props.general.loadBalancingWeights,
+                          [h.id]: Number(v),
+                        },
+                      });
+                    }}
+                  />
+                </View>
+              </View>
+            ))}
+          </>
+        </FoldedSettingsSection>
+    );
+  };
+  const renderPrSection = () => {
+    if (1 + envs.length < 2) return null;
+    return (
+        <FoldedSettingsSection
+          title={t("Pull request sharing")}
+          summary={prSummary() ?? t("Off")}
+        >
+          <>
+            <Text class="py-2.5 text-xs text-muted-foreground">
+              {t(
+                "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
+              )}
+            </Text>
+            {[{ id: LOCAL_ENVIRONMENT_ID, label: envLabelOf(LOCAL_ENVIRONMENT_ID), sub: t("This machine") }, ...envs.map((e) => ({ id: e.id, label: e.label, sub: "SSH " + formatSshTarget(e) }))].map((h, idx) => {
+              const isLocal = h.id === LOCAL_ENVIRONMENT_ID;
+              return (
+                <View
+                  class={`flex-row items-center gap-3 py-2.5 ${idx === 0 ? "" : "border-t border-border/50"}`}
+                  style={{ opacity: isLocal ? 0.5 : 1 }}
+                >
+                  <Icon name={isLocal ? "laptop" : "server"} size={16} color={mutedFg()} />
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                      {h.label}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {h.sub}
+                    </Text>
+                  </View>
+                  <View style={{ width: 128 }}>
+                    <MiniSelect
+                      value={props.general.pullRequestRouting[h.id] ?? "off"}
+                      options={[
+                        { value: "off", label: t("Off") },
+                        { value: "read", label: t("Read PRs") },
+                        { value: "read-write", label: t("Read and act") },
+                      ]}
+                      accessibilityLabel={t("%{label} pull request routing", { label: h.label })}
+                      onChange={(v) => {
+                        if (isLocal) return;
+                        props.onGeneralChange({
+                          pullRequestRouting: {
+                            ...props.general.pullRequestRouting,
+                            [h.id]: v === "read" || v === "read-write" ? v : "off",
+                          },
+                        });
+                      }}
+                    />
+                  </View>
+                </View>
+              );
+            })}
+          </>
+        </FoldedSettingsSection>
+    );
+  };
+  const allHosts: { id: string; label: string; sub: string; state: string; record?: EnvironmentRecord }[] = [
+    {
+      id: LOCAL_ENVIRONMENT_ID,
+      label: t("This machine"),
+      sub: linksOutText(LOCAL_ENVIRONMENT_ID),
+      state: "in-use",
+    },
+    ...envs.map((e) => ({
+      id: e.id,
+      label: e.label,
+      sub: envProbeById()[e.id]?.ok === true ? linksOutText(e.id) : statusText(e),
+      state: !e.enabled
+        ? "idle"
+        : envProbeById()[e.id]?.testing
+          ? "trying"
+          : envProbeById()[e.id]?.ok === true
+            ? "in-use"
+            : envProbeById()[e.id] && envProbeById()[e.id].ok === false
+              ? "down"
+              : "standby",
+      record: e,
+    })),
+  ];
+  const query = envSearch().trim().toLowerCase();
+  const visibleHosts = allHosts.filter(
+    (h) =>
+      h.id === LOCAL_ENVIRONMENT_ID ||
+      !query ||
+      h.label.toLowerCase().includes(query) ||
+      (h.record ? formatSshTarget(h.record).toLowerCase().includes(query) : false),
+  );
+  const zoom = envZoom();
+  const appW = Math.round(136 * zoom);
+  const pillW = Math.round(82 * zoom);
+  const cardW = Math.round(164 * zoom);
+  const cardH = Math.round(56 * zoom);
+  const wire = Math.max(16, Math.round(72 * zoom));
+  const pillGap = Math.round(20 * zoom);
+  const padX = 16;
+  const padY = 20;
+  const rowPitch = cardH + Math.round(28 * zoom);
+  const rows = Math.max(1, visibleHosts.length);
+  const canvasH = padY * 2 + rows * cardH + (rows - 1) * (rowPitch - cardH);
+  const clientX = padX;
+  const pillX = clientX + appW + wire;
+  const railX = pillX + pillW + Math.round(pillGap / 2);
+  const cardX = pillX + pillW + pillGap + wire;
+  const rowCenterY = (i: number) => padY + i * rowPitch + cardH / 2;
+  const pillCenterY = rowCenterY(0);
+  const wireColor = (state: string) =>
+    state === "in-use"
+      ? token("success-foreground")
+      : state === "trying"
+        ? token("warning")
+        : token("muted-foreground");
+  const wireOpacity = (state: string) =>
+    state === "in-use" ? 1 : state === "standby" ? 0.6 : state === "trying" ? 0.7 : 0.4;
+  const renderEnvMap = () => {
+    const drawnLinks: { from: string; to: string; fromIdx: number; toIdx: number; health: PeerLinkHealth }[] = [];
+    {
+      const seenPairs = new Set<string>();
+      for (const sourceId of [LOCAL_ENVIRONMENT_ID, ...envs.map((e) => e.id)]) {
+        for (const link of props.peerLinks[sourceId] ?? []) {
+          if (!visibleHosts.some((h) => h.id === link.environmentId)) continue;
+          const pairKey = [sourceId, link.environmentId].sort().join("|");
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+          drawnLinks.push({
+            from: sourceId,
+            to: link.environmentId,
+            fromIdx: visibleHosts.findIndex((h) => h.id === sourceId),
+            toIdx: visibleHosts.findIndex((h) => h.id === link.environmentId),
+            health: peerHealthOf(link),
+          });
+        }
+      }
+    }
+    return (
+    <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
+      <View class="flex-row items-center gap-2 px-3 py-2 border-b border-border/60">
+        <View class="flex-1 flex-row items-center gap-2 rounded-md border border-border bg-background px-2 h-8">
+          <Icon name="search" size={14} color={mutedFg()} />
+          <Input
+            value={envSearch()}
+            onChange={(e) => envSearch.set(e.value)}
+            placeholder={t("Find a machine")}
+            accessibilityLabel={t("Find a machine")}
+            class="flex-1 text-sm text-foreground"
           />
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("This app")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow first label={t("Version")} description={(appInfo().name ?? "t1code-nsh") + " " + (appInfo().version ?? "")} />
-          <SettingRow label={t("Platform")} description={platform} />
+      <View
+        class="relative overflow-hidden"
+        style={{
+          height: canvasH,
+          backgroundColor: token("muted"),
+          opacity: 1,
+        }}
+      >
+        <View
+          class="absolute rounded-full"
+          style={{
+            left: clientX + appW,
+            top: pillCenterY - 1,
+            width: wire,
+            height: 2,
+            backgroundColor: token("success-foreground"),
+          }}
+        />
+        <View
+          class="absolute rounded-full"
+          style={{
+            left: pillX + pillW,
+            top: pillCenterY - 1,
+            width: railX - (pillX + pillW),
+            height: 2,
+            backgroundColor: token("muted-foreground"),
+            opacity: 0.6,
+          }}
+        />
+        {visibleHosts.length > 1 ? (
+          <View
+            class="absolute"
+            style={{
+              left: railX - 1,
+              top: pillCenterY,
+              width: 2,
+              height: rowCenterY(visibleHosts.length - 1) - pillCenterY,
+              backgroundColor: token("muted-foreground"),
+              opacity: 0.45,
+            }}
+          />
+        ) : null}
+        <View
+          class="absolute flex-row items-center justify-center gap-2 rounded-full border border-border bg-background px-3"
+          style={{ left: clientX, top: pillCenterY - Math.round((44 * zoom) / 2), width: appW, height: Math.round(44 * zoom) }}
+        >
+          <Icon name="monitor" size={14} color={mutedFg()} />
+          <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
+            {t("This app")}
+          </Text>
+        </View>
+        <View
+          class="absolute flex-row items-center justify-center rounded-full border bg-background px-2"
+          style={{
+            left: pillX,
+            top: pillCenterY - Math.round((18 * zoom) / 2),
+            width: pillW,
+            height: Math.max(18, Math.round(18 * zoom)),
+            borderColor: token("success-foreground"),
+          }}
+        >
+          <Text class="text-[11px] font-medium text-foreground" style={{ numberOfLines: 1 }}>
+            {t("This device")}
+          </Text>
+        </View>
+        {visibleHosts.map((h, i) => {
+          const cy = rowCenterY(i);
+          const isLocal = h.id === LOCAL_ENVIRONMENT_ID;
+          return (
+            <>
+              <View
+                class="absolute rounded-full"
+                style={{
+                  left: railX,
+                  top: cy - 1,
+                  width: Math.max(8, cardX - railX),
+                  height: 2,
+                  backgroundColor: wireColor(h.state),
+                  opacity: wireOpacity(h.state),
+                }}
+              />
+              <Button
+                class="absolute rounded-lg border border-border bg-background px-2.5 py-1.5 flex-row items-center gap-2 hover:bg-accent"
+                style={{ left: cardX, top: cy - cardH / 2, width: cardW, height: cardH }}
+                accessibilityLabel={h.label}
+                onPress={() => selectedEnvironmentId.set(h.id)}
+              >
+                <Icon name={isLocal ? "laptop" : "server"} size={16} color={mutedFg()} />
+                <View class="flex-1 min-w-0">
+                  <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                    {h.label}
+                  </Text>
+                  <View class="flex-row items-center gap-1.5">
+                    <View
+                      class="size-1.5 rounded-full"
+                      style={{ backgroundColor: wireColor(h.state), opacity: wireOpacity(h.state) }}
+                    />
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {h.sub}
+                    </Text>
+                  </View>
+                </View>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-full bg-primary"
+                  accessibilityLabel={t("Link")}
+                  onPress={() => openLinkDialog(h.id)}
+                >
+                  <Icon name="plus" size={13} color={token("primary-foreground")} />
+                </Button>
+              </Button>
+            </>
+          );
+        })}
+        {drawnLinks.map((l) => {
+          const y1 = rowCenterY(l.fromIdx);
+          const y2 = rowCenterY(l.toIdx);
+          const rail2X = cardX + cardW + 24;
+          const color =
+            l.health.kind === "reachable"
+              ? token("success-foreground")
+              : l.health.kind === "expired" || l.health.kind === "failing"
+                ? token("destructive")
+                : token("muted-foreground");
+          const op = l.health.kind === "reachable" ? 0.9 : 0.55;
+          return (
+            <>
+              <View
+                class="absolute rounded-full"
+                style={{ left: cardX + cardW, top: y1 - 1, width: rail2X - (cardX + cardW), height: 2, backgroundColor: color, opacity: op }}
+              />
+              <View
+                class="absolute"
+                style={{
+                  left: rail2X - 1,
+                  top: Math.min(y1, y2),
+                  width: 2,
+                  height: Math.abs(y2 - y1),
+                  backgroundColor: color,
+                  opacity: op,
+                }}
+              />
+              <View
+                class="absolute rounded-full"
+                style={{ left: cardX + cardW, top: y2 - 1, width: rail2X - (cardX + cardW), height: 2, backgroundColor: color, opacity: op }}
+              />
+            </>
+          );
+        })}
+        {visibleHosts.length === 0 ? (
+          <View class="absolute inset-0 items-center justify-center">
+            <Text class="text-sm text-muted-foreground">{t("No machine by that name")}</Text>
+          </View>
+        ) : null}
+      </View>
+      <View class="flex-row items-center justify-between gap-3 px-3 py-1 border-t border-border/60">
+        <View class="flex-row items-center gap-3">
+          <View class="flex-row items-center gap-1.5">
+            <View class="rounded-full" style={{ width: 18, height: 2, backgroundColor: token("success-foreground") }} />
+            <Text class="text-[11px] text-muted-foreground">{t("In use")}</Text>
+          </View>
+          <View class="flex-row items-center gap-1.5">
+            <View class="rounded-full" style={{ width: 18, height: 2, backgroundColor: token("muted-foreground"), opacity: 0.6 }} />
+            <Text class="text-[11px] text-muted-foreground">{t("Standby")}</Text>
+          </View>
+          <View class="flex-row items-center gap-1.5">
+            <View class="rounded-full" style={{ width: 18, height: 2, backgroundColor: token("muted-foreground"), opacity: 0.35 }} />
+            <Text class="text-[11px] text-muted-foreground">{t("Not connected")}</Text>
+          </View>
+        </View>
+        <View class="flex-row items-center gap-1 rounded-lg border border-border/60 bg-popover p-0.5">
+          <Button
+            class="size-7 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Zoom out")}
+            onPress={() => envZoom.set(Math.max(0.5, Math.round(envZoom() * 0.8 * 100) / 100))}
+          >
+            <Icon name="minus" size={14} />
+          </Button>
+          <Button
+            class="size-7 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Zoom in")}
+            onPress={() => envZoom.set(Math.min(1.75, Math.round(envZoom() * 1.25 * 100) / 100))}
+          >
+            <Icon name="plus" size={14} />
+          </Button>
+          <Button
+            class="size-7 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Fit the map to view")}
+            onPress={() => envZoom.set(1)}
+          >
+            <Icon name="maximize" size={14} />
+          </Button>
         </View>
       </View>
-      <Text class="text-xs text-muted-foreground">
-        {t("Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH.")}
-      </Text>
+      <View class="px-3 py-2 border-t border-border/60">
+        <Text class="text-sm text-muted-foreground">
+          {(1 + envs.length === 1 ? t("%{n} machine", { n: "1" }) : t("%{n} machines", { n: String(1 + envs.length) })) +
+            ", " +
+            (drawnLinks.length === 0
+              ? t("no links")
+              : drawnLinks.length === 1
+                ? t("%{n} link", { n: "1" })
+                : t("%{n} links", { n: String(drawnLinks.length) }))}
+        </Text>
+      </View>
+      {envs.length ? (
+        <View class="px-4 border-t border-border/60">
+          {envs.map((e, i) => envRow(e, i === 0))}
+        </View>
+      ) : null}
+    </View>
+    );
+  };
+  return (
+    <View class="gap-8">
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("This app")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+          <SettingRow
+            first
+            label={t("Local environment")}
+            description={t(
+              "Run agents on this computer. Turn off to use T3 Code only with remote environments.",
+            )}
+          >
+            <View class="flex-row justify-end">
+              <Switch
+                trackClass={SWITCH_TRACK}
+                thumbClass={SWITCH_THUMB}
+                checked={true}
+                disabled={true}
+                accessibilityLabel={t("Local environment")}
+                onChange={() => {}}
+              />
+            </View>
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="px-4 flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Environments")}</Text>
+          <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
+            <Button
+              class={`h-7 px-2.5 items-center justify-center rounded-md ${view === "map" ? "bg-card shadow-sm" : ""}`}
+              accessibilityLabel={t("Map")}
+              onPress={() => envView.set("map")}
+            >
+              <Text class={`text-xs ${view === "map" ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                {t("Map")}
+              </Text>
+            </Button>
+            <Button
+              class={`h-7 px-2.5 items-center justify-center rounded-md ${view === "list" ? "bg-card shadow-sm" : ""}`}
+              accessibilityLabel={t("List")}
+              onPress={() => envView.set("list")}
+            >
+              <Text class={`text-xs ${view === "list" ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                {t("List")}
+              </Text>
+            </Button>
+          </View>
+          <Button
+            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Add environment")}
+            onPress={() => openEnvEditor(null)}
+          >
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add environment")}</Text>
+          </Button>
+        </View>
+        {view === "map" ? renderEnvMap() : (
+          <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+            {envs.length === 0 ? (
+              <SettingRow
+                first
+                label={t("No remote environments yet.")}
+                description={t("Add an SSH machine to run agents there later.")}
+              />
+            ) : pinnedEnvs.length ? (
+              <>
+                <View class="py-1.5 bg-muted/20 -mx-4 px-4">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Pinned")}</Text>
+                </View>
+                {pinnedEnvs.map((e, i) => envRow(e, i === 0))}
+                <View class="py-1.5 bg-muted/20 -mx-4 px-4 border-t border-border/50">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("Other environments")}
+                  </Text>
+                </View>
+                {otherEnvs.map((e, i) => envRow(e, i === 0))}
+              </>
+            ) : (
+              envs.map((e, i) => envRow(e, i === 0))
+            )}
+          </View>
+        )}
+      </View>
+            {renderLinkedSections()}
+      {renderLoadBalancingSection()}
+      {renderPrSection()}
     </View>
   );
 };
-const renderAccess = () => (
-  <View class="gap-6">
-    <View class="gap-3">
-      <Text class="text-base font-semibold text-foreground">{t("Authorized clients")}</Text>
-      <View class="border border-border rounded-lg px-4">
-        <SettingRow
-          first
-          label={t("No pairing links or client sessions.")}
-          description={t("This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.")}
-        />
+
+const renderAccess = () => {
+  const opencodeProbe = diagProbes()["opencode"];
+  const envs = props.environments;
+  const selectedId = envs.some((e) => e.id === selectedEnvironmentId())
+    ? selectedEnvironmentId()
+    : LOCAL_ENVIRONMENT_ID;
+  const selected = envs.find((e) => e.id === selectedId) ?? null;
+  const selectedProbe = selected ? envProbeById()[selected.id] : undefined;
+  return (
+    <View class="gap-8">
+      <View class="px-4">
+        <View style={{ width: 288 }}>
+          <MiniSelect
+            value={selectedId}
+            options={[
+              { value: LOCAL_ENVIRONMENT_ID, label: t("This machine") },
+              ...envs.map((e) => ({ value: e.id, label: e.label })),
+            ]}
+            accessibilityLabel={t("Environment")}
+            onChange={(v) => selectedEnvironmentId.set(v)}
+          />
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">
+            {selected ? selected.label : t("This machine")}
+          </Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+          {selected ? (
+            <>
+              <SettingRow
+                first
+                label={t("Version")}
+                description={
+                  selectedProbe?.testing
+                    ? t("Testing connection")
+                    : selectedProbe && selectedProbe.ok !== null
+                      ? selectedProbe.ok
+                        ? t("Connected")
+                        : t("Connection failed: %{error}", { error: selectedProbe.detail })
+                      : t("Not connected")
+                }
+              >
+                <Button
+                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Test connection")}
+                  onPress={() => testEnvironment(selected)}
+                >
+                  <Text class="text-sm text-foreground">{t("Test connection")}</Text>
+                </Button>
+              </SettingRow>
+              <SettingRow
+                label={t("Connection")}
+                description={"SSH " + formatSshTarget(selected)}
+              />
+            </>
+          ) : (
+            <>
+              <SettingRow
+                first
+                label={t("Version")}
+                description={
+                  opencodeProbe
+                    ? opencodeProbe.path
+                      ? opencodeProbe.version
+                        ? "v" + opencodeProbe.version
+                        : ""
+                      : t("Not installed")
+                    : t("Checking\u2026")
+                }
+              >
+                <Button
+                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Refresh")}
+                  onPress={() => {
+                    diagLoaded.set(false);
+                    void loadDiagnostics();
+                  }}
+                >
+                  <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+                </Button>
+              </SettingRow>
+              <SettingRow
+                label={t("Network access")}
+                description={t(
+                  "Loopback only. NSH agents run on this machine; nothing remote can connect.",
+                )}
+              />
+            </>
+          )}
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("Authorized clients")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+          <SettingRow
+            first
+            label={t("No pairing links or client sessions.")}
+            description={t("This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.")}
+          />
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("T3 Connect devices")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+          <SettingRow
+            first
+            label={t("No device has connected through T3 Connect yet.")}
+            description={t("Connect-device approvals need a T3 server, which NSH does not run.")}
+          />
+        </View>
       </View>
     </View>
-    <View class="gap-3">
-      <Text class="text-base font-semibold text-foreground">{t("T3 Connect devices")}</Text>
-      <View class="border border-border rounded-lg px-4">
-        <SettingRow
-          first
-          label={t("No device has connected through T3 Connect yet.")}
-          description={t("Connect-device approvals need a T3 server, which NSH does not run.")}
-        />
-      </View>
-    </View>
-  </View>
-);
+  );
+};
+
 const renderBots = () => {
   const closeCreate = () => {
     createBotOpen.set(false);
@@ -5581,9 +7037,9 @@ const renderThreads = () => {
             resetLabel={t("Reset add project base directory to default")}
           >
             <DraftInput
-              value={td().addProjectBaseDirectory}
+              value={tdMixed("addProjectBaseDirectory") ? "" : td().addProjectBaseDirectory}
               onChange={(v) => setTd({ addProjectBaseDirectory: v })}
-              placeholder="~/"
+              placeholder={tdMixed("addProjectBaseDirectory") ? t("Mixed") : "~/"}
               accessibilityLabel={t("Add project base directory")}
             />
           </SettingRow>
@@ -5595,8 +7051,9 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset clone into host folders to default")}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={td().ghqCloneLayout}
+              mixed={tdMixed("ghqCloneLayout")}
               label={t("Clone into host folders")}
               onChange={(v) => setTd({ ghqCloneLayout: v })}
             />
@@ -5611,20 +7068,29 @@ const renderThreads = () => {
           <SettingRow
             first
             label={t("Model")}
-            description={t("Default model for new threads. Projects can override it.")}
+            description={
+              props.settingsScopeProject !== ""
+                ? t("Model for new threads in this project.")
+                : t("Default model for new threads. Projects can override it.")
+            }
             onReset={
               td().model !== null ? () => setTd({ model: null }) : undefined
             }
             resetLabel={t("Reset default model to default")}
           >
-            <ModelSelect
-              catalog={props.catalog}
-              value={td().model}
-              noneLabel={t("App default")}
-              accessibilityLabel={t("Model")}
-              onChange={(sel) => setTd({ model: sel })}
-            />
+            {tdMixed("model") ? (
+              <MixedSelectBox label={t("Model")} />
+            ) : (
+              <ModelSelect
+                catalog={props.catalog}
+                value={td().model}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Model")}
+                onChange={(sel) => setTd({ model: sel })}
+              />
+            )}
           </SettingRow>
+          {props.settingsScopeProject !== "" ? null : (
           <SettingRow
             label={t("Fallback model")}
             description={t(
@@ -5635,23 +7101,35 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset fallback model to default")}
           >
-            <ModelSelect
-              catalog={props.catalog}
-              value={td().fallbackModel}
-              noneLabel={t("None")}
-              accessibilityLabel={t("Fallback model")}
-              onChange={(sel) => setTd({ fallbackModel: sel })}
-            />
+            {tdMixed("fallbackModel") ? (
+              <MixedSelectBox label={t("Fallback model")} />
+            ) : (
+              <ModelSelect
+                catalog={props.catalog}
+                value={td().fallbackModel}
+                noneLabel={t("None")}
+                accessibilityLabel={t("Fallback model")}
+                onChange={(sel) => setTd({ fallbackModel: sel })}
+              />
+            )}
           </SettingRow>
+          )}
           <SettingRow
             label={t("Permissions")}
-            description={t("Default permissions for new threads. Projects can override them.")}
+            description={
+              props.settingsScopeProject !== ""
+                ? t("Permissions for new threads in this project.")
+                : t("Default permissions for new threads. Projects can override them.")
+            }
             controlWidth={160}
             onReset={
               td().permissionMode !== "full" ? () => setTd({ permissionMode: "full" }) : undefined
             }
             resetLabel={t("Reset default permissions to default")}
           >
+            {tdMixed("permissionMode") ? (
+              <MixedSelectBox label={t("Default permissions")} />
+            ) : (
             <MiniSelect
               value={td().permissionMode}
               options={(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
@@ -5661,18 +7139,24 @@ const renderThreads = () => {
               accessibilityLabel={t("Default permissions")}
               onChange={(v) => setTd({ permissionMode: v as PermissionMode })}
             />
+            )}
           </SettingRow>
           <SettingRow
             label={t("Workspace")}
-            description={t(
-              "Where new threads start. Projects and their t3.json can override it.",
-            )}
+            description={
+              props.settingsScopeProject !== ""
+                ? t("Where new threads in this project start.")
+                : t("Where new threads start. Projects and their t3.json can override it.")
+            }
             controlWidth={160}
             onReset={
               td().envMode !== "local" ? () => setTd({ envMode: "local" }) : undefined
             }
             resetLabel={t("Reset default workspace to default")}
           >
+            {tdMixed("envMode") ? (
+              <MixedSelectBox label={t("Default workspace")} />
+            ) : (
             <MiniSelect
               value={td().envMode}
               options={[
@@ -5682,6 +7166,7 @@ const renderThreads = () => {
               accessibilityLabel={t("Default workspace")}
               onChange={(v) => setTd({ envMode: v === "worktree" ? "worktree" : "local" })}
             />
+            )}
           </SettingRow>
         </View>
       </View>
@@ -5697,7 +7182,7 @@ const renderThreads = () => {
               "Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.",
             )}
             onReset={
-              !sameSnoozePresets(td().snoozePresets)
+              !sameSnoozePresets(td().snoozePresets) || tdMixed("snoozePresets")
                 ? () =>
                     setTd({
                       snoozePresets: DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p })),
@@ -5843,8 +7328,9 @@ const renderThreads = () => {
               "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={td().autoResumeLimitedThreads}
+              mixed={tdMixed("autoResumeLimitedThreads")}
               label={t("Resume after usage limits")}
               onChange={(v) => setTd({ autoResumeLimitedThreads: v })}
             />
@@ -5855,8 +7341,9 @@ const renderThreads = () => {
               "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={td().snoozeLimitedThreads}
+              mixed={tdMixed("snoozeLimitedThreads")}
               label={t("Snooze until limits reset")}
               onChange={(v) => setTd({ snoozeLimitedThreads: v })}
             />
@@ -5881,8 +7368,9 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset auto-settle on merge to default")}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={td().sidebarAutoSettleOnMerge}
+              mixed={tdMixed("sidebarAutoSettleOnMerge")}
               label={t("Auto-settle merged threads")}
               onChange={(v) => setTd({ sidebarAutoSettleOnMerge: v })}
             />
@@ -5897,8 +7385,9 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset auto-settle to default")}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={td().sidebarAutoSettleAfterDays !== null}
+              mixed={tdMixed("sidebarAutoSettleAfterDays")}
               label={t("Auto-settle inactive threads")}
               onChange={(v) => setTd({ sidebarAutoSettleAfterDays: v ? 7 : null })}
             />
@@ -5910,7 +7399,8 @@ const renderThreads = () => {
               controlWidth={96}
             >
               <DraftInput
-                value={String(td().sidebarAutoSettleAfterDays)}
+                value={tdMixed("sidebarAutoSettleAfterDays") ? "" : String(td().sidebarAutoSettleAfterDays)}
+                placeholder={tdMixed("sidebarAutoSettleAfterDays") ? t("Mixed") : undefined}
                 onChange={(v) => {
                   const n = Number(v);
                   if (Number.isInteger(n) && n >= 1 && n <= 90) {
@@ -5928,8 +7418,9 @@ const renderThreads = () => {
                 "Inactivity does not settle threads with a pull request. Merge and close still do.",
               )}
             >
-              <SettingsSwitch
+              <ScopedSettingsSwitch
                 checked={td().sidebarAutoSettleKeepPullRequests}
+                mixed={tdMixed("sidebarAutoSettleKeepPullRequests")}
                 label={t("Keep threads with a PR")}
                 onChange={(v) => setTd({ sidebarAutoSettleKeepPullRequests: v })}
               />
@@ -5955,13 +7446,17 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset text generation model to default")}
           >
-            <ModelSelect
-              catalog={props.catalog}
-              value={td().textGenerationModel}
-              noneLabel={t("App default")}
-              accessibilityLabel={t("Text generation model")}
-              onChange={(sel) => setTd({ textGenerationModel: sel })}
-            />
+            {tdMixed("textGenerationModel") ? (
+              <MixedSelectBox label={t("Text generation model")} />
+            ) : (
+              <ModelSelect
+                catalog={props.catalog}
+                value={td().textGenerationModel}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Text generation model")}
+                onChange={(sel) => setTd({ textGenerationModel: sel })}
+              />
+            )}
           </SettingRow>
           <AdvancedSettings>
             <SettingRow
@@ -5974,9 +7469,13 @@ const renderThreads = () => {
               preview={
                 <View class="mt-3 pb-3.5" style={{ maxWidth: 672 }}>
                   <DraftMultilineInput
-                    value={td().titleInstructions}
+                    value={tdMixed("titleInstructions") ? "" : td().titleInstructions}
                     onChange={(v) => setTd({ titleInstructions: v })}
-                    placeholder={t("Keep titles to a few words. Lead with the main subject.")}
+                    placeholder={
+                      tdMixed("titleInstructions")
+                        ? t("Mixed. Enter instructions to apply to all selected targets.")
+                        : t("Keep titles to a few words. Lead with the main subject.")
+                    }
                     accessibilityLabel={t("Thread title instructions")}
                   />
                 </View>
@@ -5997,6 +7496,9 @@ const renderThreads = () => {
               }
               resetLabel={t("Reset response streaming to default")}
             >
+              {tdMixed("responseStreamingMode") ? (
+                <MixedSelectBox label={t("Response streaming")} />
+              ) : (
               <MiniSelect
                 value={td().responseStreamingMode}
                 options={[
@@ -6008,6 +7510,7 @@ const renderThreads = () => {
                   setTd({ responseStreamingMode: v === "turn" ? "turn" : "paragraph" })
                 }
               />
+              )}
             </SettingRow>
           </AdvancedSettings>
         </View>
@@ -6135,8 +7638,9 @@ const renderSourceControl = () => {
                 label={sp.label}
                 description={status || sp.bin || ""}
               >
-                <SettingsSwitch
+                <ScopedSettingsSwitch
                   checked={isSourceControlProviderOffered(props.sourceControl.offeredProviders, sp.kind)}
+                  mixed={props.settingsMixed["sourceControl.offeredProviders"] === true}
                   label={sp.label}
                   onChange={(v) =>
                     setSc({ offeredProviders: { ...props.sourceControl.offeredProviders, [sp.kind]: v } })
@@ -6157,6 +7661,9 @@ const renderSourceControl = () => {
             label={t("Commit and pull request writing")}
             description={styleDesc}
           >
+            {props.settingsMixed["sourceControl.writingStyleMode"] ? (
+              <MixedSelectBox label={t("Commit and pull request writing")} />
+            ) : (
             <MiniSelect
               value={props.sourceControl.writingStyleMode}
               options={[
@@ -6172,6 +7679,7 @@ const renderSourceControl = () => {
                 })
               }
             />
+            )}
           </SettingRow>
           {props.sourceControl.writingStyleMode === "custom" ? (
             <SettingRow
@@ -6181,10 +7689,10 @@ const renderSourceControl = () => {
               )}
             >
                             <DraftInput
-                value={props.sourceControl.writingStyleCustom}
+                value={props.settingsMixed["sourceControl.writingStyleCustom"] ? "" : props.sourceControl.writingStyleCustom}
+                placeholder={props.settingsMixed["sourceControl.writingStyleCustom"] ? t("Mixed") : t("Write the instructions each selected environment should use.")}
                 onChange={(v) => setSc({ writingStyleCustom: v })}
                 accessibilityLabel={t("Custom instructions")}
-                placeholder={t("Write the instructions each selected environment should use.")}
               />
             </SettingRow>
           ) : null}
@@ -6194,8 +7702,9 @@ const renderSourceControl = () => {
               "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.sourceControl.reviewGuidesEnabled}
+              mixed={props.settingsMixed["sourceControl.reviewGuidesEnabled"] === true}
               label={t("Review guides")}
               onChange={(v) => setSc({ reviewGuidesEnabled: v })}
             />
@@ -6206,8 +7715,9 @@ const renderSourceControl = () => {
               "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.sourceControl.reviewGuideModel !== null}
+              mixed={props.settingsMixed["sourceControl.reviewGuideModel"] === true}
               label={t("Use a separate review guide model")}
               onChange={(v) => setSc({ reviewGuideModel: v ? firstSelection() : null })}
             />
@@ -6217,12 +7727,16 @@ const renderSourceControl = () => {
               label={t("Review guide model")}
               description={t("Model that writes pull request review guides.")}
             >
+              {props.settingsMixed["sourceControl.reviewGuideModel"] ? (
+                <MixedSelectBox label={t("Review guide model")} />
+              ) : (
               <ModelSelect
                 catalog={props.catalog}
                 value={props.sourceControl.reviewGuideModel}
                 accessibilityLabel={t("Review guide model")}
                 onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
               />
+              )}
             </SettingRow>
           ) : null}
           {props.sourceControl.reviewGuidesEnabled ? (
@@ -6233,7 +7747,8 @@ const renderSourceControl = () => {
               )}
             >
                             <DraftInput
-                value={props.sourceControl.reviewGuideInstructions}
+                value={props.settingsMixed["sourceControl.reviewGuideInstructions"] ? "" : props.sourceControl.reviewGuideInstructions}
+                placeholder={props.settingsMixed["sourceControl.reviewGuideInstructions"] ? t("Mixed") : undefined}
                 onChange={(v) => setSc({ reviewGuideInstructions: v })}
                 accessibilityLabel={t("Review guide instructions")}
               />
@@ -6243,8 +7758,9 @@ const renderSourceControl = () => {
             label={t("Follow pull request templates")}
             description={t("Use the repository's pull request template when it has one.")}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.sourceControl.followChangeRequestTemplates}
+              mixed={props.settingsMixed["sourceControl.followChangeRequestTemplates"] === true}
               label={t("Follow pull request templates")}
               onChange={(v) => setSc({ followChangeRequestTemplates: v })}
             />
@@ -6255,8 +7771,9 @@ const renderSourceControl = () => {
               "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.sourceControl.writerModel !== null}
+              mixed={props.settingsMixed["sourceControl.writerModel"] === true}
               label={t("Use a separate source control writer model")}
               onChange={(v) => setSc({ writerModel: v ? firstSelection() : null })}
             />
@@ -6266,12 +7783,16 @@ const renderSourceControl = () => {
               label={t("Source control writer model")}
               description={t("Model for commit messages, pull request text, and branch names.")}
             >
+              {props.settingsMixed["sourceControl.writerModel"] ? (
+                <MixedSelectBox label={t("Source control writer model")} />
+              ) : (
               <ModelSelect
                 catalog={props.catalog}
                 value={props.sourceControl.writerModel}
                 accessibilityLabel={t("Source control writer model")}
                 onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
               />
+              )}
             </SettingRow>
           ) : null}
         </View>
@@ -6299,10 +7820,10 @@ const renderWorktrees = () => {
             )}
           >
                         <DraftInput
-              value={props.worktree.worktreesDirectory}
+              value={props.settingsMixed["worktree.worktreesDirectory"] ? "" : props.worktree.worktreesDirectory}
               onChange={(v) => setWt({ worktreesDirectory: v })}
               accessibilityLabel={t("Worktree location")}
-              placeholder={t("Default")}
+              placeholder={props.settingsMixed["worktree.worktreesDirectory"] ? t("Mixed") : t("Default")}
             />
           </SettingRow>
           <SettingRow
@@ -6311,8 +7832,9 @@ const renderWorktrees = () => {
               "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
             )}
           >
-            <SettingsSwitch
+            <ScopedSettingsSwitch
               checked={props.worktree.startFromOrigin}
+              mixed={props.settingsMixed["worktree.startFromOrigin"] === true}
               label={t("Start new worktrees from remote by default")}
               onChange={(v) => setWt({ startFromOrigin: v })}
             />
@@ -6323,6 +7845,9 @@ const renderWorktrees = () => {
               "How new worktrees populate git submodules. Projects and their t3.json can override it.",
             )}
           >
+            {props.settingsMixed["worktree.submodules"] ? (
+              <MixedSelectBox label={t("Worktree submodules")} />
+            ) : (
             <MiniSelect
               value={props.worktree.submodules ?? "__inherit"}
               options={submodulesOptions(true)}
@@ -6334,6 +7859,7 @@ const renderWorktrees = () => {
                 })
               }
             />
+            )}
           </SettingRow>
         </View>
       </View>
@@ -6351,6 +7877,9 @@ const renderWorktrees = () => {
                 : t("Choose how new worktree branches are named from your first message.")
             }
           >
+            {props.settingsMixed["worktree.branchNamingMode"] ? (
+              <MixedSelectBox label={t("Worktree branch naming")} />
+            ) : (
             <MiniSelect
               value={props.worktree.branchNamingMode}
               options={[
@@ -6366,6 +7895,7 @@ const renderWorktrees = () => {
                 })
               }
             />
+            )}
           </SettingRow>
           {props.worktree.branchNamingMode === "static" ? (
             <SettingRow
@@ -6375,10 +7905,10 @@ const renderWorktrees = () => {
               )}
             >
                             <DraftInput
-                value={props.worktree.branchNamePrefix}
+                value={props.settingsMixed["worktree.branchNamePrefix"] ? "" : props.worktree.branchNamePrefix}
+                placeholder={props.settingsMixed["worktree.branchNamePrefix"] ? t("Mixed") : t("No prefix")}
                 onChange={(v) => setWt({ branchNamePrefix: v })}
                 accessibilityLabel={t("Branch prefix")}
-                placeholder={t("No prefix")}
               />
             </SettingRow>
           ) : null}
@@ -6390,10 +7920,10 @@ const renderWorktrees = () => {
               )}
             >
                             <DraftInput
-                value={props.worktree.branchNameInstructions}
+                value={props.settingsMixed["worktree.branchNameInstructions"] ? "" : props.worktree.branchNameInstructions}
+                placeholder={props.settingsMixed["worktree.branchNameInstructions"] ? t("Mixed") : t("Use julius/ followed by the issue ID and a short description.")}
                 onChange={(v) => setWt({ branchNameInstructions: v })}
                 accessibilityLabel={t("Branch naming instructions")}
-                placeholder={t("Use julius/ followed by the issue ID and a short description.")}
               />
             </SettingRow>
           ) : null}
@@ -6401,7 +7931,19 @@ const renderWorktrees = () => {
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Cleanup")}</Text>
-        {cleanupRows(props.worktree.cleanup, (patch) => setWt({ cleanup: { ...props.worktree.cleanup, ...patch } }), true)}
+        {props.settingsMixed["worktree.cleanup"] ? (
+          <View class="border border-border rounded-lg px-4">
+            <SettingRow
+              first
+              label={t("Cleanup rules")}
+              description={t("Cleanup rules differ across environments.")}
+            >
+              <MixedSelectBox label={t("Cleanup rules")} />
+            </SettingRow>
+          </View>
+        ) : (
+          cleanupRows(props.worktree.cleanup, (patch) => setWt({ cleanup: { ...props.worktree.cleanup, ...patch } }), true)
+        )}
       </View>
       <Text class="text-xs text-muted-foreground">
         {t(
@@ -6427,6 +7969,12 @@ const actionPreviewUrlDraft = signal("");
 const actionAutoPreviewDraft = signal(false);
 const actionShortcutDraft = signal("");
 const actionDraftError = signal<string | null>(null);
+const projAddOpen = signal(false);
+const projPathDraft = signal("");
+const projNameDraft = signal("");
+const projEnvDraft = signal<string>(LOCAL_ENVIRONMENT_ID);
+const projAddError = signal("");
+const projRemoteList = signal<{ loading: boolean; error: string; dir: string; entries: RemoteDirEntry[] }>({ loading: false, error: "", dir: "", entries: [] });
 const t3ScriptsByProject = signal<Record<string, Omit<ProjectAction, "id">[]>>({});
 const scProbes = signal<Record<string, ProviderProbe>>({});
 effect(() => {
@@ -6434,7 +7982,11 @@ effect(() => {
   const target = props.projects.find((p) => p.id === projId());
   if (!target || !target.path || target.id in t3ScriptsByProject()) return;
   const targetId = target.id;
-  void loadT3ProjectScripts(target.path)
+  const t3Env =
+    target.envId && target.envId !== LOCAL_ENVIRONMENT_ID
+      ? props.environments.find((e) => e.id === target.envId)
+      : undefined;
+  void loadT3ProjectScripts(target.path, t3Env)
     .then((scripts) => {
       t3ScriptsByProject.set({ ...t3ScriptsByProject(), [targetId]: scripts });
     })
@@ -6856,6 +8408,14 @@ const renderProjects = () => {
             </MenuItem>
           ))}
         </Menu>
+        <Button
+          class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+          accessibilityLabel={t("Add project")}
+          onPress={() => openAddProjectDialog()}
+        >
+          <Icon name="plus" size={14} />
+          <Text class="text-sm text-foreground">{t("Add project")}</Text>
+        </Button>
       </View>
       {selectedProject() === null ? (
         <View class="gap-6">
@@ -7142,6 +8702,7 @@ const renderProjects = () => {
               <Icon name="x" size={16} />
             </Button>
       </View>
+              {renderScopeSentence()}
       <Scroll class="flex-1">
         <View class="w-full max-w-[896px] self-center px-6 pt-6 pb-12 gap-6">
           {section() === "general" ? (
@@ -10752,6 +12313,441 @@ const renderProjects = () => {
           </>
         </SettingsModalDialog>
       ) : null}
+      {envEdit() !== null ? (
+        <SettingsModalDialog
+          testID="environment-editor-dialog"
+          title={envEdit()?.id ? t("Edit environment") : t("Add environment")}
+          width={480}
+          onClose={() => envEdit.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => envEdit.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => saveEnvEditor()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={envLabel()}
+                onChange={(v) => envLabel.set(v)}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Target")}</Text>
+              <DraftInput
+                value={envTarget()}
+                onChange={(v) => envTarget.set(v)}
+                placeholder={t("user@host or SSH alias")}
+                accessibilityLabel={t("Target")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Identity file")}</Text>
+              <DraftInput
+                value={envIdentityFile()}
+                onChange={(v) => envIdentityFile.set(v)}
+                placeholder={t("SSH config default")}
+                accessibilityLabel={t("Identity file")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Port")}</Text>
+              <DraftInput
+                value={envPort()}
+                onChange={(v) => envPort.set(v)}
+                placeholder={t("Default")}
+                accessibilityLabel={t("Port")}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Test connection")}
+                onPress={() => testEnvDraft()}
+              >
+                <Text class="text-sm text-foreground">{t("Test connection")}</Text>
+              </Button>
+              <Text class="text-xs text-muted-foreground">
+                {envDraftProbe().testing ? t("Testing connection") : envDraftProbe().detail}
+              </Text>
+            </View>
+            {envError() ? (
+              <Text class="text-xs text-red-600">{envError()}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {projAddOpen() ? (
+        <SettingsModalDialog
+          testID="add-project-dialog"
+          title={t("Add project")}
+          width={480}
+          onClose={() => projAddOpen.set(false)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => projAddOpen.set(false)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Add project")}
+                onPress={() => saveAddProject()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Add project")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Environment")}</Text>
+              <MiniSelect
+                value={projEnvDraft()}
+                options={[
+                  { value: LOCAL_ENVIRONMENT_ID, label: t("This machine") },
+                  ...props.environments
+                    .filter((e) => e.enabled)
+                    .map((e) => ({ value: e.id, label: e.label })),
+                ]}
+                accessibilityLabel={t("Environment")}
+                onChange={(v) => projEnvDraft.set(v)}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Path")}</Text>
+              <DraftInput
+                value={projPathDraft()}
+                onChange={(v) => projPathDraft.set(v)}
+                placeholder="~/workspace/my-project"
+                accessibilityLabel={t("Path")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={projNameDraft()}
+                onChange={(v) => projNameDraft.set(v)}
+                placeholder={t("Optional")}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            {selectedAddEnv() ? (
+              <View class="gap-1">
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Browse")}
+                    onPress={() => browseRemoteParent()}
+                  >
+                    <Text class="text-sm text-foreground">{t("Browse")}</Text>
+                  </Button>
+                  <Text class="text-xs text-muted-foreground">
+                    {projRemoteList().loading
+                      ? t("Checking\u2026")
+                      : projRemoteList().dir
+                        ? projRemoteList().dir
+                        : ""}
+                  </Text>
+                </View>
+                {projRemoteList().error ? (
+                  <Text class="text-xs text-red-600">{projRemoteList().error}</Text>
+                ) : null}
+                {projRemoteList().entries.map((entry) => (
+                  <Button
+                    class="h-8 px-2 flex-row items-center gap-2 rounded-md hover:bg-accent"
+                    accessibilityLabel={entry.name}
+                    onPress={() => {
+                      if (!entry.isDir) return;
+                      const dir = projRemoteList().dir;
+                      projPathDraft.set(dir.endsWith("/") ? dir + entry.name : dir + "/" + entry.name);
+                    }}
+                  >
+                    <Icon name={entry.isDir ? "folder" : "file-text"} size={14} />
+                    <Text class="text-sm text-foreground">{entry.name}</Text>
+                  </Button>
+                ))}
+              </View>
+            ) : null}
+            {projAddError() ? (
+              <Text class="text-xs text-red-600">{projAddError()}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {linkDialog() !== null ? (
+        <SettingsModalDialog
+          testID="link-environment-dialog"
+          title={
+            linkChoice() === "__another__" || linkChoice() === ""
+              ? t("Link %{label} to another machine", { label: envLabelOf(linkDialog()!.sourceId) })
+              : t("Link %{source} to %{target}", {
+                  source: envLabelOf(linkDialog()!.sourceId),
+                  target: envLabelOf(linkChoice()),
+                })
+          }
+          width={480}
+          onClose={() => linkDialog.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => linkDialog.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 flex-row items-center justify-center gap-1.5 rounded-md bg-primary"
+                accessibilityLabel={t("Link")}
+                disabled={linkBusy()}
+                onPress={() => void submitLinkDialog()}
+              >
+                <Icon name="plus" size={14} color={token("primary-foreground")} />
+                <Text class="text-sm text-primary-foreground">{t("Link")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Machine")}</Text>
+              <MiniSelect
+                value={linkChoice()}
+                options={[
+                  ...(linkDialog()!.sourceId !== LOCAL_ENVIRONMENT_ID
+                    ? [{ value: LOCAL_ENVIRONMENT_ID, label: t("This machine") }]
+                    : []),
+                  ...props.environments
+                    .filter((e) => e.id !== linkDialog()!.sourceId)
+                    .map((e) => ({ value: e.id, label: e.label })),
+                  { value: "__another__", label: t("Another address…") },
+                ]}
+                accessibilityLabel={t("Machine")}
+                onChange={(v) => linkChoice.set(v)}
+              />
+            </View>
+            {linkChoice() === "__another__" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Address")}</Text>
+                  <DraftInput
+                    value={linkAddress()}
+                    onChange={(v) => linkAddress.set(v)}
+                    placeholder={t("user@host or SSH alias")}
+                    accessibilityLabel={t("Address")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+                  <DraftInput
+                    value={linkLabelDraft()}
+                    onChange={(v) => linkLabelDraft.set(v)}
+                    placeholder={t("Optional")}
+                    accessibilityLabel={t("Name")}
+                  />
+                </View>
+              </>
+            ) : null}
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("What agents here may do there")}
+              </Text>
+              <MiniSelect
+                value={linkAccessState()}
+                options={(Object.keys(PEER_ACCESS_META) as PeerLinkAccess[]).map((a) => ({
+                  value: a,
+                  label: t(PEER_ACCESS_META[a].label),
+                }))}
+                accessibilityLabel={t("What agents here may do there")}
+                onChange={(v) => linkAccessState.set(v as PeerLinkAccess)}
+              />
+              <Text class="text-xs text-muted-foreground">
+                {t(PEER_ACCESS_META[linkAccessState()].description) +
+                  " " +
+                  t(
+                    "An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.",
+                  )}
+              </Text>
+            </View>
+            {linkChoice() !== "__another__" && linkChoice() !== "" ? (
+              <View class="flex-row items-start gap-2.5">
+                <View class="flex-1 min-w-0">
+                  <Text class="text-sm font-medium text-foreground">
+                    {t("Also link %{target} back to %{source}", {
+                      target: envLabelOf(linkChoice()),
+                      source: envLabelOf(linkDialog()!.sourceId),
+                    })}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {t("Agents on %{target} can then work on %{source} too.", {
+                      target: envLabelOf(linkChoice()),
+                      source: envLabelOf(linkDialog()!.sourceId),
+                    })}
+                  </Text>
+                </View>
+                <SettingsSwitch
+                  checked={linkAlsoBack()}
+                  label={t("Also link %{target} back to %{source}", {
+                    target: envLabelOf(linkChoice()),
+                    source: envLabelOf(linkDialog()!.sourceId),
+                  })}
+                  onChange={(v) => linkAlsoBack.set(v)}
+                />
+              </View>
+            ) : null}
+            {linkError() ? (
+              <Text class="text-xs text-red-600">{linkError()}</Text>
+            ) : null}
+            {linkBusy() ? (
+              <Text class="text-xs text-muted-foreground">{t("Checking\u2026")}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+                  {linkSeveralSource() !== null ? (
+        <SettingsModalDialog
+          testID="link-several-dialog"
+          title={t("Link several machines from %{source}", {
+            source: envLabelOf(linkSeveralSource()!),
+          })}
+          description={t(
+            "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
+          )}
+          width={480}
+          onClose={() => linkSeveralSource.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => linkSeveralSource.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 flex-row items-center justify-center gap-1.5 rounded-md bg-primary"
+                accessibilityLabel={t("Link")}
+                disabled={severalBusy()}
+                onPress={() => void submitLinkSeveral()}
+              >
+                <Icon name="plus" size={14} color={token("primary-foreground")} />
+                <Text class="text-sm text-primary-foreground">{t("Link")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("What agents here may do there")}
+              </Text>
+              <MiniSelect
+                value={severalAccess()}
+                options={(Object.keys(PEER_ACCESS_META) as PeerLinkAccess[]).map((a) => ({
+                  value: a,
+                  label: t(PEER_ACCESS_META[a].label),
+                }))}
+                accessibilityLabel={t("What agents here may do there")}
+                onChange={(v) => severalAccess.set(v as PeerLinkAccess)}
+              />
+              <Text class="text-xs text-muted-foreground">
+                {t(PEER_ACCESS_META[severalAccess()].description)}
+              </Text>
+            </View>
+            {[
+              ...(linkSeveralSource() !== LOCAL_ENVIRONMENT_ID
+                ? [{ id: LOCAL_ENVIRONMENT_ID, label: t("This machine"), sub: t("This machine") }]
+                : []),
+              ...props.environments
+                .filter((e) => e.id !== linkSeveralSource())
+                .map((e) => ({ id: e.id, label: e.label, sub: "SSH " + formatSshTarget(e) })),
+            ].map((m) => {
+              const already =
+                (props.peerLinks[linkSeveralSource()!] ?? []).some(
+                  (l) => l.environmentId === m.id,
+                );
+              return (
+                <View class="flex-row items-center gap-3 py-1.5">
+                  <Icon name={m.id === LOCAL_ENVIRONMENT_ID ? "laptop" : "server"} size={16} color={mutedFg()} />
+                  <View class="flex-1 min-w-0">
+                    <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
+                      {m.label}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {already ? t("Already linked") : m.sub}
+                    </Text>
+                  </View>
+                  <SettingsSwitch
+                    checked={already || severalSelected()[m.id] === true}
+                    label={m.label}
+                    onChange={(v) => {
+                      if (already) return;
+                      severalSelected.set({ ...severalSelected(), [m.id]: v });
+                    }}
+                  />
+                </View>
+              );
+            })}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+            {forgetTarget() !== null ? (
+        <SettingsModalDialog
+          testID="forget-link-dialog"
+          title={t("Forget %{label}?", { label: forgetTarget()!.link.label })}
+          description={t(
+            "Agents here stop working there, and their session on %{label} ends too if it answers.",
+            { label: forgetTarget()!.link.label },
+          )}
+          width={480}
+          onClose={() => forgetTarget.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => forgetTarget.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                accessibilityLabel={t("Forget")}
+                onPress={() => {
+                  props.onUnlinkEnvironment(
+                    forgetTarget()!.sourceId,
+                    forgetTarget()!.link.environmentId,
+                  );
+                  forgetTarget.set(null);
+                }}
+              >
+                <Text class="text-sm text-white">{t("Forget")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <View />
+        </SettingsModalDialog>
+      ) : null}
       {taskFormOpen() ? (
         <SettingsModalDialog
           testID="task-editor-dialog"
@@ -11052,6 +13048,19 @@ function SettingsContentZh(props: SettingsContentProps) {
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
           deviceHosts={props.deviceHosts}
+          environments={props.environments}
+          onUpsertEnvironment={props.onUpsertEnvironment}
+          onDeleteEnvironment={props.onDeleteEnvironment}
+          onAddUserProject={props.onAddUserProject}
+          envSettings={props.envSettings}
+          onEnvSettingsChange={props.onEnvSettingsChange}
+          settingsScopeEnv={props.settingsScopeEnv}
+          settingsScopeProject={props.settingsScopeProject}
+          onSettingsScopeChange={props.onSettingsScopeChange}
+          settingsMixed={props.settingsMixed}
+          peerLinks={props.peerLinks}
+          onLinkEnvironment={props.onLinkEnvironment}
+          onUnlinkEnvironment={props.onUnlinkEnvironment}
           onUpsertDeviceHost={props.onUpsertDeviceHost}
           onDeleteDeviceHost={props.onDeleteDeviceHost}
           onProbeSshHost={props.onProbeSshHost}
@@ -11128,6 +13137,19 @@ function SettingsContentEn(props: SettingsContentProps) {
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
           deviceHosts={props.deviceHosts}
+          environments={props.environments}
+          onUpsertEnvironment={props.onUpsertEnvironment}
+          onDeleteEnvironment={props.onDeleteEnvironment}
+          onAddUserProject={props.onAddUserProject}
+          envSettings={props.envSettings}
+          onEnvSettingsChange={props.onEnvSettingsChange}
+          settingsScopeEnv={props.settingsScopeEnv}
+          settingsScopeProject={props.settingsScopeProject}
+          onSettingsScopeChange={props.onSettingsScopeChange}
+          settingsMixed={props.settingsMixed}
+          peerLinks={props.peerLinks}
+          onLinkEnvironment={props.onLinkEnvironment}
+          onUnlinkEnvironment={props.onUnlinkEnvironment}
           onUpsertDeviceHost={props.onUpsertDeviceHost}
           onDeleteDeviceHost={props.onDeleteDeviceHost}
           onProbeSshHost={props.onProbeSshHost}

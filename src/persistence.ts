@@ -283,7 +283,12 @@ export interface GeneralSettings {
   diffIgnoreWhitespace: boolean;
   diffFilesCollapsed: boolean;
   voiceShortcutMode: VoiceShortcutMode;
+  loadBalancingEnabled: boolean;
+  loadBalancingWeights: Record<string, number>;
+  pullRequestRouting: Record<string, PullRequestRoutingPermission>;
 }
+
+export type PullRequestRoutingPermission = "off" | "read" | "read-write";
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   sidebarRowLayout: {},
@@ -311,9 +316,37 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   diffIgnoreWhitespace: true,
   diffFilesCollapsed: true,
   voiceShortcutMode: "auto",
+  loadBalancingEnabled: false,
+  loadBalancingWeights: {},
+  pullRequestRouting: {},
 };
 
 export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
+
+function parseLoadBalancingWeights(v: unknown): Record<string, number> {
+  if (typeof v !== "object" || v === null) return {};
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val === "number" && Number.isFinite(val)) out[k] = Math.min(100, Math.max(0, val));
+  }
+  return out;
+}
+
+function parsePullRequestRouting(v: unknown): Record<string, PullRequestRoutingPermission> {
+  if (typeof v !== "object" || v === null) return {};
+  const out: Record<string, PullRequestRoutingPermission> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (val === "read" || val === "read-write") out[k] = val;
+  }
+  return out;
+}
+
+/** Pure: load-balancing preference bucket for a weight (original). */
+export function loadPreferenceForWeight(weight: number | undefined): 100 | 50 | 25 | 0 {
+  if (weight === undefined || weight === 50) return 50;
+  if (weight === 0) return 0;
+  return weight < 50 ? 25 : 100;
+}
 
 export function parseGeneralSettings(raw: string | null): GeneralSettings {
   try {
@@ -384,6 +417,9 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.voiceShortcutMode === "toggle"
           ? data.voiceShortcutMode
           : "auto",
+      loadBalancingEnabled: data?.loadBalancingEnabled === true,
+      loadBalancingWeights: parseLoadBalancingWeights(data?.loadBalancingWeights),
+      pullRequestRouting: parsePullRequestRouting(data?.pullRequestRouting),
       sidebarRowLayout: (() => {
         const raw = data?.sidebarRowLayout;
         if (typeof raw !== "object" || raw === null) return {};
@@ -2159,5 +2195,458 @@ export async function loadDeviceHosts(): Promise<DeviceHostsState> {
 export async function saveDeviceHosts(state: DeviceHostsState): Promise<void> {
   try {
     await Storage.setItem(DEVICE_HOSTS_KEY, JSON.stringify(state));
+  } catch {}
+}
+
+// --- Environments (original Connections: saved backends) ------------------
+// Phase 1 registry: SSH machines NSH can later run agents on. The built-in
+// local environment is implicit (id "local", never stored — same
+// reservation as device hosts). See docs/PLAN.md Environments plan.
+
+export interface EnvironmentRecord {
+  id: string;
+  label: string;
+  kind: "ssh";
+  target: string;
+  identityFile?: string;
+  port?: number;
+  enabled: boolean;
+  pinned: boolean;
+  tunnelPort: number;
+  remoteServePort: number;
+  createdAt: number;
+}
+
+export const ENVIRONMENTS_STORAGE_KEY = "t1code-nsh.environments.v1";
+export const LOCAL_ENVIRONMENT_ID = "local";
+export const DEFAULT_TUNNEL_PORT = 14196;
+export const DEFAULT_REMOTE_SERVE_PORT = 14096;
+
+/** First free local tunnel port at/after the allocation floor. */
+export function allocateTunnelPort(list: readonly EnvironmentRecord[]): number {
+  const used = new Set(list.map((e) => e.tunnelPort));
+  let port = DEFAULT_TUNNEL_PORT;
+  while (used.has(port)) port += 1;
+  return port;
+}
+
+/** user@host[:port] display form (original formatDesktopSshTarget). */
+export function formatSshTarget(env: { target: string; port?: number }): string {
+  return env.port ? `${env.target}:${env.port}` : env.target;
+}
+
+export function parseEnvironments(raw: string | null): EnvironmentRecord[] {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    const items = Array.isArray(r0)
+      ? r0
+      : typeof r0 === "object" && r0 !== null && Array.isArray((r0 as Record<string, unknown>).list)
+        ? ((r0 as Record<string, unknown>).list as unknown[])
+        : [];
+    const taken = new Set<string>([LOCAL_ENVIRONMENT_ID]);
+    const out: EnvironmentRecord[] = [];
+    let nextTunnel = DEFAULT_TUNNEL_PORT;
+    for (const item of items) {
+      const h = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      const id = strField(h, "id");
+      const label = strField(h, "label");
+      const target = strField(h, "target");
+      if (h.kind !== "ssh") continue;
+      if (!isValidDeviceHostId(id) || !label || !target || /^[-\s]/.test(target) || /\s/.test(target)) continue;
+      if (taken.has(id)) continue;
+      taken.add(id);
+      const tunnelPort = clampInt(h.tunnelPort, 1024, 65535, nextTunnel);
+      const rec: EnvironmentRecord = {
+        id,
+        label,
+        kind: "ssh",
+        target,
+        enabled: h.enabled !== false,
+        pinned: h.pinned === true,
+        tunnelPort,
+        remoteServePort: clampInt(h.remoteServePort, 1024, 65535, DEFAULT_REMOTE_SERVE_PORT),
+        createdAt:
+          typeof h.createdAt === "number" && Number.isFinite(h.createdAt) ? h.createdAt : 0,
+      };
+      const identityFile = strField(h, "identityFile");
+      if (identityFile) rec.identityFile = identityFile;
+      if (typeof h.port === "number" && h.port >= 1 && h.port <= 65535) rec.port = Math.round(h.port);
+      out.push(rec);
+      nextTunnel = Math.max(nextTunnel, tunnelPort + 1);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function loadEnvironments(): Promise<EnvironmentRecord[]> {
+  try {
+    return parseEnvironments(await Storage.getItem(ENVIRONMENTS_STORAGE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveEnvironments(list: EnvironmentRecord[]): Promise<void> {
+  try {
+    await Storage.setItem(ENVIRONMENTS_STORAGE_KEY, JSON.stringify({ list }));
+  } catch {}
+}
+
+// --- Per-environment scoped settings (original ServerSettings) -----------
+// Sparse per-SSH-environment records: only fields differing from the
+// contracts defaults are stored (the original wire patch sends set{}
+// for changed keys and reset{} for defaults). The local environment's
+// record is the existing global stores (thread defaults, providers,
+// ...), which act as this machine's server settings. Effective value
+// for an SSH env = defaults overlaid with its sparse record.
+
+export interface EnvironmentSettingsRecord {
+  threadDefaults?: Partial<ThreadDefaults>;
+  sourceControl?: Partial<SourceControlSettings>;
+  worktree?: Partial<WorktreeSettings>;
+  labs?: Partial<LabsSettings>;
+  providerInstances?: ProviderInstance[];
+  mcpServers?: Record<string, McpServerConfig>;
+  usageSources?: UsageSource[];
+  secretProviders?: SecretProviderEntry[];
+  deviceHosts?: DeviceHostsState;
+}
+
+export type EnvironmentSettingsMap = Record<string, EnvironmentSettingsRecord>;
+
+export const ENVIRONMENT_SETTINGS_STORAGE_KEY = "t1code-nsh.environment-settings.v1";
+
+/** Pure: fields of next that differ from defaults (JSON equality). */
+export function sparseDiff<T extends object>(next: T, defaults: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of Object.keys(defaults) as (keyof T)[]) {
+    if (JSON.stringify(next[k]) !== JSON.stringify(defaults[k])) out[k] = next[k];
+  }
+  return out;
+}
+
+/** Pure: per-key disagreement across scoped values (original Mixed). */
+export function scopedMixed<T extends object>(
+  values: T[],
+  keys: (keyof T)[],
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const k of keys) {
+    const first = JSON.stringify(values[0]?.[k]);
+    out[String(k)] = values.some((v) => JSON.stringify(v[k]) !== first);
+  }
+  return out;
+}
+
+export function effectiveThreadDefaults(
+  envId: string | undefined,
+  globalTd: ThreadDefaults,
+  map: EnvironmentSettingsMap,
+): ThreadDefaults {
+  if (!envId || envId === LOCAL_ENVIRONMENT_ID) return globalTd;
+  return { ...DEFAULT_THREAD_DEFAULTS, ...(map[envId]?.threadDefaults ?? {}) };
+}
+
+export function effectiveSourceControl(
+  envId: string | undefined,
+  globalSc: SourceControlSettings,
+  map: EnvironmentSettingsMap,
+): SourceControlSettings {
+  if (!envId || envId === LOCAL_ENVIRONMENT_ID) return globalSc;
+  return { ...DEFAULT_SOURCE_CONTROL_SETTINGS, ...(map[envId]?.sourceControl ?? {}) };
+}
+
+export function effectiveWorktree(
+  envId: string | undefined,
+  globalWt: WorktreeSettings,
+  map: EnvironmentSettingsMap,
+): WorktreeSettings {
+  if (!envId || envId === LOCAL_ENVIRONMENT_ID) return globalWt;
+  return { ...DEFAULT_WORKTREE_SETTINGS, ...(map[envId]?.worktree ?? {}) };
+}
+
+export function effectiveLabs(
+  envId: string | undefined,
+  globalLabs: LabsSettings,
+  map: EnvironmentSettingsMap,
+): LabsSettings {
+  if (!envId || envId === LOCAL_ENVIRONMENT_ID) return globalLabs;
+  return { ...DEFAULT_LABS_SETTINGS, ...(map[envId]?.labs ?? {}) };
+}
+
+export function parseEnvironmentSettings(raw: string | null): EnvironmentSettingsMap {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    const r = (typeof r0 === "object" && r0 !== null ? r0 : {}) as Record<string, unknown>;
+    const out: EnvironmentSettingsMap = {};
+    for (const [envId, value] of Object.entries(r)) {
+      if (!isValidDeviceHostId(envId)) continue;
+      const rec = (typeof value === "object" && value !== null ? value : {}) as Record<
+        string,
+        unknown
+      >;
+      const parsed: EnvironmentSettingsRecord = {};
+      if (typeof rec.threadDefaults === "object" && rec.threadDefaults !== null) {
+        parsed.threadDefaults = sparseDiff(
+          parseThreadDefaults(JSON.stringify(rec.threadDefaults)),
+          DEFAULT_THREAD_DEFAULTS,
+        );
+      }
+      if (typeof rec.sourceControl === "object" && rec.sourceControl !== null) {
+        parsed.sourceControl = sparseDiff(
+          parseSourceControlSettings(JSON.stringify(rec.sourceControl)),
+          DEFAULT_SOURCE_CONTROL_SETTINGS,
+        );
+      }
+      if (typeof rec.worktree === "object" && rec.worktree !== null) {
+        parsed.worktree = sparseDiff(
+          parseWorktreeSettings(JSON.stringify(rec.worktree)),
+          DEFAULT_WORKTREE_SETTINGS,
+        );
+      }
+      if (typeof rec.labs === "object" && rec.labs !== null) {
+        parsed.labs = sparseDiff(
+          parseLabsSettings(JSON.stringify(rec.labs)),
+          DEFAULT_LABS_SETTINGS,
+        );
+      }
+      if (Array.isArray(rec.providerInstances)) {
+        parsed.providerInstances = parseProviderInstances(
+          JSON.stringify(rec.providerInstances),
+        );
+      }
+      if (typeof rec.mcpServers === "object" && rec.mcpServers !== null) {
+        parsed.mcpServers = parseMcpServers(JSON.stringify(rec.mcpServers));
+      }
+      if (Array.isArray(rec.usageSources)) {
+        parsed.usageSources = parseUsageSources(JSON.stringify(rec.usageSources));
+      }
+      if (Array.isArray(rec.secretProviders)) {
+        parsed.secretProviders = parseSecretProviders(JSON.stringify(rec.secretProviders));
+      }
+      if (typeof rec.deviceHosts === "object" && rec.deviceHosts !== null) {
+        parsed.deviceHosts = parseDeviceHosts(JSON.stringify(rec.deviceHosts));
+      }
+      out[envId] = parsed;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadEnvironmentSettings(): Promise<EnvironmentSettingsMap> {
+  try {
+    return parseEnvironmentSettings(await Storage.getItem(ENVIRONMENT_SETTINGS_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveEnvironmentSettings(map: EnvironmentSettingsMap): Promise<void> {
+  try {
+    await Storage.setItem(ENVIRONMENT_SETTINGS_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+// --- Peer links (original peerLink.ts / LinkedEnvironmentsSettings) ------
+// A link from one environment to another: this environment signed in to the
+// peer as an outside agent, so its agents can work there. NSH stores link
+// records per source environment (local + SSH registry targets, or manual
+// addresses); expiry defaults to 30 days from linking (original expiry is
+// issued by the peer server at pairing time).
+
+export type PeerLinkAccess =
+  | "read-only"
+  | "approval-required"
+  | "auto-accept-edits"
+  | "auto"
+  | "full-access";
+
+export interface PeerLinkRecord {
+  environmentId: string;
+  label: string;
+  urls: string[];
+  access: PeerLinkAccess;
+  linkedAt: number;
+  expiresAt: number;
+  lastReachedAt: number | null;
+  lastError: string | null;
+}
+
+export const PEER_LINKS_STORAGE_KEY = "t1code-nsh.peer-links.v1";
+export const PEER_LINK_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
+const PEER_LINK_EXPIRY_WARNING_DAYS = 5;
+
+export type PeerLinkHealth =
+  | { kind: "reachable"; expiresInDays: number | null }
+  | { kind: "expired" }
+  | { kind: "unreachable"; detail: string | null }
+  | { kind: "failing"; detail: string };
+
+/** Pure mirror of the original peerLinkHealth (status + expiry + error). */
+export function peerLinkHealth(
+  link: PeerLinkRecord,
+  nowMs: number,
+  reachable: boolean,
+): PeerLinkHealth {
+  if (link.expiresAt <= nowMs) return { kind: "expired" };
+  if (!reachable) return { kind: "unreachable", detail: link.lastError };
+  if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
+  const days = Math.ceil((link.expiresAt - nowMs) / (24 * 60 * 60 * 1000));
+  return { kind: "reachable", expiresInDays: days <= PEER_LINK_EXPIRY_WARNING_DAYS ? days : null };
+}
+
+const PEER_LINK_ACCESS_VALUES = new Set([
+  "read-only",
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+]);
+
+export function parsePeerLinks(raw: string | null): Record<string, PeerLinkRecord[]> {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    const r = (typeof r0 === "object" && r0 !== null ? r0 : {}) as Record<string, unknown>;
+    const out: Record<string, PeerLinkRecord[]> = {};
+    for (const [sourceId, value] of Object.entries(r)) {
+      if (!Array.isArray(value)) continue;
+      const links: PeerLinkRecord[] = [];
+      const seen = new Set<string>();
+      for (const item of value) {
+        const h = (typeof item === "object" && item !== null ? item : {}) as Record<
+          string,
+          unknown
+        >;
+        const environmentId = strField(h, "environmentId");
+        const label = strField(h, "label");
+        if (!environmentId || !label || seen.has(environmentId)) continue;
+        seen.add(environmentId);
+        const urls = Array.isArray(h.urls)
+          ? h.urls.filter((u): u is string => typeof u === "string" && u.trim().length > 0)
+          : [];
+        const access = strField(h, "access");
+        links.push({
+          environmentId,
+          label,
+          urls,
+          access: PEER_LINK_ACCESS_VALUES.has(access)
+            ? (access as PeerLinkAccess)
+            : "approval-required",
+          linkedAt: typeof h.linkedAt === "number" && Number.isFinite(h.linkedAt) ? h.linkedAt : 0,
+          expiresAt:
+            typeof h.expiresAt === "number" && Number.isFinite(h.expiresAt)
+              ? h.expiresAt
+              : 0,
+          lastReachedAt:
+            typeof h.lastReachedAt === "number" && Number.isFinite(h.lastReachedAt)
+              ? h.lastReachedAt
+              : null,
+          lastError: typeof h.lastError === "string" && h.lastError ? h.lastError : null,
+        });
+      }
+      out[sourceId] = links;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadPeerLinks(): Promise<Record<string, PeerLinkRecord[]>> {
+  try {
+    return parsePeerLinks(await Storage.getItem(PEER_LINKS_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function savePeerLinks(
+  links: Record<string, PeerLinkRecord[]>,
+): Promise<void> {
+  try {
+    await Storage.setItem(PEER_LINKS_STORAGE_KEY, JSON.stringify(links));
+  } catch {}
+}
+// --- User projects (created in Settings > Projects; the seed projects in
+// data.ts stay built-in) ---------------------------------------------------
+
+export interface UserProjectRecord {
+  id: string;
+  name: string;
+  path: string;
+  envId?: string;
+}
+
+export const USER_PROJECTS_STORAGE_KEY = "t1code-nsh.user-projects.v1";
+
+const USER_PROJECT_BADGE_COLORS = [
+  "#0d9488",
+  "#7c3aed",
+  "#2563eb",
+  "#d97706",
+  "#db2777",
+  "#059669",
+  "#7c2d12",
+  "#1d4ed8",
+];
+
+export function userProjectInitials(name: string): string {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w.charAt(0).toUpperCase())
+    .join("");
+  return initials || "?";
+}
+
+export function userProjectBadgeColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash += name.charCodeAt(i);
+  return USER_PROJECT_BADGE_COLORS[hash % USER_PROJECT_BADGE_COLORS.length];
+}
+
+export function parseUserProjects(raw: string | null): UserProjectRecord[] {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    const items = Array.isArray(r0)
+      ? r0
+      : typeof r0 === "object" && r0 !== null && Array.isArray((r0 as Record<string, unknown>).list)
+        ? ((r0 as Record<string, unknown>).list as unknown[])
+        : [];
+    const taken = new Set<string>();
+    const out: UserProjectRecord[] = [];
+    for (const item of items) {
+      const h = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      const id = strField(h, "id");
+      const name = strField(h, "name");
+      const path = strField(h, "path");
+      if (!id || !name || !path || taken.has(id)) continue;
+      taken.add(id);
+      const rec: UserProjectRecord = { id, name, path };
+      const envId = strField(h, "envId");
+      if (envId && envId !== LOCAL_ENVIRONMENT_ID) rec.envId = envId;
+      out.push(rec);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function loadUserProjects(): Promise<UserProjectRecord[]> {
+  try {
+    return parseUserProjects(await Storage.getItem(USER_PROJECTS_STORAGE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUserProjects(list: UserProjectRecord[]): Promise<void> {
+  try {
+    await Storage.setItem(USER_PROJECTS_STORAGE_KEY, JSON.stringify({ list }));
   } catch {}
 }
