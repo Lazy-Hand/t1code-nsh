@@ -365,9 +365,6 @@ _version: 2
 "Panel animation duration":
   en: "Panel animation duration"
   zh: "面板动画时长"
-"Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.":
-  en: "Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices."
-  zh: "面板动画时长、界面字号和字体平滑仅作存储，但 NSH 尚无全局开关。原版的自定义主题导入/编辑器未移植 — 上方强调色预设覆盖了内置配色。"
 "Panel animations":
   en: "Panel animations"
   zh: "面板动画"
@@ -715,7 +712,7 @@ _version: 2
   zh: "关闭终端"
 "Follow-ups":
   en: "Follow-ups"
-  zh: "后续消息"
+  zh: "追加消息"
 "Follow-up behavior":
   en: "Follow-up behavior"
   zh: "追加消息行为"
@@ -1549,7 +1546,7 @@ _version: 2
   zh: "用量限制、自动落定、更新与后台设置目前仅保存——NSH 尚无对应的服务端机制。提供方用量耗尽时不会强制使用备用模型。"
 "Thread title":
   en: "Thread title"
-  zh: "线程标题"
+  zh: "会话标题"
 "Rename":
   en: "Rename"
   zh: "重命名"
@@ -2740,13 +2737,13 @@ _version: 2
   zh: "删除线程时确认"
 "Ask before deleting a thread and its chat history.":
   en: "Ask before deleting a thread and its chat history."
-  zh: "删除线程及其聊天历史前先询问。"
+  zh: "删除会话及其聊天记录前询问。"
 "Confirm thread archiving":
   en: "Confirm thread archiving"
   zh: "归档线程时确认"
-"Ask before archiving a thread.":
-  en: "Ask before archiving a thread."
-  zh: "归档线程前先询问。"
+"Require a second click on the inline archive action before a thread is archived.":
+  en: "Require a second click on the inline archive action before a thread is archived."
+  zh: "点击会话行内的归档按钮后，需再次点击才会归档。"
 "Delete %{title}?":
   en: "Delete %{title}?"
   zh: "删除 %{title}？"
@@ -2782,19 +2779,19 @@ _version: 2
   zh: "恢复设备默认设置"
 "Navigation entries":
   en: "Navigation entries"
-  zh: "导航条目"
+  zh: "导航项"
 "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.":
   en: "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device."
-  zh: "选择侧边栏中显示的链接。设置始终可见。保存在本设备。"
+  zh: "选择侧边栏中显示的链接。设置始终可见。保存在此设备上。"
 "Project order":
   en: "Project order"
-  zh: "项目顺序"
+  zh: "项目排序"
 "Order of projects in the sidebar project picker and command palette.":
   en: "Order of projects in the sidebar project picker and command palette."
-  zh: "侧边栏项目选择器与命令面板中的项目顺序。"
+  zh: "侧边栏项目选择器和命令面板中的项目排序。"
 "Last user message":
   en: "Last user message"
-  zh: "最近用户消息"
+  zh: "最后一条用户消息"
 "Created":
   en: "Created"
   zh: "创建时间"
@@ -2803,16 +2800,16 @@ _version: 2
   zh: "手动"
 "Working section":
   en: "Working section"
-  zh: "工作区分组"
-"Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you.":
-  en: "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you."
-  zh: "将正在工作和被监视的线程折叠到「工作」分组。它们需要你时会回到收件箱顶部。"
+  zh: "工作中分组"
+"Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.":
+  en: "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section."
+  zh: "将正在执行和监控的会话收起到“工作中”分组。需要你处理时，它们会回到收件箱顶部。实验功能中的简洁侧边栏不显示此分组。"
 "Working":
   en: "Working"
   zh: "工作中"
 "Confirmations":
   en: "Confirmations"
-  zh: "确认"
+  zh: "确认操作"
 "Delete confirmation":
   en: "Delete confirmation"
   zh: "删除确认"
@@ -2824,13 +2821,13 @@ _version: 2
   zh: "取消置顶确认"
 "Ask before unpinning a thread from the pinned section.":
   en: "Ask before unpinning a thread from the pinned section."
-  zh: "从置顶区取消置顶线程前先询问。"
+  zh: "取消置顶会话前询问。"
 "Pull requests":
   en: "Pull requests"
-  zh: "拉取请求"
+  zh: "PR"
 "Issues":
   en: "Issues"
-  zh: "议题"
+  zh: "issue"
 "Unpin thread \"%{title}\"?":
   en: "Unpin thread \"%{title}\"?"
   zh: "取消置顶线程 \"%{title}\"？"
@@ -2894,3 +2891,1020 @@ _version: 2
 "Open files":
   en: "Open files"
   zh: "打开文件"
+"CLI not detected on PATH.":
+  en: "CLI not detected on PATH."
+  zh: "在 PATH 中未检测到 CLI。"
+"This provider is installed but disabled for new sessions in T3 Code.":
+  en: "This provider is installed but disabled for new sessions in T3 Code."
+  zh: "该提供方已安装，但在 T3 Code 中已停用，不会用于新会话。"
+"Checking provider status":
+  en: "Checking provider status"
+  zh: "正在检查提供方状态"
+"Probing the CLI on this device.":
+  en: "Probing the CLI on this device."
+  zh: "正在探测本设备上的 CLI。"
+"Not found":
+  en: "Not found"
+  zh: "未找到"
+"Custom API endpoint":
+  en: "Custom API endpoint"
+  zh: "自定义 API 端点"
+"Not authenticated · %{method}":
+  en: "Not authenticated · %{method}"
+  zh: "未认证 · %{method}"
+"Installed · Sign-in not checked":
+  en: "Installed · Sign-in not checked"
+  zh: "已安装 · 未检查登录"
+"Authenticated · %{method}":
+  en: "Authenticated · %{method}"
+  zh: "已认证 · %{method}"
+"Models":
+  en: "Models"
+  zh: "模型"
+"%{count} model":
+  en: "%{count} model"
+  zh: "%{count} 个模型"
+"Disable all":
+  en: "Disable all"
+  zh: "全部禁用"
+"Enable all":
+  en: "Enable all"
+  zh: "全部启用"
+"Hide model":
+  en: "Hide model"
+  zh: "隐藏模型"
+"Show model":
+  en: "Show model"
+  zh: "显示模型"
+"Delete custom model":
+  en: "Delete custom model"
+  zh: "删除自定义模型"
+"Add custom model":
+  en: "Add custom model"
+  zh: "添加自定义模型"
+"Custom model slug":
+  en: "Custom model slug"
+  zh: "自定义模型 slug"
+"Custom model name":
+  en: "Custom model name"
+  zh: "自定义模型名称"
+"Enter a model slug.":
+  en: "Enter a model slug."
+  zh: "请输入模型 slug。"
+"A model with that slug already exists.":
+  en: "A model with that slug already exists."
+  zh: "已存在相同 slug 的模型。"
+"No models reported for this provider yet.":
+  en: "No models reported for this provider yet."
+  zh: "该提供方尚未报告任何模型。"
+"Clear accent color":
+  en: "Clear accent color"
+  zh: "清除主题色"
+"Checked %{when}":
+  en: "Checked %{when}"
+  zh: "检查时间：%{when}"
+"just now":
+  en: "just now"
+  zh: "刚刚"
+"%{n}m ago":
+  en: "%{n}m ago"
+  zh: "%{n} 分钟前"
+"%{n}h ago":
+  en: "%{n}h ago"
+  zh: "%{n} 小时前"
+"%{n}d ago":
+  en: "%{n}d ago"
+  zh: "%{n} 天前"
+"Update all":
+  en: "Update all"
+  zh: "全部更新"
+"Updating…":
+  en: "Updating…"
+  zh: "更新中…"
+"Runtime":
+  en: "Runtime"
+  zh: "运行环境"
+"Install %{name}":
+  en: "Install %{name}"
+  zh: "安装 %{name}"
+"Install and run %{name}.":
+  en: "Install and run %{name}."
+  zh: "安装并运行 %{name}。"
+"Usage data providers":
+  en: "Usage data providers"
+  zh: "用量数据提供方"
+"Add relay station":
+  en: "Add relay station"
+  zh: "添加中转站"
+"Add HTTP source":
+  en: "Add HTTP source"
+  zh: "添加 HTTP 来源"
+"No usage data providers yet.":
+  en: "No usage data providers yet."
+  zh: "尚无用量数据提供方。"
+"Usage source name":
+  en: "Usage source name"
+  zh: "用量来源名称"
+"Enter a name and a valid URL.":
+  en: "Enter a name and a valid URL."
+  zh: "请输入名称和有效 URL。"
+"Usage sources are stored only — collection is not wired in NSH yet.":
+  en: "Usage sources are stored only — collection is not wired in NSH yet."
+  zh: "用量来源仅存储——NSH 尚未接通采集。"
+"Relay":
+  en: "Relay"
+  zh: "中转站"
+"Or choose from the ACP Registry":
+  en: "Or choose from the ACP Registry"
+  zh: "或从 ACP Registry 中选择"
+"Manual entry":
+  en: "Manual entry"
+  zh: "手动输入"
+"Local ACP command":
+  en: "Local ACP command"
+  zh: "本地 ACP 命令"
+"Search agents...":
+  en: "Search agents..."
+  zh: "搜索智能体…"
+"Loading registry…":
+  en: "Loading registry…"
+  zh: "正在加载注册表…"
+"Registry unavailable.":
+  en: "Registry unavailable."
+  zh: "注册表不可用。"
+"Manual config":
+  en: "Manual config"
+  zh: "手动配置"
+"Early Access":
+  en: "Early Access"
+  zh: "抢先体验"
+"Grok Build":
+  en: "Grok Build"
+  zh: "Grok Build"
+"Muse Code":
+  en: "Muse Code"
+  zh: "Muse Code"
+"Sign in %{name}":
+  en: "Sign in %{name}"
+  zh: "登录 %{name}"
+"Add":
+  en: "Add"
+  zh: "添加"
+"Server URL":
+  en: "Server URL"
+  zh: "服务器 URL"
+"Leave blank to let T3 Code spawn the server when needed.":
+  en: "Leave blank to let T3 Code spawn the server when needed."
+  zh: "留空则让 T3 Code 在需要时启动服务器。"
+"Server password":
+  en: "Server password"
+  zh: "服务器密码"
+"Stored separately on the host.":
+  en: "Stored separately on the host."
+  zh: "单独存储在主机上。"
+"Not set":
+  en: "Not set"
+  zh: "未设置"
+"Path to the %{name} executable.":
+  en: "Path to the %{name} executable."
+  zh: "%{name} 可执行文件的路径。"
+"Variables":
+  en: "Variables"
+  zh: "变量"
+"API keys, base URLs, and other per-instance CLI settings.":
+  en: "API keys, base URLs, and other per-instance CLI settings."
+  zh: "各实例的 API 密钥、基础 URL 和其他 CLI 设置。"
+"Reads its usage database, and its Go key to ask OpenCode for your Go limits.":
+  en: "Reads its usage database, and its Go key to ask OpenCode for your Go limits."
+  zh: "读取其用量数据库，以及其 Go 密钥，用于向 OpenCode 查询你的 Go 限额。"
+"Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits.":
+  en: "Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits."
+  zh: "读取其会话历史记录和登录状态，以将限额匹配到你的账户并向 Anthropic 查询重置额度。"
+"Reads its conversation history, and its sign-in to ask Google for your limits.":
+  en: "Reads its conversation history, and its sign-in to ask Google for your limits."
+  zh: "读取其对话历史记录和登录状态，以向 Google 查询你的限额。"
+"Reads its session history.":
+  en: "Reads its session history."
+  zh: "读取其会话历史记录。"
+"Model preferences and custom models are saved on the selected environment and shared across connected devices.":
+  en: "Model preferences and custom models are saved on the selected environment and shared across connected devices."
+  zh: "模型偏好和自定义模型会保存在所选环境中，并在已连接设备之间共享。"
+"Filter models":
+  en: "Filter models"
+  zh: "筛选模型"
+"No models match.":
+  en: "No models match."
+  zh: "没有匹配的模型。"
+"No usage sources configured.":
+  en: "No usage sources configured."
+  zh: "尚未配置用量来源。"
+"Setup":
+  en: "Setup"
+  zh: "设置"
+"All":
+  en: "All"
+  zh: "全部"
+"Hidden from picker":
+  en: "Hidden from picker"
+  zh: "已在选择器中隐藏"
+"Reset to default":
+  en: "Reset to default"
+  zh: "恢复默认值"
+"CLAUDE_CONFIG_DIR path":
+  en: "CLAUDE_CONFIG_DIR path"
+  zh: "CLAUDE_CONFIG_DIR 路径"
+"Custom Claude home and config directory. Keeps .claude.json and .claude separate.":
+  en: "Custom Claude home and config directory. Keeps .claude.json and .claude separate."
+  zh: "自定义 Claude 主目录和配置目录，使 .claude.json 与 .claude 相互独立。"
+"Auto-compact after":
+  en: "Auto-compact after"
+  zh: "自动压缩阈值"
+"Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.":
+  en: "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default."
+  zh: "在 100,000 到 1,000,000 token 后自动压缩。留空以使用 Claude 默认值。"
+"Compact idle threads":
+  en: "Compact idle threads"
+  zh: "压缩空闲会话"
+"When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.":
+  en: "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced."
+  zh: "空闲且超过 200,000 token 的会话何时压缩：在你回来后、提示缓存即将过期前，或从不压缩。覆盖“智能体提供方 > 高级”中的默认设置。"
+"Use default":
+  en: "Use default"
+  zh: "使用默认"
+"When you return":
+  en: "When you return"
+  zh: "在你回来后"
+"Before the cache expires (beta)":
+  en: "Before the cache expires (beta)"
+  zh: "提示缓存即将过期前 (beta)"
+"CODEX_HOME path":
+  en: "CODEX_HOME path"
+  zh: "CODEX_HOME 路径"
+"Custom Codex home and config directory.":
+  en: "Custom Codex home and config directory."
+  zh: "自定义 Codex 主目录和配置目录。"
+"Shadow home path":
+  en: "Shadow home path"
+  zh: "影子主目录路径"
+"Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.":
+  en: "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME."
+  zh: "按账户隔离的 Codex 主目录，保持 auth.json 独立同时共享 CODEX_HOME 中的状态。"
+"Additional CLI arguments passed to codex app-server on session start.":
+  en: "Additional CLI arguments passed to codex app-server on session start."
+  zh: "会话启动时传递给 codex app-server 的额外 CLI 参数。"
+"Sign-in method":
+  en: "Sign-in method"
+  zh: "登录方式"
+"Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.":
+  en: "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project."
+  zh: "Google 账户和 Gemini Enterprise 使用你现有的套餐；Gemini API 密钥和 Agent Platform 按使用量向你的密钥或 Google Cloud 项目计费。"
+"Google account":
+  en: "Google account"
+  zh: "Google 账户"
+"Gemini Enterprise":
+  en: "Gemini Enterprise"
+  zh: "Gemini Enterprise"
+"Gemini API key":
+  en: "Gemini API key"
+  zh: "Gemini API 密钥"
+"Agent Platform (Vertex AI)":
+  en: "Agent Platform (Vertex AI)"
+  zh: "Agent Platform (Vertex AI)"
+"API key":
+  en: "API key"
+  zh: "API 密钥"
+"Gemini or Vertex AI express key. Stored separately on the host.":
+  en: "Gemini or Vertex AI express key. Stored separately on the host."
+  zh: "Gemini 或 Vertex AI 快捷密钥，单独存储在主机上。"
+"GCP project":
+  en: "GCP project"
+  zh: "GCP 项目"
+"Required for Gemini Enterprise. Agent Platform uses it when no API key is set.":
+  en: "Required for Gemini Enterprise. Agent Platform uses it when no API key is set."
+  zh: "Gemini Enterprise 必填；未设置 API 密钥时 Agent Platform 也会使用它。"
+"GCP location":
+  en: "GCP location"
+  zh: "GCP 区域"
+"Region for Gemini Enterprise or Agent Platform.":
+  en: "Region for Gemini Enterprise or Agent Platform."
+  zh: "Gemini Enterprise 或 Agent Platform 所在区域。"
+"Custom ACP executable. Leave empty to select automatically.":
+  en: "Custom ACP executable. Leave empty to select automatically."
+  zh: "自定义 ACP 可执行文件，留空以自动选择。"
+"Path to the fx binary. All fx instances on this machine share its fx login.":
+  en: "Path to the fx binary. All fx instances on this machine share its fx login."
+  zh: "fx 可执行文件的路径。本机上的所有 fx 实例共享同一份 fx 登录状态。"
+"ACP source":
+  en: "ACP source"
+  zh: "ACP 来源"
+"ACP Registry":
+  en: "ACP Registry"
+  zh: "ACP Registry"
+"Local command":
+  en: "Local command"
+  zh: "本地命令"
+"Registry agent ID":
+  en: "Registry agent ID"
+  zh: "注册表智能体 ID"
+"Agent identifier from the official ACP Registry, for example 'devin'.":
+  en: "Agent identifier from the official ACP Registry, for example 'devin'."
+  zh: "官方 ACP Registry 中的智能体标识符，例如 'devin'。"
+"Executable override":
+  en: "Executable override"
+  zh: "可执行文件覆盖"
+"Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.":
+  en: "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment."
+  zh: "当前环境中的可执行文件。对于注册表智能体，会覆盖分发的可执行文件并保留其参数与环境。"
+"Registry default":
+  en: "Registry default"
+  zh: "注册表默认"
+"Authentication method":
+  en: "Authentication method"
+  zh: "认证方式"
+"Optional ACP authentication method ID. By default, the first agent-managed method is selected.":
+  en: "Optional ACP authentication method ID. By default, the first agent-managed method is selected."
+  zh: "可选的 ACP 认证方式 ID。默认选择第一个由智能体管理的方式。"
+"Kiro API key":
+  en: "Kiro API key"
+  zh: "Kiro API 密钥"
+"Optional. Signs in without `kiro-cli login` (Kiro Pro and above).":
+  en: "Optional. Signs in without `kiro-cli login` (Kiro Pro and above)."
+  zh: "可选。无需执行 `kiro-cli login` 即可登录（需 Kiro Pro 及以上）。"
+"Grok Build API key":
+  en: "Grok Build API key"
+  zh: "Grok Build API 密钥"
+"Optional. Overrides browser sign-in for this provider.":
+  en: "Optional. Overrides browser sign-in for this provider."
+  zh: "可选。覆盖此提供方的浏览器登录。"
+"Paste API key":
+  en: "Paste API key"
+  zh: "粘贴 API 密钥"
+"Configure manually":
+  en: "Configure manually"
+  zh: "手动配置"
+"Sign in to Codex":
+  en: "Sign in to Codex"
+  zh: "登录 Codex"
+"This driver has no required configuration. You can add the instance now.":
+  en: "This driver has no required configuration. You can add the instance now."
+  zh: "此驱动没有必填配置，现在即可添加实例。"
+"Find on page":
+  en: "Find on page"
+  zh: "页内查找"
+"Find in page":
+  en: "Find in page"
+  zh: "页内查找"
+"Previous match":
+  en: "Previous match"
+  zh: "上一个匹配项"
+"Next match":
+  en: "Next match"
+  zh: "下一个匹配项"
+"Close find":
+  en: "Close find"
+  zh: "关闭查找"
+"Hard reload":
+  en: "Hard reload"
+  zh: "强制刷新"
+"Show device toolbar":
+  en: "Show device toolbar"
+  zh: "显示设备工具栏"
+"Hide device toolbar":
+  en: "Hide device toolbar"
+  zh: "隐藏设备工具栏"
+"Open separate preview window":
+  en: "Open separate preview window"
+  zh: "在独立窗口中打开预览"
+"Close separate preview window":
+  en: "Close separate preview window"
+  zh: "关闭独立预览窗口"
+"Floating browser preview":
+  en: "Floating browser preview"
+  zh: "悬浮浏览器小窗"
+"Open in panel":
+  en: "Open in panel"
+  zh: "停靠回右侧栏"
+"Pop into separate window":
+  en: "Pop into separate window"
+  zh: "弹出到独立窗口"
+"Zoom":
+  en: "Zoom"
+  zh: "缩放"
+"Zoom in":
+  en: "Zoom in"
+  zh: "放大"
+"Zoom out":
+  en: "Zoom out"
+  zh: "缩小"
+"Reset zoom":
+  en: "Reset zoom"
+  zh: "重置缩放"
+"Copy URL":
+  en: "Copy URL"
+  zh: "复制链接"
+"Open in external browser":
+  en: "Open in external browser"
+  zh: "在外部浏览器中打开"
+"Clear browsing data":
+  en: "Clear browsing data"
+  zh: "清除浏览数据"
+"Responsive":
+  en: "Responsive"
+  zh: "自适应"
+"Rotate":
+  en: "Rotate"
+  zh: "旋转方向"
+"Pick element":
+  en: "Pick element"
+  zh: "选取页面元素"
+"Compact":
+  en: "Compact"
+  zh: "紧凑"
+"Move corner":
+  en: "Move corner"
+  zh: "切换停靠角落"
+"Preview menu":
+  en: "Preview menu"
+  zh: "预览菜单"
+"Copied element selector":
+  en: "Copied element selector"
+  zh: "已复制元素选择器"
+"All projects":
+  en: "All projects"
+  zh: "全部项目"
+"Create a bot":
+  en: "Create a bot"
+  zh: "创建机器人"
+"Clear thread search":
+  en: "Clear thread search"
+  zh: "清除会话搜索"
+"Recent searches":
+  en: "Recent searches"
+  zh: "最近搜索"
+"Clear search history":
+  en: "Clear search history"
+  zh: "清除搜索历史"
+"Open bots":
+  en: "Open bots"
+  zh: "打开机器人设置"
+"Find in thread":
+  en: "Find in thread"
+  zh: "会话内查找"
+"No matches":
+  en: "No matches"
+  zh: "无匹配结果"
+"Unified":
+  en: "Unified"
+  zh: "统一"
+"Filter files…":
+  en: "Filter files…"
+  zh: "筛选文件…"
+"Copy path":
+  en: "Copy path"
+  zh: "复制路径"
+"Open in main view":
+  en: "Open in main view"
+  zh: "在主视图打开"
+"No pull requests on this branch yet.":
+  en: "No pull requests on this branch yet."
+  zh: "当前分支暂无拉取请求。"
+"No linked items yet.":
+  en: "No linked items yet."
+  zh: "暂无关联项。"
+"Open Devices settings":
+  en: "Open Devices settings"
+  zh: "打开设备设置"
+"Side scratchpad":
+  en: "Side scratchpad"
+  zh: "侧边草稿"
+"Add note or side prompt…":
+  en: "Add note or side prompt…"
+  zh: "输入笔记或侧边提示词…"
+"Send to main composer":
+  en: "Send to main composer"
+  zh: "发送到主输入框"
+"Related threads":
+  en: "Related threads"
+  zh: "相关会话"
+"Link PR or issue…":
+  en: "Link PR or issue…"
+  zh: "关联 PR 或议题…"
+"No device hosts configured yet.":
+  en: "No device hosts configured yet."
+  zh: "尚未配置设备主机。"
+"Probe":
+  en: "Probe"
+  zh: "检测"
+"You":
+  en: "You"
+  zh: "你"
+"Search files":
+  en: "Search files"
+  zh: "搜索文件"
+"Refresh files":
+  en: "Refresh files"
+  zh: "刷新文件"
+"Expand all folders":
+  en: "Expand all folders"
+  zh: "展开全部文件夹"
+"Collapse all folders":
+  en: "Collapse all folders"
+  zh: "折叠全部文件夹"
+"Back to files":
+  en: "Back to files"
+  zh: "返回文件列表"
+"No actions configured.":
+  en: "No actions configured."
+  zh: "尚未配置操作。"
+"Import scripts":
+  en: "Import scripts"
+  zh: "导入脚本"
+"Import from t3.json":
+  en: "Import from t3.json"
+  zh: "从 t3.json 导入"
+"Run on worktree create":
+  en: "Run on worktree create"
+  zh: "创建工作树时运行"
+"Wait for setup":
+  en: "Wait for setup"
+  zh: "等待初始化完成"
+"Run on settle":
+  en: "Run on settle"
+  zh: "回合结束时运行"
+"Stop on settle":
+  en: "Stop on settle"
+  zh: "回合结束时停止"
+"Preview URL":
+  en: "Preview URL"
+  zh: "预览 URL"
+"Auto-open preview":
+  en: "Auto-open preview"
+  zh: "自动打开预览"
+"Shortcut":
+  en: "Shortcut"
+  zh: "快捷键"
+"Icon":
+  en: "Icon"
+  zh: "图标"
+"Play":
+  en: "Play"
+  zh: "运行"
+"Lint":
+  en: "Lint"
+  zh: "检查"
+"Configure":
+  en: "Configure"
+  zh: "配置"
+"Build":
+  en: "Build"
+  zh: "构建"
+"Debug":
+  en: "Debug"
+  zh: "调试"
+"setup":
+  en: "setup"
+  zh: "初始化"
+"on settle":
+  en: "on settle"
+  zh: "回合结束"
+"preview":
+  en: "preview"
+  zh: "预览"
+"Edit action":
+  en: "Edit action"
+  zh: "编辑操作"
+"Manage actions":
+  en: "Manage actions"
+  zh: "管理操作"
+"Open terminal":
+  en: "Open terminal"
+  zh: "打开终端"
+"Action name and command are required.":
+  en: "Action name and command are required."
+  zh: "操作名称和命令不能为空。"
+"Applying settings for":
+  en: "Applying settings for"
+  zh: "设置应用于"
+"Choose a project to manage its name, icon, checkouts and actions.":
+  en: "Choose a project to manage its name, icon, checkouts and actions."
+  zh: "选择一个项目以管理其名称、图标、检出目录和操作。"
+"Can't find a setting? Keep this project picked above and hop to any other settings page.":
+  en: "Can't find a setting? Keep this project picked above and hop to any other settings page."
+  zh: "找不到某项设置？保持上方已选项目，切换到其他设置页面即可。"
+"Project icon":
+  en: "Project icon"
+  zh: "项目图标"
+"Checkout":
+  en: "Checkout"
+  zh: "检出目录"
+"Back to all projects":
+  en: "Back to all projects"
+  zh: "返回全部项目"
+"The shared name for this project group in the sidebar and thread lists.":
+  en: "The shared name for this project group in the sidebar and thread lists."
+  zh: "此项目组在侧边栏和线程列表中的共享名称。"
+"Edit server":
+  en: "Edit server"
+  zh: "编辑服务器"
+"Edit task":
+  en: "Edit task"
+  zh: "编辑任务"
+"Created at":
+  en: "Created at"
+  zh: "创建时间"
+"System default":
+  en: "System default"
+  zh: "系统默认"
+"Time format":
+  en: "Time format"
+  zh: "时间格式"
+"System default follows your browser or OS clock preference.":
+  en: "System default follows your browser or OS clock preference."
+  zh: "系统默认使用浏览器或操作系统的时钟偏好。"
+"Terminal close confirmation":
+  en: "Terminal close confirmation"
+  zh: "终端关闭确认"
+"Ask before closing terminals and stopping their running processes.":
+  en: "Ask before closing terminals and stopping their running processes."
+  zh: "在关闭终端并停止其中运行的进程之前进行询问。"
+"%{enabled} of %{total} on":
+  en: "%{enabled} of %{total} on"
+  zh: "已开启 %{enabled}/%{total} 项"
+"Navigation entries: %{enabled} of %{total} on":
+  en: "Navigation entries: %{enabled} of %{total} on"
+  zh: "导航项：已启用 %{enabled}/%{total} 项"
+"Show all navigation entries":
+  en: "Show all navigation entries"
+  zh: "显示所有导航项"
+"Reset project grouping to default":
+  en: "Reset project grouping to default"
+  zh: "重置项目分组为默认值"
+"Reset project order to default":
+  en: "Reset project order to default"
+  zh: "重置项目排序为默认值"
+"Reset working section to default":
+  en: "Reset working section to default"
+  zh: "重置“工作中”分组为默认值"
+"Reset unpin confirmation to default":
+  en: "Reset unpin confirmation to default"
+  zh: "重置取消置顶确认为默认值"
+"Reset archive confirmation to default":
+  en: "Reset archive confirmation to default"
+  zh: "重置归档确认为默认值"
+"Reset delete confirmation to default":
+  en: "Reset delete confirmation to default"
+  zh: "重置删除确认为默认值"
+"Reset terminal close confirmation to default":
+  en: "Reset terminal close confirmation to default"
+  zh: "将终端关闭确认重置为默认值"
+"Reset language to default":
+  en: "Reset language to default"
+  zh: "重置语言为默认值"
+"Reset time format to default":
+  en: "Reset time format to default"
+  zh: "重置时间格式为默认值"
+"Close terminal \"%{label}\"?":
+  en: "Close terminal \"%{label}\"?"
+  zh: "关闭终端“%{label}”？"
+"This stops the running process and clears its history.":
+  en: "This stops the running process and clears its history."
+  zh: "这会停止正在运行的进程并清除其历史记录。"
+"Comfortable (default)":
+  en: "Comfortable (default)"
+  zh: "适中（默认）"
+"Match chat":
+  en: "Match chat"
+  zh: "与聊天一致"
+"Match chat (default)":
+  en: "Match chat (default)"
+  zh: "与聊天一致（默认）"
+"Word (default)":
+  en: "Word (default)"
+  zh: "文字（默认）"
+"Composer context":
+  en: "Composer context"
+  zh: "输入框上下文"
+"Thread details":
+  en: "Thread details"
+  zh: "会话详情"
+"Environment and worktree":
+  en: "Environment and worktree"
+  zh: "环境与工作树"
+"Project scripts":
+  en: "Project scripts"
+  zh: "项目脚本"
+"Branch and pull request":
+  en: "Branch and pull request"
+  zh: "分支与 PR"
+"Git actions":
+  en: "Git actions"
+  zh: "Git 操作"
+"Servers":
+  en: "Servers"
+  zh: "服务器"
+"Automations":
+  en: "Automations"
+  zh: "自动化"
+"Lineage":
+  en: "Lineage"
+  zh: "会话关系"
+"Side chats":
+  en: "Side chats"
+  zh: "侧聊"
+"Agent tasks":
+  en: "Agent tasks"
+  zh: "智能体任务"
+"Context window":
+  en: "Context window"
+  zh: "上下文窗口"
+"Machine load":
+  en: "Machine load"
+  zh: "机器负载"
+"Show in thread details":
+  en: "Show in thread details"
+  zh: "在会话详情中显示"
+"Reset thread details to default":
+  en: "Reset thread details to default"
+  zh: "重置会话详情为默认值"
+"Sidebar thread rows":
+  en: "Sidebar thread rows"
+  zh: "侧边栏线程行"
+"Customize":
+  en: "Customize"
+  zh: "自定义"
+"Choose what each thread row shows, and where.":
+  en: "Choose what each thread row shows, and where."
+  zh: "选择每个线程行显示的内容及位置。"
+"Choose what sidebar thread cards show, and where.":
+  en: "Choose what sidebar thread cards show, and where."
+  zh: "选择侧边栏线程卡片显示的内容及位置。"
+"Reset sidebar thread rows to default":
+  en: "Reset sidebar thread rows to default"
+  zh: "将侧边栏线程行重置为默认值"
+"Layout · drag items to move them":
+  en: "Layout · drag items to move them"
+  zh: "布局 · 拖动项目即可移动"
+"Spacer":
+  en: "Spacer"
+  zh: "间隔"
+"space":
+  en: "space"
+  zh: "间隔"
+"Top":
+  en: "Top"
+  zh: "顶部"
+"Middle":
+  en: "Middle"
+  zh: "中间"
+"Bottom":
+  en: "Bottom"
+  zh: "底部"
+"Hidden":
+  en: "Hidden"
+  zh: "已隐藏"
+"Drop an item here to hide it.":
+  en: "Drop an item here to hide it."
+  zh: "将项放到此处即可隐藏。"
+"Row height":
+  en: "Row height"
+  zh: "行高"
+"Fit each thread":
+  en: "Fit each thread"
+  zh: "适应每个线程"
+"Same height":
+  en: "Same height"
+  zh: "相同高度"
+"Project name":
+  en: "Project name"
+  zh: "项目名称"
+"Branch and worktree":
+  en: "Branch and worktree"
+  zh: "分支和工作树"
+"Running terminals":
+  en: "Running terminals"
+  zh: "运行中的终端"
+"Pull request":
+  en: "Pull request"
+  zh: "PR"
+"Linked issues":
+  en: "Linked issues"
+  zh: "已关联的 issue"
+"Running subagents":
+  en: "Running subagents"
+  zh: "运行中的子代理"
+"Time and status":
+  en: "Time and status"
+  zh: "时间和状态"
+"Icon only":
+  en: "Icon only"
+  zh: "仅图标"
+"Icon and name":
+  en: "Icon and name"
+  zh: "图标和名称"
+"One line":
+  en: "One line"
+  zh: "一行"
+"Wrap to two lines":
+  en: "Wrap to two lines"
+  zh: "换行至两行"
+"Advanced":
+  en: "Advanced"
+  zh: "高级"
+"Replay panel animation preview":
+  en: "Replay panel animation preview"
+  zh: "重播面板动画预览"
+"Reset panel animations to default":
+  en: "Reset panel animations to default"
+  zh: "重置面板动画为默认值"
+"Reset environment identification to default":
+  en: "Reset environment identification to default"
+  zh: "重置环境标识为默认值"
+"Reset composer context to default":
+  en: "Reset composer context to default"
+  zh: "重置输入框上下文为默认值"
+"Reset contrast to default":
+  en: "Reset contrast to default"
+  zh: "重置对比度为默认值"
+"Reset glass opacity to default":
+  en: "Reset glass opacity to default"
+  zh: "重置玻璃不透明度为默认值"
+"Reset chat width to default":
+  en: "Reset chat width to default"
+  zh: "重置聊天宽度为默认值"
+"Reset HTML preview width to default":
+  en: "Reset HTML preview width to default"
+  zh: "重置 HTML 预览宽度为默认值"
+"Reset effort display to default":
+  en: "Reset effort display to default"
+  zh: "重置推理强度显示为默认值"
+"Reset math rendering to default":
+  en: "Reset math rendering to default"
+  zh: "重置数学公式渲染为默认值"
+"Reset font smoothing to default":
+  en: "Reset font smoothing to default"
+  zh: "重置字体平滑为默认值"
+"Reset interface font to default":
+  en: "Reset interface font to default"
+  zh: "重置界面字体为默认值"
+"Reset prompt font to default":
+  en: "Reset prompt font to default"
+  zh: "重置提示词字体为默认值"
+"Reset code font to default":
+  en: "Reset code font to default"
+  zh: "重置代码字体为默认值"
+"Reset terminal font to default":
+  en: "Reset terminal font to default"
+  zh: "重置终端字体为默认值"
+"Reset monospace font to default":
+  en: "Reset monospace font to default"
+  zh: "重置等宽字体为默认值"
+"Interface font size":
+  en: "Interface font size"
+  zh: "界面字号"
+"Prompt font size":
+  en: "Prompt font size"
+  zh: "提示词字号"
+"Code font size":
+  en: "Code font size"
+  zh: "代码字号"
+"Terminal font size":
+  en: "Terminal font size"
+  zh: "终端字号"
+"Word wrap":
+  en: "Word wrap"
+  zh: "自动换行"
+"Reset word wrapping to default":
+  en: "Reset word wrapping to default"
+  zh: "重置自动换行为默认值"
+"Choose colors for additions and deletions, including change counts.":
+  en: "Choose colors for additions and deletions, including change counts."
+  zh: "选择新增和删除内容（包括改动计数）的颜色。"
+"Reset diff colors to default":
+  en: "Reset diff colors to default"
+  zh: "重置差异颜色为默认值"
+"Red & green":
+  en: "Red & green"
+  zh: "红色与绿色"
+"Red & green (default)":
+  en: "Red & green (default)"
+  zh: "红色与绿色（默认）"
+"Blue & orange":
+  en: "Blue & orange"
+  zh: "蓝色与橙色"
+"Move":
+  en: "Move"
+  zh: "移动"
+"Choose how Dev and Nightly environments are identified.":
+  en: "Choose how Dev and Nightly environments are identified."
+  zh: "选择开发版与 Nightly 环境的标识方式。"
+"A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.":
+  en: "A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."
+  zh: "线程的状态（例如“工作中”或“完成”）显示在时间的位置。隐藏时间后，状态会留在第一行末尾。"
+"Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.":
+  en: "Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices."
+  zh: "面板动画时长和字体平滑仅作存储，NSH 尚无全局开关。原版的自定义主题导入/编辑器未移植——上方强调色预设即内置配色。"
+"Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it.":
+  en: "Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it."
+  zh: "选择线程详情卡片显示的内容。在卡片上右键可打开此列表，拖动某项即可移动它。"
+"Reset":
+  en: "Reset"
+  zh: "重置"
+"Thread details: %{enabled} of %{total} on":
+  en: "Thread details: %{enabled} of %{total} on"
+  zh: "会话详情：已启用 %{enabled}/%{total} 项"
+"Reset rich text composer to default":
+  en: "Reset rich text composer to default"
+  zh: "重置富文本输入框为默认值"
+"Reset send shortcut to default":
+  en: "Reset send shortcut to default"
+  zh: "重置发送快捷键为默认值"
+"Reset follow-up behavior to default":
+  en: "Reset follow-up behavior to default"
+  zh: "重置后续消息行为为默认值"
+"Subagents and side chats":
+  en: "Subagents and side chats"
+  zh: "子智能体和侧聊"
+"Open subagents and side chats in":
+  en: "Open subagents and side chats in"
+  zh: "子智能体和侧聊的打开位置"
+"Side panel":
+  en: "Side panel"
+  zh: "侧边面板"
+"Main view":
+  en: "Main view"
+  zh: "主视图"
+"Reset where subagents and side chats open to default":
+  en: "Reset where subagents and side chats open to default"
+  zh: "将子智能体和侧聊的打开位置重置为默认值"
+"Activity":
+  en: "Activity"
+  zh: "活动"
+"Tool calls in chat":
+  en: "Tool calls in chat"
+  zh: "聊天中的工具调用"
+"Show all":
+  en: "Show all"
+  zh: "全部显示"
+"Hide successful":
+  en: "Hide successful"
+  zh: "隐藏成功的调用"
+"Hide all":
+  en: "Hide all"
+  zh: "全部隐藏"
+"Zen":
+  en: "Zen"
+  zh: "专注模式"
+"Reset tool calls in chat to default":
+  en: "Reset tool calls in chat to default"
+  zh: "重置聊天中的工具调用为默认值"
+"Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.":
+  en: "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  zh: "隐藏智能体执行的命令、编辑和搜索。“隐藏成功的调用”仍保留失败项；“专注模式”仅显示最终回答。审批、提问和错误始终显示。"
+"Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the main view instead.":
+  en: "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the main view instead."
+  zh: "单击时子智能体、侧聊或关联环境中的会话在哪里打开。按住 %{modifier} 单击或中键单击会改为在主视图中打开。"
+"Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the side panel instead.":
+  en: "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the side panel instead."
+  zh: "单击时子智能体、侧聊或关联环境中的会话在哪里打开。按住 %{modifier} 单击或中键单击会改为在侧边面板中打开。"
+"Screen reader":
+  en: "Screen reader"
+  zh: "屏幕阅读器"
+"Screen reader announcements":
+  en: "Screen reader announcements"
+  zh: "屏幕阅读器播报"
+"Status only":
+  en: "Status only"
+  zh: "仅状态"
+"Status and messages":
+  en: "Status and messages"
+  zh: "状态和消息"
+"Everything":
+  en: "Everything"
+  zh: "全部"
+"What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.":
+  en: "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step."
+  zh: "屏幕阅读器会从当前会话中播报：一轮开始、需要你处理以及结束。“状态和消息”还会播报智能体在最后一条消息之前写下的内容。“全部”会播报每一步。"
+"Reset screen reader announcements to default":
+  en: "Reset screen reader announcements to default"
+  zh: "重置屏幕阅读器播报为默认值"
+"Screen reader window title":
+  en: "Screen reader window title"
+  zh: "屏幕阅读器窗口标题"
+"Reset screen reader window title to default":
+  en: "Reset screen reader window title to default"
+  zh: "重置屏幕阅读器窗口标题为默认值"
+"Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.":
+  en: "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too."
+  zh: "将会话状态（如需要审批）和名称放在窗口标题开头，便于屏幕阅读器在切换应用时优先朗读。任务栏、共享屏幕和时间记录工具也会显示这些内容。"
+"Reset skills in slash menu to default":
+  en: "Reset skills in slash menu to default"
+  zh: "重置斜杠菜单中的技能为默认值"
+"Needs approval":
+  en: "Needs approval"
+  zh: "待批准"
+"Needs your input":
+  en: "Needs your input"
+  zh: "需要你的输入"
+"Assistant":
+  en: "Assistant"
+  zh: "助手"

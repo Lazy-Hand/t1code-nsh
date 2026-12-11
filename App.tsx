@@ -1,6 +1,6 @@
 import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
 import { Button, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
-import { Window } from "nsh/desktop";
+import { Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
 import {
   ensureOpenCode,
@@ -79,8 +79,21 @@ import {
   writeBotFiles,
   type BotTemplateId,
 } from "./src/bots";
-import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, type Message, type Project, type Thread } from "./src/data";
-import { DetailsCard, RightColumn, type RightTab } from "./src/RightPanel";
+import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, threadPendingApproval, type Message, type Project, type Thread } from "./src/data";
+import {
+  DetailsCard,
+  resolveThreadDetailsCardMode,
+  RightColumn,
+  THREAD_DETAILS_CARD_GAP,
+  THREAD_DETAILS_CARD_WIDTH,
+  type RightTab,
+} from "./src/RightPanel";
+import { resolveThreadDetailsVisibility } from "./src/threadDetailsItems";
+import {
+  BrowserMiniPlayer,
+  openSeparateBrowserWindow,
+  type BrowserMiniPlayerState,
+} from "./src/BrowserMiniPlayer";
 import { Sidebar } from "./src/Sidebar";
 import { Icon } from "./src/Icon";
 import {
@@ -91,13 +104,21 @@ import {
   loadGeneralSettings,
   saveGeneralSettings,
   loadProviderInstances,
+  loadProviderProbes,
+  loadUsageSources,
   saveProviderInstances,
+  saveProviderProbes,
+  saveUsageSources,
   DEFAULT_PROVIDER_INSTANCES,
   type ProviderInstance,
   loadModelPrefs,
   loadPersisted,
+  loadThreadPanelVisibility,
   saveModelPrefs,
   savePersisted,
+  saveThreadPanelVisibility,
+  DEFAULT_THREAD_PANEL_VISIBILITY,
+  type ThreadPanelVisibility,
   type GeneralSettings,
   type ModelPrefs,
   DEFAULT_SOURCE_CONTROL_SETTINGS,
@@ -162,6 +183,7 @@ import {
   DEFAULT_APPEARANCE,
   loadAppearance,
   resolveFonts,
+  resolvedSchemeOf,
   saveAppearance,
   HTML_PREVIEW_WIDTH_PX,
   type AppearanceSettings,
@@ -226,6 +248,13 @@ function App() {
   const providerInstances = signal<ProviderInstance[]>([
     ...DEFAULT_PROVIDER_INSTANCES,
   ]);
+  const providerProbes = signal<
+    Record<
+      string,
+      { path: string | null; version: string | null; authenticated: boolean | null; authDetail: string | null; at: number }
+    >
+  >({});
+  const usageSources = signal<{ id: string; kind: "relay" | "http"; name: string; url: string }[]>([]);
   const applyProviderServe = (list: ProviderInstance[]) => {
     const oc = list.find((i) => i.id === "opencode");
     applyServeConfig({
@@ -333,6 +362,13 @@ function App() {
     }
     threadConfirmTarget.set({ kind: "archive", id: threadId });
   };
+  const requestTerminalClose = (proceed: () => void) => {
+    if (!general().confirmTerminalClose) {
+      proceed();
+      return;
+    }
+    threadConfirmTarget.set({ kind: "terminal-close", id: "terminal", proceed });
+  };
   const requestDeleteBot = (slug: string) => {
     botDeleteFiles.set(false);
     botDeleteTarget.set(slug);
@@ -343,7 +379,6 @@ function App() {
     );
     threads.set(next);
     if (selectedId() === threadId) {
-      detailsOpen.set(false);
       const fallback = next.find((t) => !t.archived);
       if (fallback) selectedId.set(fallback.id);
     }
@@ -371,6 +406,11 @@ function App() {
     }
     const next = threads().filter((t) => t.id !== threadId);
     threads.set(next);
+    if (threadId in detailsVisibility()) {
+      const visMap = { ...detailsVisibility() };
+      delete visMap[threadId];
+      detailsVisibility.set(visMap);
+    }
     if (selectedId() === threadId) {
       const fallback = next.find((t) => !t.archived) ?? next[0];
       if (fallback) selectedId.set(fallback.id);
@@ -987,6 +1027,7 @@ function App() {
     void saveSnapShotSettings(next);
   };
   const browserSettings = signal<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
+  const miniPlayer = signal<BrowserMiniPlayerState | null>(null);
   const updateBrowserSettings = (patch: Partial<BrowserSettings>) => {
     const next = { ...browserSettings(), ...patch };
     browserSettings.set(next);
@@ -1085,22 +1126,16 @@ function App() {
   keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
   keymap.bind("mod+j", () => bottomTerminalOpen.set(!bottomTerminalOpen()));
   keymap.bind("mod+d", () => {
-    if (surfaceTab() === "diff" && columnOpen()) columnOpen.set(false);
-    else {
-      surfaceTab.set("diff");
-      columnOpen.set(true);
-    }
+    if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
+    else openRightTab("diff");
   });
   keymap.bind("mod+shift+j", () => {
-    if (surfaceTab() === "preview" && columnOpen()) columnOpen.set(false);
-    else {
-      surfaceTab.set("preview");
-      columnOpen.set(true);
-    }
+    if (surfaceTab() === "preview" && columnOpen()) setColumnOpen(false);
+    else openRightTab("preview");
   });
   keymap.bind("mod+w", () => {
     if (settingsOpen()) settingsOpen.set(false);
-    else if (columnOpen()) columnOpen.set(false);
+    else if (columnOpen()) setColumnOpen(false);
   });
   keymap.bind("mod+[", () => navGo(-1));
   keymap.bind("mod+]", () => navGo(1));
@@ -1115,17 +1150,27 @@ function App() {
       paletteSel.set(0);
     }
   });
+  const requestedPreview = signal<{ seq: number; url: string } | null>(null);
+  let previewReqSeq = 0;
   const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
-    const cwd = projects.find((p) => p.id === projectId)?.path ?? "";
+    const cwd = allProjects().find((p) => p.id === projectId)?.path ?? "";
     settingsOpen.set(false);
     actionRun.set({
       name: action.name || action.command,
       command: action.command,
       cwd,
     });
-  };  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
+    if (action.autoOpenPreview && action.previewUrl?.trim()) {
+      requestedPreview.set({ seq: ++previewReqSeq, url: action.previewUrl.trim() });
+      openRightTab("preview");
+    }
+  };
+  const activeProjectActions = () => [
+    ...(projectSettings()["__all"]?.actions ?? []),
+    ...(projectSettings()[selected().projectId]?.actions ?? []),
+  ];  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
   let toastTimer: number | undefined;
   let beepSound: Sound | null = null;
   let beepLoading: Promise<Sound> | null = null;
@@ -1185,22 +1230,151 @@ function App() {
     }
   };
   const selectedId = signal(initialThreads[0].id);
+  const openRightTabs = signal<RightTab[]>([]);
   const surfaceTab = signal<RightTab | null>(null);
+  const openRightTab = (tab: RightTab) => {
+    if (!openRightTabs().includes(tab)) {
+      openRightTabs.set([...openRightTabs(), tab]);
+    }
+    surfaceTab.set(tab);
+    setColumnOpen(true);
+  };
+  const requestedSideThreadId = signal<string | null>(null);
+  const openRelatedThread = (tid: string) => {
+    if (general().sideThreadOpenTarget === "main") {
+      selectThread(tid);
+      return;
+    }
+    requestedSideThreadId.set(tid);
+    openRightTab("side-chat");
+  };
+  const closeRightTab = (tab: RightTab, force = false) => {
+    if (
+      tab === "terminal" &&
+      !force &&
+      general().confirmTerminalClose &&
+      openRightTabs().includes(tab)
+    ) {
+      requestTerminalClose(() => closeRightTab(tab, true));
+      return;
+    }
+    const remaining = openRightTabs().filter((x) => x !== tab);
+    openRightTabs.set(remaining);
+    if (surfaceTab() === tab) {
+      surfaceTab.set(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+    }
+  };
   // Two-column by default: the third column (right panel) starts
-  // collapsed. The details card is a floating popover over the chat,
-  // opened by its own header button (SquareMenu in the original) —
-  // PanelRight toggles the third column, not the popover.
-  const detailsOpen = signal(false);
+  // collapsed — PanelRight toggles the third column, not the details card.
+  // The details card follows the original rightPanelStore semantics:
+  // per-thread visibility defaulting to inlineOpen:true / popoverOpen:false,
+  // so in the normal (wide-enough) state the card is a resident inline
+  // floating card, and only narrow canvases demote it to a SquareMenu
+  // popover (resolveThreadDetailsCardMode; the canvas is measured with
+  // onLayout below). SquareMenu toggles whichever presentation is active.
+  const detailsVisibility = signal<Record<string, ThreadPanelVisibility>>({});
+  const canvasSize = signal({ width: 0, height: 0 });
+  const threadFindOpen = signal(false);
   const columnOpen = signal(false);
+  const detailsVisFor = (id: string): ThreadPanelVisibility =>
+    detailsVisibility()[id] ?? DEFAULT_THREAD_PANEL_VISIBILITY;
+  const setDetailsVis = (id: string, patch: Partial<ThreadPanelVisibility>) => {
+    if (!id) return;
+    const cur = detailsVisFor(id);
+    const next = { ...cur, ...patch };
+    if (next.inlineOpen === cur.inlineOpen && next.popoverOpen === cur.popoverOpen) return;
+    const map = { ...detailsVisibility() };
+    // Mirror updateThreadPanelVisibilityMap: the default-equivalent state
+    // is represented by having no entry at all.
+    if (next.inlineOpen && !next.popoverOpen) delete map[id];
+    else map[id] = next;
+    detailsVisibility.set(map);
+  };
+  // Canvas height excludes the 52px thread header inside ThreadView.
+  const detailsCardMode = () =>
+    resolveThreadDetailsCardMode(canvasSize().width, canvasSize().height - 52);
+  const detailsCardOpen = () => {
+    const vis = detailsVisFor(selectedId());
+    return detailsCardMode() === "inline" ? vis.inlineOpen : vis.popoverOpen;
+  };
+  const toggleDetails = () => {
+    const id = selectedId();
+    const vis = detailsVisFor(id);
+    if (detailsCardMode() === "inline") {
+      // ThreadDetailsCard clears a stale popover flag when the card is inline.
+      setDetailsVis(id, { inlineOpen: !vis.inlineOpen, popoverOpen: false });
+    } else {
+      setDetailsVis(id, { popoverOpen: !vis.popoverOpen });
+    }
+  };
+  const dismissDetailsPopover = () =>
+    setDetailsVis(selectedId(), { popoverOpen: false });
+  // Placement below the 52px header: gap 12 from the canvas top, pushed
+  // under the find bar by its reserved height (36 + gap) while it is open.
+  const detailsCardStyle = () => {
+    const topInset = threadFindOpen() ? 36 + THREAD_DETAILS_CARD_GAP : 0;
+    const canvasHeight = canvasSize().height - 52;
+    const style: {
+      position: "absolute";
+      top: number;
+      right: number;
+      width: number;
+      zIndex: number;
+      maxHeight?: number;
+    } = {
+      position: "absolute",
+      top: 52 + THREAD_DETAILS_CARD_GAP + topInset,
+      right: THREAD_DETAILS_CARD_GAP,
+      width: THREAD_DETAILS_CARD_WIDTH,
+      zIndex: 20,
+    };
+    if (canvasHeight > 0) {
+      style.maxHeight = Math.max(
+        0,
+        canvasHeight - THREAD_DETAILS_CARD_GAP - topInset - THREAD_DETAILS_CARD_GAP,
+      );
+    }
+    return style;
+  };
+  // Mirror the original updateThread transitions: opening the right panel
+  // clears the popover flag; closing it promotes a popover-only request
+  // back to a resident inline card.
+  const setColumnOpen = (next: boolean) => {
+    const cur = columnOpen();
+    if (cur === next) return;
+    columnOpen.set(next);
+    const vis = detailsVisFor(selectedId());
+    if (!cur && next && vis.popoverOpen) {
+      setDetailsVis(selectedId(), { popoverOpen: false });
+    } else if (cur && !next && vis.popoverOpen && !vis.inlineOpen) {
+      setDetailsVis(selectedId(), { inlineOpen: true });
+    }
+  };
+  effect(() => {
+    if (detailsCardMode() !== "inline") return;
+    const id = selectedId();
+    if (detailsVisFor(id).popoverOpen) setDetailsVis(id, { popoverOpen: false });
+  });
   const bottomTerminalOpen = signal(false);
   const lastUsageByThread = signal<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
   const settingsOpen = signal(false);
+  const settingsViewport = signal({ width: 0, height: 0 });
+  // AppRouteModal viewport padding: p-6 (pt below the native titlebar),
+  // lg:p-10 at >=1024px; popup caps at 80rem x 60rem.
+  const settingsPad = () => {
+    const pad = settingsViewport().width >= 1024 ? 40 : 24;
+    let tb = 0;
+    try {
+      tb = currentWindow().titleBar().height;
+    } catch {}
+    return { pad, top: Math.max(pad, tb) };
+  };
   const appearance = signal<AppearanceSettings>(DEFAULT_APPEARANCE);
   const modelPrefs = signal<ModelPrefs>(DEFAULT_MODEL_PREFS);
   const openDiff = () => {
-    surfaceTab.set("diff");
-    columnOpen.set(true);
-    detailsOpen.set(false);
+    // Opening the panel clears only the popover flag (updateThread); a
+    // resident inline card stays, unless the narrower canvas demotes it.
+    openRightTab("diff");
   };
   const agentNote = signal("");
   const files = signal<string[]>(demoFiles);
@@ -1208,7 +1382,11 @@ function App() {
   const filePickerOpen = signal(false);
   const paletteOpen = signal(false);
   const botDeleteTarget = signal<string | null>(null);
-  const threadConfirmTarget = signal<{ kind: "delete" | "archive" | "unpin"; id: string } | null>(null);
+  const threadConfirmTarget = signal<{
+    kind: "delete" | "archive" | "unpin" | "terminal-close";
+    id: string;
+    proceed?: () => void;
+  } | null>(null);
   const botDeleteFiles = signal(false);
   const paletteQuery = signal("");
   const paletteSel = signal(0);
@@ -1219,6 +1397,17 @@ function App() {
     void loadFilePreview(root, relPath).then((preview) => {
       if (preview) previewFile.set(preview);
     });
+  };
+  const refreshFiles = () => {
+    const root = lastRootDir;
+    if (!root) return;
+    void loadProjectFiles(root)
+      .then((list) => {
+        files.set(list.length ? list : ["(empty directory)"]);
+      })
+      .catch((e) => {
+        filesNote.set(`Demo file tree — real read failed (${errorText(e)})`);
+      });
   };
   const filePickerRows = () => {
     const q = filePickerQuery().trim().toLowerCase();
@@ -1242,8 +1431,7 @@ function App() {
   const pickFile = (relPath: string) => {
     filePickerOpen.set(false);
     filePickerQuery.set("");
-    surfaceTab.set("files");
-    columnOpen.set(true);
+    openRightTab("files");
     selectFile(relPath);
   };
   const filesNote = signal("Demo file tree (loading real files…)");
@@ -1255,6 +1443,7 @@ function App() {
   // otherwise overwrite stored state with the demo seed before load ends.
   let persistenceReady = false;
   let modelPrefsReady = false;
+  let detailsVisibilityReady = false;
   void (async () => {
     appearance.set(await loadAppearance());
     const lang = await loadLanguageSetting();
@@ -1263,6 +1452,8 @@ function App() {
     general.set(await loadGeneralSettings());
     const loadedProviders = await loadProviderInstances();
     providerInstances.set(loadedProviders);
+    providerProbes.set(await loadProviderProbes());
+    usageSources.set(await loadUsageSources());
     applyProviderServe(loadedProviders);
     try {
       Notifications.on("press", ({ id }) => {
@@ -1272,6 +1463,8 @@ function App() {
     } catch {}
     modelPrefs.set(await loadModelPrefs());
     modelPrefsReady = true;
+    detailsVisibility.set(await loadThreadPanelVisibility());
+    detailsVisibilityReady = true;
     projectSettings.set(await loadProjectSettings());
     worktreeSettings.set(await loadWorktreeSettings());
     sourceControlSettings.set(await loadSourceControlSettings());
@@ -1361,11 +1554,45 @@ function App() {
   effect(() => {
     const current = appearance();
     applyAppearance(current);
+    applyScrollbarTheme(resolvedSchemeOf(current.mode));
     if (appearanceReady) void saveAppearance(current);
+  });
+  // Window title (original resolveWindowTitle): desktop format is
+  // "{project} / {thread}"; the screen-reader variant prefixes the
+  // thread status and reads "{thread} - {project}".
+  effect(() => {
+    const srOn = general().screenReaderWindowTitle;
+    const th = selected();
+    const proj = allProjects().find((p) => p.id === th.projectId);
+    const statusWord = !srOn
+      ? null
+      : threadPendingApproval(th)
+        ? t("Needs approval")
+        : th.status === "waiting"
+          ? t("Needs your input")
+          : th.status === "running"
+            ? t("Working")
+            : null;
+    const title = !th.title
+      ? statusWord
+        ? `${statusWord}: t1code-nsh`
+        : "t1code-nsh"
+      : srOn
+        ? `${statusWord ? `${statusWord}: ` : ""}${th.title}${proj ? ` - ${proj.name}` : ""}`
+        : proj
+          ? `${proj.name} / ${th.title}`
+          : th.title;
+    try {
+      currentWindow().set({ title });
+    } catch {}
   });
   effect(() => {
     const prefs = modelPrefs();
     if (modelPrefsReady) void saveModelPrefs(prefs);
+  });
+  effect(() => {
+    const map = detailsVisibility();
+    if (detailsVisibilityReady) void saveThreadPanelVisibility(map);
   });
   const catalogCache = signal<ModelCatalog | null>(null);
   // Warm the OpenCode serve + model catalog in the background at
@@ -2323,22 +2550,16 @@ function App() {
         label: t("Toggle diff"),
         hint: "mod+d",
         run: () => {
-          if (surfaceTab() === "diff" && columnOpen()) columnOpen.set(false);
-          else {
-            surfaceTab.set("diff");
-            columnOpen.set(true);
-          }
+          if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
+          else openRightTab("diff");
         },
       },
       {
         label: t("Toggle browser preview"),
         hint: "mod+shift+j",
         run: () => {
-          if (surfaceTab() === "preview" && columnOpen()) columnOpen.set(false);
-          else {
-            surfaceTab.set("preview");
-            columnOpen.set(true);
-          }
+          if (surfaceTab() === "preview" && columnOpen()) setColumnOpen(false);
+          else openRightTab("preview");
         },
       },
       { label: t("Go back"), hint: "mod+[", run: () => navGo(-1) },
@@ -2494,26 +2715,41 @@ function App() {
               envVersion={appInfo().version ?? undefined}
               groupingMode={general().sidebarProjectGroupingMode}
               workingShelfEnabled={general().sidebarWorkingShelfEnabled}
+              rowLayout={general().sidebarRowLayout}
               navigationEntries={general().navigationEntries}
-              onOpenPullRequests={() => {
-                surfaceTab.set("diff");
-                columnOpen.set(true);
-              }}
+              onOpenPullRequests={() => openRightTab("diff")}
               onOpenIssues={() => openSettingsAt("source-control")}
               onOpenUsage={() => openSettingsAt("providers")}
+              scheme={resolvedSchemeOf(appearance().mode)}
             />
           </ResizablePanel>
           <ResizablePanel minSize={320}>
-            <View class="flex-1">
+            <View
+              class="flex-1"
+              onLayout={({ bounds }) => {
+                const { width, height } = bounds.size;
+                const cur = canvasSize();
+                if (cur.width !== width || cur.height !== height) {
+                  canvasSize.set({ width, height });
+                }
+              }}
+            >
               <ThreadView
                 thread={selected()}
                 project={
                   allProjects().find((p) => p.id === selected().projectId) ?? projects[0]
                 }
                 onSend={send}
-                onToggleDetails={() => detailsOpen.set(!detailsOpen())}
+                onToggleDetails={toggleDetails}
+                threadPanelOpen={detailsCardOpen()}
+                onFindOpenChange={(open) => threadFindOpen.set(open)}
+                confirmTerminalClose={general().confirmTerminalClose}
+                onTerminalCloseRequest={requestTerminalClose}
                 terminalOpen={bottomTerminalOpen()}
                 onToggleTerminal={() => bottomTerminalOpen.set(!bottomTerminalOpen())}
+                projectActions={activeProjectActions()}
+                onRunProjectAction={(a) => runProjectAction(selected().projectId, a)}
+                onOpenProjectActions={() => openSettingsAt("projects")}
                 lastUsage={lastUsageByThread()[selected().id] ?? null}
                 onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
                 workspacePath={selected().workspacePath}
@@ -2524,11 +2760,11 @@ function App() {
                     ),
                   );
                 }}
-                onToggleRightPanel={() => columnOpen.set(!columnOpen())}
+                onToggleRightPanel={() => setColumnOpen(!columnOpen())}
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
                 effortDisplay={appearance().effortDisplay}
-                scheme={appearance().mode === "dark" ? "dark" : appearance().mode === "light" ? "light" : colorScheme()}
+                scheme={resolvedSchemeOf(appearance().mode)}
                 effortLabel={(() => {
                   const g = effortGlyphFor(
                     catalogCache()?.providers
@@ -2554,6 +2790,8 @@ function App() {
                   return g && "bars" in g ? g.bars : null;
                 })()}
                 renderMath={appearance().renderMath}
+                toolCallVisibility={general().toolCallVisibility}
+                screenReaderAnnouncements={general().screenReaderAnnouncements}
                 composerContext={appearance().composerContext}
                 diffText={diffText()}
                 promptFontFamily={resolveFonts(appearance()).prompt}
@@ -2643,6 +2881,7 @@ function App() {
                       : [...favs, key],
                   });
                 }}
+                providerInstances={providerInstances()}
                 onPermissionMode={(mode) => {
                   const threadId = selectedId();
                   modelPrefs.set({
@@ -2656,10 +2895,8 @@ function App() {
                   );
                 }}
               />
-              {detailsOpen() ? (
-                <View
-                  style={{ position: "absolute", top: 60, right: 12, width: 320 }}
-                >
+              {detailsCardOpen() ? (
+                <View style={detailsCardStyle()}>
                   <DetailsCard
                     project={
                       allProjects().find((p) => p.id === selected().projectId) ??
@@ -2683,14 +2920,23 @@ function App() {
                           "",
                       );
                     }}
-                    onOpenFiles={() => {
-                      surfaceTab.set("files");
-                      columnOpen.set(true);
+                    onOpenFiles={() => openRightTab("files")}
+                    projectActions={activeProjectActions()}
+                    onRunProjectAction={(a) => {
+                      runProjectAction(selected().projectId, a);
+                    }}
+                    onOpenProjectSettings={() => {
+                      dismissDetailsPopover();
+                      openSettingsAt("projects");
+                    }}
+                    onOpenPr={() => {
+                      openRightTab("pr");
                     }}
                     gitQuickAction={resolveGitQuickAction(gitStatus(), gitBusy())}
                     gitMenuItems={gitMenuItems(gitStatus(), gitBusy())}
                     onGitAction={handleGitAction}
                     onGitQuickPress={handleGitQuickPress}
+                    visibility={resolveThreadDetailsVisibility(general().threadDetailsItems)}
                   />
                 </View>
               ) : null}
@@ -2704,10 +2950,19 @@ function App() {
           >
             <RightColumn
               tab={surfaceTab()}
-              onSelectTab={surfaceTab.set}
+              openTabs={openRightTabs()}
+              onOpenTab={openRightTab}
+              onCloseTab={closeRightTab}
+              onSelectTab={(tab) => {
+                if (tab === null) surfaceTab.set(null);
+                else openRightTab(tab);
+              }}
+              scheme={resolvedSchemeOf(appearance().mode)}
               files={files()}
               filesNote={filesNote()}
               onSelectFile={selectFile}
+              onClearPreviewFile={() => previewFile.set(null)}
+              onRefreshFiles={refreshFiles}
               previewFile={previewFile()}
               diffText={diffText()}
               diffNote={diffNote()}
@@ -2720,19 +2975,86 @@ function App() {
               browserHomepage={browserSettings().homepage}
               browserRestoreTabs={browserSettings().restoreTabs}
               browserSearchTemplate={browserSearchTemplate(browserSettings())}
+              browserDefaultZoomFactor={browserSettings().defaultZoomFactor}
+              requestedPreview={requestedPreview()}
+              onOpenBrowserMiniPlayer={(payload) => {
+                miniPlayer.set(payload);
+                setColumnOpen(false);
+              }}
+              onPopoutBrowserWindow={(payload) => {
+                openSeparateBrowserWindow({
+                  ...payload,
+                  cwd:
+                    selected().workspacePath ??
+                    (selected().projectId
+                      ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "")
+                      : ""),
+                  searchTemplate: browserSearchTemplate(browserSettings()),
+                });
+              }}
               diffColorScheme={appearance().diffColorScheme}
               diffLayout={general().diffLayout === "split" ? "split" : "unified"}
               diffIgnoreWhitespace={general().diffIgnoreWhitespace}
               diffExpandAll={!general().diffFilesCollapsed}
               cwd={selected().workspacePath ?? (selected().projectId ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "") : "")}
-              onClose={() => columnOpen.set(false)}
+              branch={selected().branch}
+              prs={selected().prs ?? []}
+              changedFiles={selected().changedFiles}
+              onAddPr={(ref) => {
+                const tid = selectedId();
+                threads.set(
+                  threads().map((th) =>
+                    th.id === tid && !(th.prs ?? []).includes(ref)
+                      ? { ...th, prs: [...(th.prs ?? []), ref] }
+                      : th,
+                  ),
+                );
+              }}
+              gitQuickAction={resolveGitQuickAction(gitStatus(), gitBusy())}
+              onGitQuickPress={handleGitQuickPress}
+              relatedThreads={threads().filter(
+                (th) => !th.archived && th.id !== selected().id && th.projectId === selected().projectId,
+              )}
+              onSelectThread={openRelatedThread}
+              requestedSideThreadId={requestedSideThreadId()}
+              sideThreadOpenTarget={general().sideThreadOpenTarget}
+              onInsertDraft={(text) => {
+                const tid = selected().id;
+                drafts.set({
+                  ...drafts(),
+                  [tid]: drafts()[tid] ? drafts()[tid] + "\n" + text : text,
+                });
+              }}
+              deviceHosts={deviceHosts()}
+              onProbeSshHost={(host) => probeSshDeviceHost(host)}
+              onOpenDevicesSettings={() => openSettingsAt("devices")}
+              confirmTerminalClose={general().confirmTerminalClose}
+              onTerminalCloseRequest={requestTerminalClose}
+              onClose={() => setColumnOpen(false)}
             />
           </ResizablePanel>
         </ResizablePanelGroup>
+      {miniPlayer() ? (
+        <BrowserMiniPlayer
+          state={miniPlayer()!}
+          cwd={
+            selected().workspacePath ??
+            (selected().projectId
+              ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "")
+              : "")
+          }
+          searchTemplate={browserSearchTemplate(browserSettings())}
+          onDockToPanel={() => {
+            miniPlayer.set(null);
+            openRightTab("preview");
+          }}
+          onClose={() => miniPlayer.set(null)}
+        />
+      ) : null}
       {commitDialog() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -2852,8 +3174,8 @@ function App() {
       ) : null}
       {prDialogOpen() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[640px] max-w-[94%] max-h-[86%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -2912,8 +3234,8 @@ function App() {
       ) : null}
       {groupDialog() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[480px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -3005,8 +3327,8 @@ function App() {
       ) : null}
       {paletteOpen() ? (
         <View
-          class="items-center justify-start bg-black/40 pt-[12%]"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 60 }}
+          class="items-center justify-start bg-background/60 pt-[12%]"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 60 }}
         >
           <View class="w-[560px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 py-2 border-b border-border">
@@ -3062,8 +3384,8 @@ function App() {
       ) : null}
       {filePickerOpen() ? (
         <View
-          class="items-center justify-start bg-black/40 pt-[12%]"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 55 }}
+          class="items-center justify-start bg-background/60 pt-[12%]"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 55 }}
         >
           <View class="w-[560px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="px-3 py-2 border-b border-border">
@@ -3102,13 +3424,15 @@ function App() {
       ) : null}
       {threadConfirmTarget() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 57 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 57 }}
         >
           <View class="w-[440px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="px-4 py-3 gap-2">
               <Text class="text-sm font-medium text-foreground">
-                {threadConfirmTarget()!.kind === "delete"
+                {threadConfirmTarget()!.kind === "terminal-close"
+                  ? t(`Close terminal "%{label}"?`, { label: t("Terminal") })
+                  : threadConfirmTarget()!.kind === "delete"
                   ? t(`Delete thread "%{title}"?`, {
                       title: threads().find((x) => x.id === threadConfirmTarget()!.id)?.title ?? "",
                     })
@@ -3123,6 +3447,10 @@ function App() {
               {threadConfirmTarget()!.kind === "delete" ? (
                 <Text class="text-xs text-muted-foreground">
                   {t("This permanently clears conversation history for this thread.")}
+                </Text>
+              ) : threadConfirmTarget()!.kind === "terminal-close" ? (
+                <Text class="text-xs text-muted-foreground">
+                  {t("This stops the running process and clears its history.")}
                 </Text>
               ) : null}
             </View>
@@ -3158,6 +3486,18 @@ function App() {
                 >
                   <Text class="text-sm text-primary-foreground">{t("Unpin thread")}</Text>
                 </Button>
+              ) : threadConfirmTarget()!.kind === "terminal-close" ? (
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                  accessibilityLabel={t("Close terminal")}
+                  onPress={() => {
+                    const target = threadConfirmTarget();
+                    threadConfirmTarget.set(null);
+                    target?.proceed?.();
+                  }}
+                >
+                  <Text class="text-sm font-medium text-white">{t("Close terminal")}</Text>
+                </Button>
               ) : (
                 <Button
                   class="h-8 px-3 items-center justify-center rounded-md bg-primary"
@@ -3177,8 +3517,8 @@ function App() {
       ) : null}
       {botDeleteTarget() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 58 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 58 }}
         >
           <View class="w-[440px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="px-4 py-3 gap-2 border-b border-border">
@@ -3226,8 +3566,8 @@ function App() {
       ) : null}
       {snoozeDialogThread() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[420px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -3314,26 +3654,78 @@ function App() {
               ) : null}
               {settingsOpen() ? (
                 <View
+                  class="bg-background/60"
                   style={{
                     position: "absolute",
                     top: 0,
                     left: 0,
                     right: 0,
                     bottom: 0,
+                    backdropFilter: "blur(4px)",
+                    maskImage: "linear-gradient(#000000, #000000)",
+                  }}
+                  onLayout={({ bounds }) => {
+                    const { width, height } = bounds.size;
+                    const cur = settingsViewport();
+                    if (cur.width !== width || cur.height !== height) {
+                      settingsViewport.set({ width, height });
+                    }
                   }}
                 >
-                  <Button
-                    class="absolute inset-0 bg-black/30"
+                  <View
+                    class="absolute inset-0"
                     accessibilityLabel={t("Close settings backdrop")}
                     onPress={() => settingsOpen.set(false)}
                   />
-                  <View class="flex-1 items-center justify-center p-6">
-                    <View class="w-full max-w-[1152px] flex-1 rounded-2xl border border-border shadow-2xl overflow-hidden bg-background">
+                  <View
+                    class="flex-1 items-center justify-center"
+                    style={{
+                      paddingTop: settingsPad().top,
+                      paddingLeft: settingsPad().pad,
+                      paddingRight: settingsPad().pad,
+                      paddingBottom: settingsPad().pad,
+                    }}
+                  >
+                    <View class="w-full max-w-[1280px] max-h-[960px] flex-1 rounded-2xl border border-border shadow-2xl overflow-hidden bg-background">
 <SettingsView
                     settings={appearance()}
                     onChange={(patch) => appearance.set({ ...appearance(), ...patch })}
                     onRestoreDefaults={() => updateGeneral({ ...DEFAULT_GENERAL_SETTINGS, navigationEntries: { ...DEFAULT_GENERAL_SETTINGS.navigationEntries } })}
                     onRestoreAppearanceDefaults={() => appearance.set(DEFAULT_APPEARANCE)}
+                    providerProbes={providerProbes()}
+                    onProviderProbesChange={(next) => {
+                      providerProbes.set(next);
+                      void saveProviderProbes(next);
+                    }}
+                    onRefreshCatalog={() => {
+                      void fetchModelCatalog({
+                        refresh: true,
+                        instances: catalogInstances(),
+                      })
+                        .then(async (c) => {
+                          catalogCache.set(c);
+                          const merged = await withPiProvider(c);
+                          const stdio = await withStdioProviders(
+                            merged,
+                            catalogInstances(),
+                          );
+                          catalogCache.set(withReplayProvider(stdio));
+                        })
+                        .catch(() => {});
+                    }}
+                    usageSources={usageSources()}
+                    onUsageSourcesChange={(next) => {
+                      usageSources.set(next);
+                      void saveUsageSources(next);
+                    }}
+                    favorites={modelPrefs().favorites}
+                    onToggleFavoriteModel={(key) => {
+                      const favs = modelPrefs().favorites;
+                      modelPrefs.set({
+                        ...modelPrefs(),
+                        favorites: favs.includes(key) ? favs.filter((f) => f !== key) : [...favs, key],
+                      });
+                    }}
                     onClose={() => settingsOpen.set(false)}
                     language={languageSetting()}
                     onLanguageChange={setLanguageSetting}
@@ -3415,8 +3807,8 @@ function App() {
               ) : null}
       {actionRun() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[720px] h-[460px] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -3445,19 +3837,26 @@ function App() {
   );
 }
 
-// One thin light-gray scrollbar everywhere (nsh/base Scrollbar.setTheme
-// applies to every Scroll/List whose scrollbar prop is true, the default).
-Scrollbar.setTheme({
-  mode: "always",
-  minThumbLength: 32,
-  vertical: {
-    class: "absolute inset-y-0 right-0 w-3 p-[3px]",
-    thumbClass: "w-full rounded-full bg-neutral-400 hover:bg-neutral-500",
-  },
-  horizontal: {
-    class: "absolute inset-x-0 bottom-0 h-3 p-[3px]",
-    thumbClass: "h-full rounded-full bg-neutral-400 hover:bg-neutral-500",
-  },
-});
+// One thin scrollbar matching the active appearance scheme (light/dark).
+function applyScrollbarTheme(scheme: "light" | "dark"): void {
+  const thumb =
+    scheme === "dark"
+      ? "rounded-full bg-white/35 hover:bg-white/45"
+      : "rounded-full bg-neutral-400/70 hover:bg-neutral-500/80";
+  Scrollbar.setTheme({
+    mode: "always",
+    minThumbLength: 32,
+    vertical: {
+      class: "absolute inset-y-0 right-0 w-3 p-[3px]",
+      thumbClass: `w-full ${thumb}`,
+    },
+    horizontal: {
+      class: "absolute inset-x-0 bottom-0 h-3 p-[3px]",
+      thumbClass: `h-full ${thumb}`,
+    },
+  });
+}
+
+applyScrollbarTheme(colorScheme());
 
 mount(App);

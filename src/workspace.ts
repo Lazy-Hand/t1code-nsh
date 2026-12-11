@@ -1,5 +1,6 @@
 import { readdir, readFile } from "fs/promises";
 import { run } from "process";
+import { normalizeProjectActionFields, type ProjectAction } from "./persistence";
 
 // Real workspace reads (Milestone 2 of docs/PLAN.md), with demo fallback.
 // fs reads and the git child's cwd need capabilities.fs roots for the
@@ -128,5 +129,40 @@ export async function loadFilePreview(rootAbs: string, relPath: string): Promise
       absPath,
       truncated: false,
     };
+  }
+}
+
+/** Pure: parse `t3.json` `scripts` entries into importable project actions. */
+export function parseT3ProjectScripts(raw: string): Omit<ProjectAction, "id">[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { scripts?: unknown }).scripts)) {
+      return [];
+    }
+    const scripts = (parsed as { scripts: unknown[] }).scripts;
+    const out: Omit<ProjectAction, "id">[] = [];
+    for (const entry of scripts) {
+      if (!entry || typeof entry !== "object") continue;
+      const normalized = normalizeProjectActionFields(entry as Record<string, unknown>);
+      const name = normalized.name.trim();
+      const command = normalized.command.trim();
+      if (!name || !command) continue;
+      out.push({ ...normalized, name, command });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Load importable scripts from `<projectRoot>/t3.json`; returns [] on error or missing file. */
+export async function loadT3ProjectScripts(rootAbs: string): Promise<Omit<ProjectAction, "id">[]> {
+  const base = rootAbs.replace(/\/+$/, "");
+  if (!base) return [];
+  try {
+    const raw = await readFile(`${base}/t3.json`, "utf8");
+    return parseT3ProjectScripts(raw);
+  } catch {
+    return [];
   }
 }

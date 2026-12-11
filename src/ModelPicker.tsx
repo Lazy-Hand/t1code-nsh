@@ -1,6 +1,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import {
+  catalogProviderVisible,
   errorText,
   fetchModelCatalog,
   loadCatalogCache,
@@ -9,6 +10,7 @@ import {
   PERMISSION_MODE_LABELS,
   type ModelCatalog,
   type ModelSelection,
+  type CatalogProviderInstanceFilter,
   type PermissionMode,
 } from "./agent";
 import { brandIconName, Icon } from "./Icon";
@@ -30,6 +32,7 @@ export function ModelPicker(props: {
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
   onClose: () => void;
+  providerInstances?: CatalogProviderInstanceFilter[];
 }) {
   // Replay models are local data: show them immediately, then merge
   // in the server catalog when it arrives (instead of a blank list
@@ -81,19 +84,78 @@ export function ModelPicker(props: {
       cancelled = true;
     };
   });
+  const STDIO_CATALOG_IDS = new Set(["claudeAgent", "codex", "pi", "fx", "kiro", "antigravity", "custom"]);
+  const isOpenCodeSubProvider = (id: string) =>
+    !STDIO_CATALOG_IDS.has(id) && !id.startsWith("acp:") && id !== REPLAY_PROVIDER.id;
+  const railKeyFor = (providerId: string) =>
+    isOpenCodeSubProvider(providerId) ? "opencode" : providerId;
+  const instanceForProvider = (providerId: string) => {
+    const list = (props.providerInstances ?? []).filter((i) => i.enabled !== false);
+    if (providerId.startsWith("acp:")) {
+      const agentId = providerId.slice(4);
+      return list.find((i) => i.driver === "acpRegistry" && (i.agentId === agentId || i.id === agentId));
+    }
+    if (providerId === "claudeAgent") {
+      return list.find((i) => i.driver === "claudeAgent" || i.driver === "claude");
+    }
+    if (STDIO_CATALOG_IDS.has(providerId)) {
+      return list.find((i) => i.driver === providerId);
+    }
+    return list.find((i) => i.driver === "opencode") ?? list.find((i) => i.id === providerId);
+  };
+  const modelsForProvider = (provider: { id: string; models: { id: string; label: string }[] }) => {
+    const inst = instanceForProvider(provider.id);
+    const isStdio = STDIO_CATALOG_IDS.has(provider.id) || provider.id.startsWith("acp:");
+    const hidden = new Set(inst?.hiddenModels ?? []);
+    const keyOf = (modelId: string) =>
+      inst?.driver === "opencode" && !isStdio ? `${provider.id}/${modelId}` : modelId;
+    const built = provider.models.filter((m) => !hidden.has(keyOf(m.id)));
+    const includeCustoms =
+      inst !== undefined &&
+      (inst.driver !== "opencode" ? true : provider.id === "opencode");
+    const customs = includeCustoms
+      ? (inst.customModels ?? []).filter((c) => !hidden.has(c.slug))
+      : [];
+    return [
+      ...built.map((m) => ({ id: m.id, label: m.label })),
+      ...customs.map((c) => ({ id: c.slug, label: c.name || c.slug })),
+    ];
+  };
   const visibleProviders = () => {
     const cat = catalog();
     if (!cat) return [];
-    return cat.connected.length
+    const base = cat.connected.length
       ? cat.providers.filter((p) => cat.connected.includes(p.id))
       : cat.providers;
+    // Only providers the user added (enabled instances in Settings >
+    // Providers) show; Replay stays only as the offline fallback.
+    const filtered = base.filter((p) =>
+      catalogProviderVisible(p.id, props.providerInstances),
+    );
+    const nonReplay = filtered.filter((p) => p.id !== REPLAY_PROVIDER.id);
+    return nonReplay.length ? nonReplay : filtered;
+  };
+  const railTabs = () => {
+    const seen = new Set<string>();
+    const out: { id: string; name: string }[] = [];
+    for (const p of visibleProviders()) {
+      const key = railKeyFor(p.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: key,
+        name: key === "opencode" ? "OpenCode" : p.name,
+      });
+    }
+    return out;
   };
   const effectiveRail = () => {
-    const providers = visibleProviders();
-    const wanted = rail() || props.selected?.providerID || "";
+    const tabs = railTabs();
+    const raw = rail() || props.selected?.providerID || "";
+    const wanted = raw === "favorites" ? "favorites" : raw ? railKeyFor(raw) : "";
     if (wanted === "favorites") return "favorites";
-    if (providers.some((p) => p.id === wanted)) return wanted;
-    return providers[0]?.id ?? "favorites";
+    if (tabs.some((tab) => tab.id === wanted)) return wanted;
+    return tabs[0]?.id ?? "favorites";
   };
   // Effort bar binds the SELECTED model's traits (original
   // ComposerEffortBar in the picker footer; hover does not change it —
@@ -122,7 +184,7 @@ export function ModelPicker(props: {
         >
           <Icon name="star" size={17} color="#d97706" />
         </Button>
-        {visibleProviders().map((provider) => (
+        {railTabs().map((provider) => (
           <Button
             class={`size-9 items-center justify-center rounded-lg ${
               effectiveRail() === provider.id
@@ -186,10 +248,10 @@ export function ModelPicker(props: {
                 .filter(
                   (p) =>
                     effectiveRail() === "favorites" ||
-                    p.id === effectiveRail(),
+                    railKeyFor(p.id) === effectiveRail(),
                 )
                 .flatMap((provider) =>
-                  provider.models
+                  modelsForProvider(provider)
                     .filter((m) => {
                       const key = `${provider.id}/${m.id}`;
                       if (

@@ -12,8 +12,8 @@ import {
   View,
   windowSize,
 } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
-import type { Message, Project, Thread } from "./data";
+import { Button, Input, Menu, MenuItem, TextView } from "nsh/base";
+import { projectMonogramStyle, threadPendingApproval, type Message, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
 import { TerminalPane } from "./TerminalPane";
@@ -31,7 +31,7 @@ import { PERMISSION_MODE_LABELS } from "./agent";
 import { formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
-import type { SendShortcut, VoiceShortcutMode } from "./persistence";
+import { PROJECT_ACTION_ICON_NAMES, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type VoiceShortcutMode } from "./persistence";
 import { Speech, type SpeechSession } from "nsh-extra";
 
 function IconButton(props: {
@@ -184,6 +184,20 @@ export interface ToolRun {
 
 /** The consecutive tool run containing `index`, or null for single
  * tools and non-tool rows. */
+/**
+ * Tool-call visibility (original MessagesTimeline.logic + work-log
+ * presentation): every NSH tool row is a hideable tool call; failed
+ * tools always show, approvals/questions are separate roles and stay.
+ * Zen additionally hides reasoning (final answers only).
+ */
+export function messageVisibleByToolVisibility(m: Message, mode: ToolCallVisibility): boolean {
+  if (mode === "showAll") return true;
+  if (mode === "zen") return m.role !== "tool" && m.role !== "reasoning";
+  if (m.role !== "tool") return true;
+  if (mode === "hideAll") return false;
+  return m.toolStatus !== "completed";
+}
+
 export function toolRunAt(messages: Message[], index: number): ToolRun | null {
   if (messages[index]?.role !== "tool") return null;
   let start = index;
@@ -241,11 +255,21 @@ export function ThreadView(props: {
   project: Project;
   onSend: (text: string, flip?: boolean) => void;
   onToggleDetails: () => void;
+  /** SquareMenu pressed state: the details card for this thread is shown. */
+  threadPanelOpen?: boolean;
+  /** Reports find-in-thread open state so the details card can inset below it. */
+  onFindOpenChange?: (open: boolean) => void;
+  /** Ask before closing a drawer terminal pane stops its shell. */
+  confirmTerminalClose?: boolean;
+  onTerminalCloseRequest?: (proceed: () => void) => void;
   onToggleSidebar?: () => void;
   workspacePath?: string;
   terminalOpen?: boolean;
   lastUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
   onToggleTerminal?: () => void;
+  projectActions?: ProjectAction[];
+  onRunProjectAction?: (action: ProjectAction) => void;
+  onOpenProjectActions?: () => void;
   onEnvModeChange?: (mode: "local" | "worktree") => void;
   onToggleRightPanel: () => void;
   onOpenDiff: () => void;
@@ -255,6 +279,8 @@ export function ThreadView(props: {
   effortLabel?: string | null;
   effortBars?: { count: number; filled: number } | null;
   renderMath: boolean;
+  toolCallVisibility?: ToolCallVisibility;
+  screenReaderAnnouncements?: ScreenReaderAnnouncements;
   composerContext: boolean;
   diffText: string;
   promptFontFamily: string;
@@ -292,6 +318,7 @@ export function ThreadView(props: {
   onSelectModel: (sel: ModelSelection) => void;
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
+  providerInstances?: ProviderInstance[];
 }) {
   const stopping = signal(false);
   const nowTick = signal(Date.now());
@@ -328,15 +355,22 @@ export function ThreadView(props: {
     setPaneState(tid, { ids: [...cur.ids, id], active: id, orientation });
   };
   const closeActivePane = () => {
-    const tid = props.thread.id;
-    const cur = paneStateOf(tid);
-    if (cur.ids.length <= 1) {
-      const id = newPaneId();
-      setPaneState(tid, { ...cur, ids: [id], active: id });
-      return;
+    const proceed = () => {
+      const tid = props.thread.id;
+      const cur = paneStateOf(tid);
+      if (cur.ids.length <= 1) {
+        const id = newPaneId();
+        setPaneState(tid, { ...cur, ids: [id], active: id });
+        return;
+      }
+      const ids = cur.ids.filter((x) => x !== cur.active);
+      setPaneState(tid, { ...cur, ids, active: ids[ids.length - 1] });
+    };
+    if (props.confirmTerminalClose && props.onTerminalCloseRequest) {
+      props.onTerminalCloseRequest(proceed);
+    } else {
+      proceed();
     }
-    const ids = cur.ids.filter((x) => x !== cur.active);
-    setPaneState(tid, { ...cur, ids, active: ids[ids.length - 1] });
   };
   // Drawer height: original default 280, min 180, max 75% of the
   // window (further capped so header+composer keep room).
@@ -359,6 +393,124 @@ export function ThreadView(props: {
   // Tool-run grouping (original work-toggle rows): expanded state per
   // run, keyed by the run's first message id.
   const expandedToolGroups = signal<Record<string, boolean>>({});
+  // Transient copy feedback for user & assistant message copy buttons.
+  const copiedId = signal<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  const copyMessageText = (id: string, text: string) => {
+    void Clipboard.writeText(text).catch(() => {});
+    copiedId.set(id);
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      if (copiedId() === id) copiedId.set(null);
+    }, 1500);
+  };
+  const visibleMessages = () =>
+    props.toolCallVisibility
+      ? props.thread.messages.filter((m) =>
+          messageVisibleByToolVisibility(m, props.toolCallVisibility!),
+        )
+      : props.thread.messages;
+  // Screen-reader announcements (original ThreadActivityAnnouncer):
+  // status turns always announce; messages/everything add detail texts.
+  // Coarser than the original queueing/holds — deviation recorded in PLAN.
+  const srStatusText = signal("");
+  const srDetailText = signal("");
+  let srThreadId: string | null = null;
+  let srPrevStatus = "";
+  let srTurnOpen = false;
+  let srApprovalId: string | null = null;
+  let srLastToolKey = "";
+  let srAnnounced = new Set<string>();
+  effect(() => {
+    const th = props.thread;
+    const level = props.screenReaderAnnouncements ?? "status";
+    const pendingApproval = th.messages.find(
+      (m) => m.role === "approval" && (!m.approvalState || m.approvalState === "pending"),
+    );
+    const status =
+      th.status === "running"
+        ? "working"
+        : th.status === "waiting"
+          ? pendingApproval
+            ? "approval"
+            : "input"
+          : "idle";
+    if (srThreadId !== th.id) {
+      srThreadId = th.id;
+      srPrevStatus = status;
+      srTurnOpen = status !== "idle";
+      srApprovalId = pendingApproval?.id ?? null;
+      srAnnounced = new Set(th.messages.filter((m) => m.role === "assistant").map((m) => m.id));
+      const lastTool = [...th.messages].reverse().find((m) => m.role === "tool" || m.role === "reasoning");
+      srLastToolKey = lastTool ? lastTool.id + ":" + (lastTool.toolStatus ?? "") : "";
+      return;
+    }
+    if (status === "approval") {
+      if (pendingApproval && pendingApproval.id !== srApprovalId) {
+        srStatusText.set(t("Needs approval"));
+        srApprovalId = pendingApproval.id;
+      }
+    } else if (status === "input" && srPrevStatus !== "input") {
+      srStatusText.set(t("Needs your input"));
+    } else if (status === "working" && !srTurnOpen) {
+      srStatusText.set(t("Working"));
+    } else if (status === "idle" && srTurnOpen) {
+      srStatusText.set(t("Done"));
+    }
+    if (status === "working") srTurnOpen = true;
+    if (status === "idle") srTurnOpen = false;
+    srPrevStatus = status;
+    if (level === "status") return;
+    const msgs = th.messages;
+    let lastAssistantIdx = -1;
+    msgs.forEach((m, i) => {
+      if (m.role === "assistant") lastAssistantIdx = i;
+    });
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role !== "assistant" || srAnnounced.has(m.id)) continue;
+      const finished = status === "idle" || i < msgs.length - 1;
+      if (!finished) continue;
+      if (level === "messages" && i === lastAssistantIdx) continue;
+      srAnnounced.add(m.id);
+      srDetailText.set(`${t("Assistant")}: ${(m.text ?? "").replace(/\s+/g, " ").trim().slice(0, 2000)}`);
+    }
+    if (level === "everything") {
+      const lastTool = [...msgs].reverse().find((m) => m.role === "tool" || m.role === "reasoning");
+      if (lastTool) {
+        const key = lastTool.id + ":" + (lastTool.toolStatus ?? "");
+        if (key !== srLastToolKey) {
+          srLastToolKey = key;
+          if (lastTool.role === "reasoning") {
+            srDetailText.set(t("Thinking"));
+          } else if (lastTool.toolStatus !== "error") {
+            const label = (lastTool.label || `${lastTool.toolName ?? ""} ${(lastTool.text ?? "").split("\n")[0] ?? ""}`)
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 120);
+            if (label) srDetailText.set(label);
+          }
+        }
+      }
+    }
+  });
+  // In-thread find bar state (search across messages in the active thread).
+  const threadFindOpen = signal(false);
+  const threadFindQuery = signal("");
+  const threadFindIndex = signal(0);
+  const threadFindMatches = () => {
+    const q = threadFindQuery().trim().toLowerCase();
+    if (!q) return [] as string[];
+    return visibleMessages()
+      .filter((m) => (m.text ?? "").toLowerCase().includes(q))
+      .map((m) => m.id);
+  };
+  const stepThreadFind = (delta: number) => {
+    const matches = threadFindMatches();
+    if (!matches.length) return;
+    const next = (threadFindIndex() + delta + matches.length) % matches.length;
+    threadFindIndex.set(next);
+  };
   const toggleToolGroup = (runId: string) =>
     expandedToolGroups.set({
       ...expandedToolGroups(),
@@ -812,11 +964,12 @@ export function ThreadView(props: {
                 onToggleFavorite={(key) => props.onToggleFavorite(key)}
                 onPermissionMode={(mode) => props.onPermissionMode(mode)}
                 onClose={() => pickerOpen.set(false)}
+                providerInstances={props.providerInstances}
               />
             </View>
           ) : null}
-          <View class="border border-border bg-card rounded-[24px] shadow-sm px-2 pb-2 gap-1" style={{ minHeight: 92 }}>
-            <View class="px-2 pt-3.5 gap-1">
+          <View class="border border-border/80 bg-card rounded-2xl shadow-sm px-2 pb-2 gap-1" style={{ minHeight: 92 }}>
+            <View class="px-2 pt-3 gap-1">
             {props.queued.length ? (
               <View class="flex-row flex-wrap gap-1.5 pb-1">
                 {props.queued.map((q) => (
@@ -885,7 +1038,7 @@ export function ThreadView(props: {
               }
               multiline
               placeholder={t("Ask anything. @ files, $ skills, / commands")}
-              class="text-[15px] min-h-7"
+              class="text-sm leading-relaxed text-foreground min-h-7"
               style={{
                 fontFamily: props.promptFontFamily,
                 fontSize: props.promptFontSize,
@@ -996,13 +1149,10 @@ export function ThreadView(props: {
               <View class="flex-row items-center gap-1.5">
                 <Button
                   class={`size-8 items-center justify-center rounded-full ${
-                    props.draft.trim().length > 0 || props.attachments.length > 0 ? "" : "bg-foreground/12"
-                  }`}
-                  style={
                     props.draft.trim().length > 0 || props.attachments.length > 0
-                      ? { backgroundImage: "linear-gradient(180deg, #38bdf8 0%, #2563eb 100%)" }
-                      : undefined
-                  }
+                      ? "bg-primary"
+                      : "bg-foreground/12"
+                  }`}
                   accessibilityLabel={t("Send message")}
                   onPress={() => send()}
                 >
@@ -1043,18 +1193,22 @@ export function ThreadView(props: {
             ) : null}
             <View class="flex-1" />
             {props.composerContext ? (
-              <View class="flex-row items-center gap-1.5">
+              <Button
+                class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+                accessibilityLabel={t("Open diff")}
+                onPress={props.onOpenDiff}
+              >
                 <Icon name="file-diff" size={12} />
-                <Text class="text-xs font-medium" style={{ color: "#16a34a" }}>
+                <Text class="text-xs font-medium tabular-nums" style={{ color: "#16a34a" }}>
                   +{diffStats(props.diffText).additions}
                 </Text>
-                <Text class="text-xs font-medium" style={{ color: "#dc2626" }}>
+                <Text class="text-xs font-medium tabular-nums" style={{ color: "#dc2626" }}>
                   -{diffStats(props.diffText).deletions}
                 </Text>
-              </View>
+              </Button>
             ) : null}
             <Button
-              class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+              class="flex-row items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent"
               accessibilityLabel={t(PERMISSION_MODE_LABELS[props.permissionMode])}
               onPress={() => {
                 const modes = ["supervised", "auto-edits", "full"] as const;
@@ -1066,6 +1220,7 @@ export function ThreadView(props: {
               <Text class="text-xs text-muted-foreground">
                 {t(PERMISSION_MODE_LABELS[props.permissionMode])}
               </Text>
+              <Icon name="chevron-down" size={11} />
             </Button>
           </View>
         </View>
@@ -1073,16 +1228,29 @@ export function ThreadView(props: {
   );
   return (
     <View class="flex-1 bg-background">
-      <View class="h-[52px] flex-row items-center gap-2 px-3">
+      <View class="h-[52px] flex-row items-center gap-2 px-3 border-b border-border/50">
         <View
-          class="size-4 items-center justify-center rounded-[4px] shrink-0"
-          style={{ backgroundColor: props.project.badgeColor }}
+          class="size-3.5 items-center justify-center rounded-[3.5px] shrink-0"
+          style={{
+            backgroundColor: projectMonogramStyle(
+              props.project.name,
+              props.scheme ?? colorScheme(),
+            ).bg,
+          }}
         >
-          <Text class="text-[9px] font-bold text-white">
-            {props.project.initials}
+          <Text
+            class="font-mono text-[8px] font-bold leading-none"
+            style={{
+              color: projectMonogramStyle(
+                props.project.name,
+                props.scheme ?? colorScheme(),
+              ).fg,
+            }}
+          >
+            {projectMonogramStyle(props.project.name, props.scheme ?? colorScheme()).text}
           </Text>
         </View>
-        <Text class="text-sm text-muted-foreground">{props.project.name}</Text>
+        <Text class="text-sm font-medium text-muted-foreground">{props.project.name}</Text>
         <Text class="text-sm text-muted-foreground">/</Text>
         {props.thread.messages.length === 0 && props.onEnvModeChange ? (
           <View class="flex-row items-center rounded-full border border-border p-0.5 gap-0.5 shrink-0">
@@ -1123,12 +1291,70 @@ export function ThreadView(props: {
             onPress={props.onToggleSidebar}
           />
         ) : null}
-        <IconButton icon="play" label={t("Run commands")} />
         <IconButton
-          icon="square-menu"
-          label={t("Toggle thread details")}
-          onPress={props.onToggleDetails}
+          icon="search"
+          label={t("Find in thread")}
+          onPress={() => {
+            const next = !threadFindOpen();
+            threadFindOpen.set(next);
+            props.onFindOpenChange?.(next);
+            if (!next) {
+              threadFindQuery.set("");
+              threadFindIndex.set(0);
+            }
+          }}
         />
+        <Menu
+          trigger={
+            <View
+              class="size-8 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Run commands")}
+            >
+              <Icon name="play" size={16} />
+            </View>
+          }
+          popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
+        >
+          {(props.projectActions ?? []).map((a) => (
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => props.onRunProjectAction?.(a)}
+            >
+              <Icon name={PROJECT_ACTION_ICON_NAMES[a.icon ?? "play"]} size={14} />
+              <Text class="flex-1 text-sm text-foreground">{a.name || a.command}</Text>
+              {a.keybinding ? (
+                <Text class="text-[11px] font-mono text-muted-foreground">{a.keybinding}</Text>
+              ) : null}
+            </MenuItem>
+          ))}
+          <MenuItem
+            class={`flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent ${
+              (props.projectActions ?? []).length > 0 ? "border-t border-border/60 mt-1 pt-2" : ""
+            }`}
+            onSelect={() => toggleTerminal()}
+          >
+            <Icon name="terminal" size={14} />
+            <Text class="text-sm text-foreground">{t("Open terminal")}</Text>
+          </MenuItem>
+          {props.onOpenProjectActions ? (
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => props.onOpenProjectActions?.()}
+            >
+              <Icon name="settings" size={14} />
+              <Text class="text-sm text-foreground">{t("Manage actions")}</Text>
+            </MenuItem>
+          ) : null}
+        </Menu>
+        <Button
+          class={`size-8 items-center justify-center rounded-md hover:bg-accent ${
+            props.threadPanelOpen ? "bg-accent" : ""
+          }`}
+          accessibilityLabel={t("Toggle thread details")}
+          onPress={props.onToggleDetails}
+        >
+          <Icon name="square-menu" size={16} />
+        </Button>
         <IconButton
           icon="panel-bottom"
           label={t("Toggle terminal drawer")}
@@ -1157,7 +1383,70 @@ export function ThreadView(props: {
         </View>
       ) : (
         <>
-      <View selectable class="flex-1">
+      <View selectable class="flex-1" style={{ position: "relative" }}>
+      <View accessibilityLiveRegion="polite" style={{ position: "absolute", width: 1, height: 1, opacity: 0 }}>
+        <Text>{srStatusText()}</Text>
+      </View>
+      <View accessibilityLiveRegion="polite" style={{ position: "absolute", width: 1, height: 1, opacity: 0 }}>
+        <Text>{srDetailText()}</Text>
+      </View>
+      {threadFindOpen() ? (
+        <View
+          style={{
+            position: "absolute",
+            top: 10,
+            right: 20,
+            zIndex: 25,
+          }}
+          class="flex-row items-center gap-1.5 rounded-xl border border-border bg-popover px-2.5 py-1.5 shadow-md"
+        >
+          <Icon name="search" size={13} />
+          <Input
+            testID="thread-find-input"
+            value={threadFindQuery()}
+            onChange={(e) => {
+              threadFindQuery.set(e.value);
+              threadFindIndex.set(0);
+            }}
+            onSubmit={() => stepThreadFind(1)}
+            placeholder={t("Find in thread")}
+            class="h-6 w-44 text-xs"
+          />
+          {threadFindQuery().trim() ? (
+            <Text class="text-[11px] text-muted-foreground tabular-nums px-1">
+              {threadFindMatches().length > 0
+                ? `${Math.min(threadFindIndex(), threadFindMatches().length - 1) + 1}/${threadFindMatches().length}`
+                : t("No matches")}
+            </Text>
+          ) : null}
+          <Button
+            class="size-6 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Previous match")}
+            onPress={() => stepThreadFind(-1)}
+          >
+            <Icon name="chevron-up" size={13} />
+          </Button>
+          <Button
+            class="size-6 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Next match")}
+            onPress={() => stepThreadFind(1)}
+          >
+            <Icon name="chevron-down" size={13} />
+          </Button>
+          <Button
+            class="size-6 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Close")}
+            onPress={() => {
+              threadFindOpen.set(false);
+              props.onFindOpenChange?.(false);
+              threadFindQuery.set("");
+              threadFindIndex.set(0);
+            }}
+          >
+            <Icon name="x" size={13} />
+          </Button>
+        </View>
+      ) : null}
       <List
         class="flex-1 w-full"
         contentClass="px-6 py-6"
@@ -1166,7 +1455,7 @@ export function ThreadView(props: {
         // the chat column width is applied per row below instead.
         // Scrollbar look comes from the global Scrollbar.setTheme in
         // App.tsx (thin light-gray, unified), not a per-view theme.
-        each={props.thread.messages}
+        each={visibleMessages()}
         initialScrollAtEnd
         maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 80 }}
         keyExtractor={(item) => item.id}
@@ -1200,6 +1489,15 @@ export function ThreadView(props: {
           // and tool/reasoning/approval entries are WorkLog rows
           // (WorkLog.tsx) with details indented 28px (ms-7).
           <View
+            class={
+              threadFindOpen() && threadFindMatches().includes(item().id)
+                ? threadFindMatches()[
+                    Math.min(threadFindIndex(), Math.max(0, threadFindMatches().length - 1))
+                  ] === item().id
+                  ? "rounded-xl bg-accent/50 px-1.5"
+                  : "rounded-xl bg-accent/25 px-1.5"
+                : ""
+            }
             style={{
               width: "100%",
               maxWidth: props.chatMaxWidth,
@@ -1311,6 +1609,16 @@ export function ThreadView(props: {
                     markdown={item().text}
                     selectable
                     options={{ math: props.renderMath }}
+                    classes={{
+                      root: "text-sm leading-relaxed text-muted-foreground",
+                      heading: "font-semibold text-foreground",
+                      heading1: "text-xl leading-snug",
+                      heading2: "text-lg leading-snug",
+                      heading3: "text-base leading-snug",
+                      heading4: "text-sm leading-snug",
+                      heading5: "text-sm leading-snug",
+                      heading6: "text-sm leading-snug text-muted-foreground",
+                    }}
                     styles={{
                       code: {
                         fontFamily: props.codeFontFamily,
@@ -1350,36 +1658,53 @@ export function ThreadView(props: {
                         {userFiles(item()).map((a) => (
                           <View class="flex-row items-center gap-2 py-1">
                             <Icon name="file-diff" size={16} />
-                            <Text class="flex-1 text-sm">{a.name}</Text>
+                            <Text class="flex-1 text-sm text-message-foreground">{a.name}</Text>
                           </View>
                         ))}
                       </View>
                     ) : null}
                     {item().text ? (
-                      <Text class="text-[15px] leading-6" style={{ userSelect: "text" }}>{item().text}</Text>
+                      <Text class="text-sm leading-relaxed text-message-foreground" style={{ userSelect: "text" }}>{item().text}</Text>
                     ) : null}
                   </View>
                 ) : null}
-                {item().time ? (
-                  <Text class="text-xs text-muted-foreground">{item().time}</Text>
+                {item().time || item().text ? (
+                  <View class="flex-row items-center justify-end gap-1.5 pt-0.5">
+                    {item().text ? (
+                      <Button
+                        class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={copiedId() === item().id ? t("Copied") : t("Copy message")}
+                        onPress={() => copyMessageText(item().id, item().text)}
+                      >
+                        <Icon
+                          name={copiedId() === item().id ? "check" : "copy"}
+                          size={13}
+                          color={copiedId() === item().id ? "#16a34a" : undefined}
+                        />
+                      </Button>
+                    ) : null}
+                    {item().time ? (
+                      <Text class="text-xs text-muted-foreground tabular-nums">{item().time}</Text>
+                    ) : null}
+                  </View>
                 ) : null}
               </View>
             </View>
           ) : item().role === "tool" ? (
             <View class="pb-1">
-              {toolRunAt(props.thread.messages, index()) &&
-              toolRunAt(props.thread.messages, index())!.firstId ===
+              {toolRunAt(visibleMessages(), index()) &&
+              toolRunAt(visibleMessages(), index())!.firstId ===
                 item().id ? (
                 <Button
                   class="w-full flex-row items-center gap-1.5 min-h-6 px-0.5 rounded-md"
                   accessibilityLabel={
                     toolGroupLabel(
-                      toolRunAt(props.thread.messages, index())!.children,
+                      toolRunAt(visibleMessages(), index())!.children,
                     ).label
                   }
                   onPress={() =>
                     toggleToolGroup(
-                      toolRunAt(props.thread.messages, index())!.firstId,
+                      toolRunAt(visibleMessages(), index())!.firstId,
                     )
                   }
                 >
@@ -1387,7 +1712,7 @@ export function ThreadView(props: {
                     <Icon
                       name={
                         toolGroupLabel(
-                          toolRunAt(props.thread.messages, index())!.children,
+                          toolRunAt(visibleMessages(), index())!.children,
                         ).icon
                       }
                       size={16}
@@ -1396,15 +1721,15 @@ export function ThreadView(props: {
                   <Text class="flex-1 text-sm text-muted-foreground">
                     {
                       toolGroupLabel(
-                        toolRunAt(props.thread.messages, index())!.children,
+                        toolRunAt(visibleMessages(), index())!.children,
                       ).label
                     }
                   </Text>
                 </Button>
               ) : null}
-              {!toolRunAt(props.thread.messages, index()) ||
+              {!toolRunAt(visibleMessages(), index()) ||
               expandedToolGroups()[
-                toolRunAt(props.thread.messages, index())!.firstId
+                toolRunAt(visibleMessages(), index())!.firstId
               ]
                 ? renderToolRow(item())
                 : null}
@@ -1420,7 +1745,7 @@ export function ThreadView(props: {
                   )
                 : item().role === "assistant" &&
                   index() ===
-                    props.thread.messages.findIndex(
+                    visibleMessages().findIndex(
                       (x) => x.role === "assistant",
                     ) &&
                   props.thread.activityLabel ? (
@@ -1435,6 +1760,16 @@ export function ThreadView(props: {
                 markdown={item().text}
                 selectable
                 options={{ math: props.renderMath }}
+                classes={{
+                  root: "text-sm leading-relaxed text-foreground/90",
+                  heading: "font-semibold text-foreground",
+                  heading1: "text-xl leading-snug",
+                  heading2: "text-lg leading-snug",
+                  heading3: "text-base leading-snug",
+                  heading4: "text-sm leading-snug",
+                  heading5: "text-sm leading-snug",
+                  heading6: "text-sm leading-snug text-muted-foreground",
+                }}
                 styles={{
                   code: {
                     fontFamily: props.codeFontFamily,
@@ -1447,32 +1782,34 @@ export function ThreadView(props: {
                 }}
               />
               {item().time ? (
-                <View class="flex-row items-center gap-2 pt-1.5">
+                <View class="flex-row items-center gap-1 pt-1.5">
                   <Button
-                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Copy message")}
-                    onPress={() => {
-                      void Clipboard.writeText(item().text).catch(() => {});
-                    }}
+                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={copiedId() === item().id ? t("Copied") : t("Copy message")}
+                    onPress={() => copyMessageText(item().id, item().text)}
                   >
-                    <Icon name="copy" size={14} />
+                    <Icon
+                      name={copiedId() === item().id ? "check" : "copy"}
+                      size={13}
+                      color={copiedId() === item().id ? "#16a34a" : undefined}
+                    />
                   </Button>
                   <Button
-                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Fork thread")}
                     onPress={() => props.onFork(item().id)}
                   >
-                    <Icon name="git-fork" size={14} />
+                    <Icon name="git-fork" size={13} />
                   </Button>
                   <Button
-                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Undo")}
                     onPress={() => props.onUndo(item().id)}
                   >
-                    <Icon name="undo-2" size={14} />
+                    <Icon name="undo-2" size={13} />
                   </Button>
                   <Button
-                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={speakingId() === item().id ? t("Stop reading") : t("Read aloud")}
                     onPress={() => {
                       if (speakingId() === item().id) {
@@ -1483,9 +1820,9 @@ export function ThreadView(props: {
                       }
                     }}
                   >
-                    <Icon name={speakingId() === item().id ? "stop-square" : "play"} size={14} />
+                    <Icon name={speakingId() === item().id ? "stop-square" : "play"} size={13} />
                   </Button>
-                  <Text class="text-xs text-muted-foreground tabular-nums">
+                  <Text class="text-xs text-muted-foreground tabular-nums pl-1">
                     {item().time}
                   </Text>
                 </View>

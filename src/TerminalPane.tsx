@@ -127,6 +127,9 @@ export function TerminalPane(props: {
   active?: boolean;
   /** Typed into the shell as soon as it starts (e.g. a login command). */
   initialInput?: string;
+  /** Ask before the toolbar close button stops the shell (confirmTerminalClose). */
+  confirmClose?: boolean;
+  onCloseRequest?: (proceed: () => void) => void;
 }) {
   let terminal: TerminalRef | null = null;
   let started = false;
@@ -282,7 +285,13 @@ export function TerminalPane(props: {
           <Button
             class="size-7 items-center justify-center hover:bg-accent"
             accessibilityLabel={t("Close terminal")}
-            onPress={killShell}
+            onPress={() => {
+              if (props.confirmClose && props.onCloseRequest) {
+                props.onCloseRequest(killShell);
+              } else {
+                killShell();
+              }
+            }}
           >
             <Icon name="x" size={14} />
           </Button>

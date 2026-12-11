@@ -1535,3 +1535,328 @@ streaming verified by the user via nsh run.
   menu). Known remaining: sidebar icon-rail collapse mode,
   original active-thread chat screenshots were empty-state
   only (fresh instance), custom theme editor.
+- Fix (model picker shows only added providers): the composer
+  ModelPicker previously listed every catalog provider the
+  OpenCode server reported as connected (plus always-added
+  stdio synthetics), ignoring Settings > Providers. It now
+  receives providerInstances from App (via ThreadView) and
+  filters with the pure catalogProviderVisible helper
+  (agent.ts): a catalog provider shows only when a present +
+  enabled instance maps to it - stdio drivers by driver
+  (claude alias included), ACP by agentId, OpenCode
+  sub-providers (anthropic/openai/...) gated by the OpenCode
+  instance, custom by driver/id. Disabled instances are
+  hidden, matching the original's
+  isProviderInstancePickerVisible (= enabled) over configured
+  instance entries. Replay (dev) now shows only when no real
+  provider is visible (offline fallback). Settings-page
+  model dropdowns keep using the unfiltered catalog
+  (deviation: they also list currently-unadded providers).
+  Verified: nsh check green; pure mapping tests + existing
+  picker/effort/replay UI tests pass; macOS-host screenshot
+  shows the picker opening on the offline fallback.
+- Fix (deleted provider instances stay deleted):
+  parseProviderInstances previously appended any missing
+  default instances (enabled) to the stored list, so deleting
+  a default provider in Settings > Providers silently
+  resurrected it on restart and it kept showing in the model
+  picker. A stored list is now authoritative (defaults only
+  seed a fresh install with no/unreadable stored value).
+  Note the remaining picker entries after this fix are by
+  design: seeded default instances that were never deleted,
+  and OpenCode sub-providers (anthropic/openai/zen/...) which
+  are gated by the single OpenCode instance, not per-provider
+  NSH instances.
+- Fix (provider probes + status semantics): probe discovery
+  was fragile in the real app: known-dir checks interpolated
+  homedir() (empty under the GUI host) and the joined test
+  script exited non-zero when the binary was absent from the
+  last dir, discarding stdout; `command -v agy` also prints a
+  bare alias name that the path filter rejected. Discovery
+  now runs zsh scripts using $HOME (zsh repopulates it from
+  passwd), always ends `true`, tries known dirs then
+  login+interactive and login shells with whence -p
+  fallback. On the dev machine opencode/claude/pi/omp/agy
+  resolve under ~/.opencode/bin, ~/.bun/bin, ~/.local/bin;
+  codex/fx/kiro-cli are genuinely absent -> Not found.
+  Status presentation ported from the original
+  providerStatus.ts: summarizeProviderStatus (Disabled /
+  Not found / Not authenticated \u00b7 method / Authenticated
+  \u00b7 label / Available / Installed \u00b7 Sign-in not checked
+  + details) with status dots in the Providers list, the
+  duplicated detail-panel Status switch removed, Account
+  row's fake "Provider default" select replaced by the
+  headline plus a Sign-in button only when a login command
+  exists and the probe is not authenticated, and
+  getProviderVersionLabel ported (antigravity date form).
+  Still not aligned: ProviderModelsSection (per-instance
+  model management/custom models), server version advisories,
+  authenticated-as email. Note the macOS test host cannot
+  spawn, so probes there settle on Not found - layout only
+  is screenshot-verifiable there.
+- Fix (provider probe still Not found in the real app for
+  installed CLIs, e.g. ~/.opencode/bin/opencode): stat-based
+  discovery inside the spawned zsh is sandboxed to the app's
+  fs roots, so [ -x ]/command -v outside the granted roots
+  fail even though exec works (serve spawn proves it).
+  nsh.json fs.read now also grants the CLI bin dirs
+  (${homeDir}/.opencode/bin, .local/bin, .bun/bin, .pi -
+  read-only; capability changes need an app restart), and
+  probeProviderBinary gained a last-resort exec probe:
+  run `<candidate> --version` at each known-dir candidate
+  (providerBinaryCandidates) and treat any version banner
+  as found. Verified the exec path against the real
+  opencode/claude/pi/agy/omp binaries in a shell; pure
+  candidate-list test added. Settings-page status now uses
+  the original providerStatus semantics (summarizeProvider-
+  Status: dot key + headline + detail, getProviderVersion-
+  Label ported incl. antigravity dates), the duplicated
+  Status switch removed, and the Account row's fake
+  "Provider default" select replaced with the headline plus
+  a Sign-in button only when a login command exists and the
+  probe is not authenticated. Still unaligned: per-instance
+  ProviderModelsSection, server version advisories, and
+  authenticated-as email (all server-snapshot driven).
+- Fix + alignment (provider probes and Providers page):
+  stat-based discovery inside spawned zsh is sandboxed to
+  the app fs roots, so [ -x ]/command -v under ~/.local/bin,
+  ~/.bun/bin, ~/.opencode/bin failed in the real app even
+  though exec works (serve spawn proves it). nsh.json fs.read
+  now also grants those CLI bin dirs plus ~/.pi (read-only;
+  capability changes need an app restart), discovery scripts
+  use shell-expanded $HOME and end with `true`, whence -p
+  resolves alias-only binaries (agy), and a last-resort exec
+  probe runs `<candidate> --version` (providerBinary-
+  Candidates). Providers page status now follows the
+  original providerStatus semantics (summarizeProvider-
+  Status: dot key + headline + detail; antigravity
+  sign-in-unchecked neutral state; getProviderVersionLabel
+  ported), probe results are cached in App state + Storage
+  (provider-probes.v1, 10-minute TTL, Refresh forces) instead
+  of re-probing on every settings open like the original
+  server snapshots, the duplicated Status switch is gone,
+  and the Account row's fake Provider-default select became
+  the status headline plus a Sign-in button only when a
+  login command exists and the probe is not authenticated.
+  Detail panel gains the original card body pieces that fit
+  NSH: accent color picker in the Display name row, and a
+  Models section (catalog models for the instance with
+  favorite star, hide/show eye toggles stored as
+  hiddenModels, Disable/Enable all, and custom models
+  add/delete stored as customModels; the model picker now
+  applies hiddenModels and appends custom models). Still
+  unaligned: full ProviderModelsSection ordering/editor,
+  server version advisories, authenticated-as email (all
+  server-snapshot driven), and specfic driver setup/runtime
+  form sections. Verified: nsh check green; pure tests for
+  status summary, version labels, candidates, and
+  custom/hidden/probe-cache parsing; UI tests for custom
+  model persistence and existing picker/provider flows;
+  macOS-host screenshots confirm layouts (probes themselves
+  cannot spawn in the test host and settle on Not found
+  there - layout only).
+- Alignment (Providers page vs original screenshots):
+  header gains the inline + add button, Update all (runs
+  per-driver self-update commands via updateProviderCli),
+  and a Checked <relative> label from cached probe times;
+  list rows show only the headline when no probe completed
+  (no Checking-detail clutter). Display name accent becomes
+  a +/color menu button (original inline picker affordance)
+  instead of always-visible dots squeezing the input. The
+  executable card is now a Runtime section whose first row,
+  for a completed probe with no binary and a known install
+  command, offers Install <name> opening the sign-in
+  terminal overlay prefilled with the install command
+  (opencode/claude curl installers, codex npm). Add-provider
+  wizard matches the original flow: numbered stepper pills,
+  Codex-first featured grid incl. Grok Build + Muse Code
+  (fx/Kiro under Show more, Kiro badged Early Access),
+  footer Manual config + Sign in <driver> (creates the
+  instance then opens the auth terminal) replacing Next on
+  step 1 when a login command exists, and a live ACP
+  Registry section (curl latest.json via zsh, search +
+  Add per agent; Manual entry / Local ACP command select
+  acpRegistry and jump to Config). Page bottom gains the
+  Usage data providers section (relay/HTTP sources stored
+  in usage-sources.v1 with add/delete; collection not
+  wired). Verified: nsh check green; targeted tests
+  (usage sources parse+UI, custom model add, picker
+  filtering, provider flows); macOS-host screenshots confirm
+  the wizard and page layout and show live probe detection
+  (Authenticated for opencode/claude on this machine).
+- Follow-up (details card resident by default): the card was a
+  SquareMenu-opened popover starting closed; the original
+  (rightPanelStore.ts DEFAULT_THREAD_PANEL_VISIBILITY
+  inlineOpen:true / popoverOpen:false, persisted per thread;
+  threadDetailsCardLayout.ts + canvasStore.ts) renders it as a
+  resident inline floating card whenever the canvas fits the
+  280px card (280 + 12 gap + 32 clearance + 48 lane padding +
+  640 min chat width, height >= 184), demoting to a SquareMenu
+  popover below that. NSH surface: per-thread visibility in
+  Storage (t1code-nsh.thread-panel-visibility.v1, sanitized like
+  the original — only closed-inline entries persist), canvas
+  measured via View onLayout (NSH docs elements/view),
+  placement right 12 / top 52+12 (find-bar inset 36+12 while
+  open) / width 280, SquareMenu pressed while shown; opening
+  the right panel clears only the popover flag, closing it
+  promotes popover->inline (updateThread), and Diff/PR/project-
+  settings actions no longer close a resident card. Deviations:
+  density section-dropping (full/compact/essential) not ported —
+  the card is capped by placement max-height only; popover mode
+  uses the same absolute overlay (no anchored popup or
+  outside-press dismissal); no open/closed-panel measurement
+  cache (live width). Verified: nsh check green (no unknown-class
+  warnings); pure mode/parse tests and resident + per-thread UI
+  test headless; macOS-host screenshots light/dark via a
+  temporary shot test (removed; card resident, SquareMenu
+  pressed). Full headless suite 78/81 — the 3 failures are
+  pre-existing in the working tree (project-action icon parse
+  expectation, `Projects` press ambiguity with Sidebar.tsx:831,
+  Projects settings page flow), and `nsh test --target macos
+  App.test.tsx` currently fails to bundle on the nsh-extra
+  import at ThreadView.tsx:35 from the working tree's Voice
+  work (the macOS host itself runs the app fine).
+- Follow-up (General settings page aligned): SettingsPanels.tsx
+  GeneralSettingsPanel + NotificationSettings + SidebarNavigationSettings
+  + settingsLayout (SettingsSection/Row/ResetButton) + contracts
+  defaults as source. Sidebar order fixed to navigation entries
+  (Menu button "X of 3 on" with checkable PR/issue/usage items,
+  closeOnSelect false), project grouping (toggle now remembers the
+  last enabled repository/repository_path mode in Storage, like
+  SettingsPanels.logic), project order, working section (desc gains
+  the boring-sidebar sentence); Confirmations reordered to unpin /
+  archive / delete / terminal-close with original copy, and
+  confirmTerminalClose (default true) is wired into the terminal
+  pane close button, drawer pane close, and right-panel Terminal
+  tab close via the in-app confirm overlay (singular copy from
+  lib/terminalCloseConfirm; NSH panes are unnamed so the label is
+  "Terminal"); Display gains the Time format row (moved off the
+  Chat page's invented Timestamps section) and System default
+  labeling; per-row reset buttons (undo-2, shown only when
+  non-default, original aria labels) added through SettingRow
+  (controlWidth prop for the original 224/176/160 select widths);
+  section/card/row metrics aligned to settingsLayout (px-4 titles,
+  rounded-xl border/60 bg-card/40 cards, py-3 rows, text-xs
+  descriptions); zh copy corrected to zh.json values (导航项,
+  项目排序, 最后一条用户消息, 工作中分组, 确认操作, PR/issue).
+  Deviations: Quit shortcut row omitted — original is Electron
+  main-process before-input interception (hold 1200ms + window
+  conceal + IPC hints, apps/desktop QuitHold.ts); NSH quitRequest
+  conflates the Quit menu item with Cmd+Q and exposes no key-repeat
+  stream, so hold mode cannot be gated faithfully — no fake control
+  shipped. Thread-notifications description keeps the generic
+  "the app" wording instead of T3 Code. Panel hide/close does not
+  prompt for terminals (NSH keeps tab state; original confirms on
+  surface close). Settings shell category labels (Diffs & pull
+  requests, Secrets, Archived...) are a separate alignment round.
+  Verified: nsh check green (no unknown-class warnings); new UI
+  tests (row order, nav menu toggle, resets, grouping memory,
+  time format, terminal-close confirm cancel/confirm) plus updated
+  deep-search, drawer, and right-panel tests headless; macOS-host
+  screenshots zh-light (nav menu open) and en-dark via a temporary
+  shot test (removed). Full headless suite back to the pre-existing
+  3 failures listed above.
+- Follow-up (dialog backdrop is not a black scrim): original
+  DialogBackdrop uses the `dialog-backdrop` utility (index.css:529):
+  color-mix(in srgb, var(--background) 60%, transparent) (64% dark)
+  with backdrop-filter: blur(4px); media variant stays bg-black/75.
+  All NSH in-app modal backdrops were bg-black/40 (black scrim):
+  settings shell (AppRouteModal equivalent), SettingsModalDialog,
+  install/sign-in terminals, add-provider host, commit/PR/group/
+  palette/file-picker/confirm/bot-delete/snooze/run-action overlays.
+  NSH ViewStyle does expose backdropFilter, so the equivalent is
+  bg-background/60 + backdropFilter blur(4px) everywhere (dark uses
+  60% vs the original 64% — no dark: variant in use in this codebase).
+  Verified: nsh check green; macOS-host screenshots (settings light,
+  settings dark, command palette) via a temporary shot test
+  (removed). Correction from visual follow-up: bg-background/60 +
+  backdropFilter alone rendered as an opaque material wash on the
+  macOS host (underlying UI invisible); per the NSH types docs for
+  maskImage, adding a fully-opaque maskImage gradient makes the
+  backdrop blur draw untinted (pure Gaussian), after which the
+  blurred content behind is visible in both schemes — the mask is
+  part of every backdrop style now; targeted headless tests pass.
+- Follow-up (Appearance page aligned): AppearanceSettingsPanel +
+  TypographySettings + AdvancedSettings + SettingsFontPreviews +
+  ThreadDetailsItemsRow/Menu + SidebarRowLayoutRow + threadRowLayout
+  logic as sources. Interface: contrast/glass sliders keep ranges
+  (50-200/40-100) with per-row resets; chat width / HTML preview /
+  effort become Selects with original labels incl. "(default)"
+  popup items; Diff colors removed from Appearance (original lives
+  on Diffs — ours now a Select with color dots there); panel
+  animations / environment identification (stage-dependent options
+  via appInfo().development) / composer context moved into the
+  collapsed Advanced fold with a PanelAnimationsPreview toggle;
+  section/card metrics match SettingsSection/Group. Typography:
+  simple vs advanced modes (Separate fonts fold row), font family
+  text inputs with resolved default labels (SF Pro/SF Mono) and
+  size Selects over the contract ranges, resets per row, static
+  Prompt/Code/Terminal previews (originals are live editor/DiffView/
+  Ghostty surfaces — NSH stand-ins are static text/DiffView with the
+  same content and fonts). Thread details row: 15-item visibility
+  menu stored as deviations and applied to the DetailsCard groups
+  NSH has (environment/openIn/scripts/branch/gitActions/changes);
+  repositories/servers/automations/lineage/sideChats/tasks/usage/
+  context/machineLoad have no card sections in NSH (stored only).
+  Sidebar thread rows: layout logic ported (src/sidebarRowLayout.ts),
+  sidebar rows now render from tokens (default layout hides branch,
+  shows environment + time/status on top — matching the original
+  default), editor dialog with preview/lanes/form menus/row-height
+  choice simplified from drag to move buttons (no drag, no preview
+  width handle/shuffle; terminals/issues/subagents tokens render
+  nothing — NSH threads carry no such counts). Deviations: font
+  family picker is a text input (no installed-font enumeration in
+  NSH; original falls back to Input when enumeration is denied);
+  search does not auto-open Advanced folds; panel animation
+  duration and font smoothing remain stored-only (in-page note
+  updated). Verified: nsh check green (no warnings); new UI tests
+  (page order/selects/fold/typography/previews, details toggle,
+  layout editor move) and full headless suite back to the same
+  pre-existing 3 failures; macOS screenshots (appearance lower
+  half, row-layout dialog) via a temporary shot test (removed).
+- Follow-up (Chat settings page aligned): ChatSettingsPanel +
+  ToolCallVisibilityRow + ScreenReader rows + contracts defaults as
+  source. Composer card gains the Advanced fold (skills-in-slash-
+  menu moved into it); every row gains its original reset button.
+  New sections: Subagents and side chats (sideThreadOpenTarget
+  stored and applied in openRelatedThread — panel opens the
+  side-chat tab on the thread via requestedSideThreadId, main
+  selects it; the side-chat picker's own list stays panel-local),
+  Activity (toolCallVisibility wired into ThreadView message
+  filtering: hideSuccessful keeps failures/running, hideAll hides
+  tools, zen hides tools+reasoning; approvals always show),
+  Screen reader (announcements level + window-title switch stored;
+  ThreadView announces status transitions (Working/Needs approval/
+  Needs your input/Done) through polite live regions, with
+  finished-message and per-step detail at messages/everything
+  levels — coarser than the original queueing/holds and label
+  builders; window title follows resolveWindowTitle via
+  currentWindow().set (desktop format always, status-prefixed when
+  the screen-reader title is on). Deviations: Cmd/middle-click
+  inversion for side-thread opening not available (NSH Button has
+  no modifier info); zen keeps all assistant messages (NSH turns
+  are single final texts) rather than the original retained-reply
+  derivation; announcement step labels are tool name + first detail
+  line instead of liveWorkEntryLabel forms; Failed/Stopped outcomes
+  announce as Done (NSH thread status has no run outcome).
+  Verified: nsh check green; new tests (page structure/fold/select
+  persistence, visibility filter units, side-thread target both
+  ways); full headless suite 85/88 with the same pre-existing 3
+  failures; macOS screenshots of the Chat page (top + scrolled)
+  via a temporary shot test (removed).
+- Follow-up (settings modal size): AppRouteModal viewport is
+  centered with sm:p-6 (pt = max(1.5rem, native titlebar height))
+  and lg:p-10; the popup caps at 80rem x 60rem (1280x960) with
+  rounded-2xl border + shadow. Ours was max-w 1152px with p-6 on
+  every side and full-height flex-1 (grew past 960px on tall
+  windows). Now: viewport measured via onLayout, padding 24px
+  (top = max(24, titlebar height via currentWindow().titleBar()))
+  or 40px at >=1024px width, card max-w 1280px / max-h 960px
+  centered. Settings header aligned to the route layout (full-
+  width h-12 bar with border-b, ps-5/pe-2) instead of a centered
+  max-width row; page content now max-w-4xl (896px) with
+  px-6/pt-6/pb-12 per WorkspacePageContainer readable.
+  Verified: nsh check green; settings-related tests pass; macOS
+  screenshots at 1600x900 (1280 wide, 40px insets) and 1600x1300
+  (960px height cap, vertically centered) via a temporary shot
+  test (removed).

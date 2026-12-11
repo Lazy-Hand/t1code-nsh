@@ -163,6 +163,69 @@ export async function saveModelPrefs(prefs: ModelPrefs): Promise<void> {
   }
 }
 
+// Thread details card visibility, mirroring the original rightPanelStore
+// (DEFAULT_THREAD_PANEL_VISIBILITY inlineOpen:true / popoverOpen:false,
+// per-thread, persisted). The original's persisted-state sanitization
+// keeps only entries the user explicitly closed inline, normalized to
+// popoverOpen:false, so a popover left open at quit never reopens unasked.
+export interface ThreadPanelVisibility {
+  inlineOpen: boolean;
+  popoverOpen: boolean;
+}
+
+export const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
+  inlineOpen: true,
+  popoverOpen: false,
+};
+
+export const THREAD_PANEL_VISIBILITY_STORAGE_KEY =
+  "t1code-nsh.thread-panel-visibility.v1";
+
+export function parseThreadPanelVisibility(
+  raw: string | null,
+): Record<string, ThreadPanelVisibility> {
+  if (!raw) return {};
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof data !== "object" || data === null) return {};
+    const out: Record<string, ThreadPanelVisibility> = {};
+    for (const [key, value] of Object.entries(data)) {
+      if (!value || typeof value !== "object" || !("inlineOpen" in value)) continue;
+      if ((value as { inlineOpen?: unknown }).inlineOpen === false) {
+        out[key] = { inlineOpen: false, popoverOpen: false };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadThreadPanelVisibility(): Promise<
+  Record<string, ThreadPanelVisibility>
+> {
+  try {
+    return parseThreadPanelVisibility(
+      await Storage.getItem(THREAD_PANEL_VISIBILITY_STORAGE_KEY),
+    );
+  } catch {
+    return {};
+  }
+}
+
+export async function saveThreadPanelVisibility(
+  map: Record<string, ThreadPanelVisibility>,
+): Promise<void> {
+  try {
+    await Storage.setItem(
+      THREAD_PANEL_VISIBILITY_STORAGE_KEY,
+      JSON.stringify(map),
+    );
+  } catch {
+    // best-effort
+  }
+}
+
 // General settings (notifications + sidebar grouping), mirroring
 // the original contracts defaults: notificationMode "off",
 // inAppNotificationsEnabled false, grouping "repository".
@@ -178,6 +241,9 @@ export type SidebarProjectGroupingMode =
 
 export type SendShortcut = "enter" | "mod-enter" | "mod-enter-multiline";
 
+export type ToolCallVisibility = "showAll" | "hideSuccessful" | "hideAll" | "zen";
+export type ScreenReaderAnnouncements = "status" | "messages" | "everything";
+
 export type VoiceShortcutMode = "auto" | "hold" | "toggle";
 
 export type TimestampFormat = "locale" | "12-hour" | "24-hour";
@@ -191,10 +257,14 @@ export interface NavigationEntries {
 }
 
 export interface GeneralSettings {
+  sidebarRowLayout: import("./sidebarRowLayout").StoredSidebarRowLayout;
+  /** Deviations from the thread-details defaults, by item id. */
+  threadDetailsItems: Record<string, boolean>;
   timestampFormat: TimestampFormat;
   confirmThreadDelete: boolean;
   confirmThreadArchive: boolean;
   confirmThreadUnpin: boolean;
+  confirmTerminalClose: boolean;
   sidebarWorkingShelfEnabled: boolean;
   sidebarProjectSortOrder: SidebarProjectSortOrder;
   navigationEntries: NavigationEntries;
@@ -202,6 +272,10 @@ export interface GeneralSettings {
   inAppNotificationsEnabled: boolean;
   sidebarProjectGroupingMode: SidebarProjectGroupingMode;
   followUpBehavior: "queue" | "steer";
+  sideThreadOpenTarget: "panel" | "main";
+  toolCallVisibility: ToolCallVisibility;
+  screenReaderAnnouncements: ScreenReaderAnnouncements;
+  screenReaderWindowTitle: boolean;
   sendShortcut: SendShortcut;
   composerRichTextEnabled: boolean;
   showSkillsInSlashMenu: boolean;
@@ -212,10 +286,13 @@ export interface GeneralSettings {
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
+  sidebarRowLayout: {},
+  threadDetailsItems: {},
   timestampFormat: "locale",
   confirmThreadDelete: true,
   confirmThreadArchive: false,
   confirmThreadUnpin: false,
+  confirmTerminalClose: true,
   sidebarWorkingShelfEnabled: true,
   sidebarProjectSortOrder: "updated_at",
   navigationEntries: { pullRequests: true, issues: true, usage: true },
@@ -223,6 +300,10 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   inAppNotificationsEnabled: false,
   sidebarProjectGroupingMode: "repository",
   followUpBehavior: "steer",
+  sideThreadOpenTarget: "panel",
+  toolCallVisibility: "showAll",
+  screenReaderAnnouncements: "status",
+  screenReaderWindowTitle: false,
   sendShortcut: "enter",
   composerRichTextEnabled: true,
   showSkillsInSlashMenu: true,
@@ -247,6 +328,7 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
       confirmThreadDelete: data?.confirmThreadDelete !== false,
       confirmThreadArchive: data?.confirmThreadArchive === true,
       confirmThreadUnpin: data?.confirmThreadUnpin === true,
+      confirmTerminalClose: data?.confirmTerminalClose !== false,
       sidebarWorkingShelfEnabled: data?.sidebarWorkingShelfEnabled !== false,
       sidebarProjectSortOrder:
         data?.sidebarProjectSortOrder === "created_at" || data?.sidebarProjectSortOrder === "manual"
@@ -274,6 +356,19 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
           ? grouping
           : "repository",
       followUpBehavior: data?.followUpBehavior === "queue" ? "queue" : "steer",
+      sideThreadOpenTarget: data?.sideThreadOpenTarget === "main" ? "main" : "panel",
+      toolCallVisibility:
+        data?.toolCallVisibility === "hideSuccessful" ||
+        data?.toolCallVisibility === "hideAll" ||
+        data?.toolCallVisibility === "zen"
+          ? data.toolCallVisibility
+          : "showAll",
+      screenReaderAnnouncements:
+        data?.screenReaderAnnouncements === "messages" ||
+        data?.screenReaderAnnouncements === "everything"
+          ? data.screenReaderAnnouncements
+          : "status",
+      screenReaderWindowTitle: data?.screenReaderWindowTitle === true,
       sendShortcut:
         data?.sendShortcut === "mod-enter" ||
         data?.sendShortcut === "mod-enter-multiline"
@@ -289,6 +384,24 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.voiceShortcutMode === "toggle"
           ? data.voiceShortcutMode
           : "auto",
+      sidebarRowLayout: (() => {
+        const raw = data?.sidebarRowLayout;
+        if (typeof raw !== "object" || raw === null) return {};
+        const out: Record<string, string[]> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string");
+        }
+        return out;
+      })(),
+      threadDetailsItems: (() => {
+        const raw = data?.threadDetailsItems;
+        if (typeof raw !== "object" || raw === null) return {};
+        const out: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          if (typeof v === "boolean") out[k] = v;
+        }
+        return out;
+      })(),
     };
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };
@@ -366,10 +479,29 @@ export const DEFAULT_WORKTREE_SETTINGS: WorktreeSettings = {
   cleanup: { ...DEFAULT_WORKTREE_CLEANUP_RULES },
 };
 
+export type ProjectActionIcon = "play" | "test" | "lint" | "configure" | "build" | "debug";
+
+export const PROJECT_ACTION_ICON_NAMES: Record<ProjectActionIcon, string> = {
+  play: "play",
+  test: "flask-conical",
+  lint: "list-checks",
+  configure: "wrench",
+  build: "hammer",
+  debug: "bug",
+};
+
 export interface ProjectAction {
   id: string;
   name: string;
   command: string;
+  icon?: ProjectActionIcon;
+  runOnWorktreeCreate?: boolean;
+  waitForSetup?: boolean;
+  runOnSettle?: boolean;
+  stopOnSettle?: boolean;
+  keybinding?: string;
+  previewUrl?: string;
+  autoOpenPreview?: boolean;
 }
 
 export interface ProjectDefaults {
@@ -473,6 +605,37 @@ function parseSubmodules(v: unknown): WorktreeSubmodulesMode | null {
   return v === "recursive" || v === "top-level" || v === "none" ? v : null;
 }
 
+export function parseProjectActionIcon(v: unknown): ProjectActionIcon {
+  return v === "test" || v === "lint" || v === "configure" || v === "build" || v === "debug"
+    ? v
+    : "play";
+}
+
+export function normalizeProjectActionFields(rec: Record<string, unknown>): Omit<ProjectAction, "id"> {
+  const name = typeof rec.name === "string" ? rec.name : "";
+  const command = typeof rec.command === "string" ? rec.command : "";
+  const icon = parseProjectActionIcon(rec.icon);
+  const runOnWorktreeCreate = rec.runOnWorktreeCreate === true;
+  const waitForSetup = runOnWorktreeCreate && rec.waitForSetup === true;
+  const runOnSettle = rec.runOnSettle === true;
+  const stopOnSettle = rec.stopOnSettle === true;
+  const keybinding = typeof rec.keybinding === "string" ? rec.keybinding.trim() : "";
+  const previewUrl = typeof rec.previewUrl === "string" ? rec.previewUrl.trim() : "";
+  const autoOpenPreview = Boolean(previewUrl) && rec.autoOpenPreview === true;
+  return {
+    name,
+    command,
+    icon,
+    ...(runOnWorktreeCreate ? { runOnWorktreeCreate: true } : {}),
+    ...(waitForSetup ? { waitForSetup: true } : {}),
+    ...(runOnSettle ? { runOnSettle: true } : {}),
+    ...(stopOnSettle ? { stopOnSettle: true } : {}),
+    ...(keybinding ? { keybinding } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
+    ...(autoOpenPreview ? { autoOpenPreview: true } : {}),
+  };
+}
+
 function parseProjectDefaults(v: unknown): ProjectDefaults {
   const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
   const actions: ProjectAction[] = Array.isArray(r.actions)
@@ -482,8 +645,7 @@ function parseProjectDefaults(v: unknown): ProjectDefaults {
           return typeof rec.id === "string" && rec.id
             ? {
                 id: rec.id,
-                name: typeof rec.name === "string" ? rec.name : "",
-                command: typeof rec.command === "string" ? rec.command : "",
+                ...normalizeProjectActionFields(rec),
               }
             : null;
         })
@@ -1191,8 +1353,16 @@ export interface ProviderInstance {
   enabled: boolean;
   usageAccess: "allowed" | "denied" | null;
   env: ProviderEnvVar[];
+  customModels?: { slug: string; name?: string }[];
+  hiddenModels?: string[];
   accentColor?: string;
   launchArgs?: string;
+  /** OpenCode remote/existing server URL (OpenCodeSettings.serverUrl). */
+  serverUrl?: string;
+  /** OpenCode server password (OpenCodeSettings.serverPassword). */
+  serverPassword?: string;
+  /** Driver-specific settings fields (mirrors original instance.config). */
+  config?: Record<string, string>;
   /** ACP Registry agent identifier (driver "acpRegistry"), e.g. "omp". */
   agentId?: string;
 }
@@ -1269,26 +1439,52 @@ function parseProviderInstance(value: unknown): ProviderInstance | null {
     ...(typeof v.launchArgs === "string" && v.launchArgs
       ? { launchArgs: v.launchArgs }
       : {}),
+    ...(typeof v.serverUrl === "string" && v.serverUrl
+      ? { serverUrl: v.serverUrl }
+      : {}),
+    ...(typeof v.serverPassword === "string" && v.serverPassword
+      ? { serverPassword: v.serverPassword }
+      : {}),
+    ...(typeof v.config === "object" && v.config !== null && !Array.isArray(v.config)
+      ? {
+          config: Object.fromEntries(
+            Object.entries(v.config as Record<string, unknown>).filter(
+              (entry): entry is [string, string] =>
+                typeof entry[1] === "string" && entry[1].length > 0,
+            ),
+          ),
+        }
+      : {}),
     ...(typeof v.agentId === "string" && v.agentId ? { agentId: v.agentId } : {}),
     env,
+    ...(Array.isArray(v.customModels) && v.customModels.length
+      ? {
+          customModels: v.customModels.flatMap((c) => {
+            const r = (typeof c === "object" && c !== null ? c : {}) as Record<string, unknown>;
+            const slug = typeof r.slug === "string" ? r.slug.trim() : "";
+            if (!slug) return [];
+            const name = typeof r.name === "string" ? r.name.trim() : "";
+            return [{ slug, ...(name ? { name } : {}) }];
+          }),
+        }
+      : {}),
+    ...(Array.isArray(v.hiddenModels) && v.hiddenModels.length
+      ? { hiddenModels: v.hiddenModels.filter((x): x is string => typeof x === "string" && x.length > 0) }
+      : {}),
   };
 }
 
 export function parseProviderInstances(raw: string | null): ProviderInstance[] {
   try {
     const data = raw ? (JSON.parse(raw) as unknown) : null;
-    const list = Array.isArray(data)
-      ? data
-          .map(parseProviderInstance)
-          .filter((x): x is ProviderInstance => x !== null)
-      : [];
-    // Stored instances win by id; default instances the stored list
-    // predates (or never recorded) are appended at the end.
-    const storedIds = new Set(list.map((i) => i.id));
-    return [
-      ...list,
-      ...DEFAULT_PROVIDER_INSTANCES.filter((d) => !storedIds.has(d.id)),
-    ];
+    if (!Array.isArray(data)) return [...DEFAULT_PROVIDER_INSTANCES];
+    // A stored list is authoritative: instances the user deleted stay
+    // deleted (previously missing defaults were re-appended enabled,
+    // resurrecting removals on every restart). Defaults only seed a
+    // fresh install (no stored value / unreadable).
+    return data
+      .map(parseProviderInstance)
+      .filter((x): x is ProviderInstance => x !== null);
   } catch {
     return [...DEFAULT_PROVIDER_INSTANCES];
   }
@@ -1372,6 +1568,103 @@ export async function saveProviderInstances(
   } catch {
     // best-effort
   }
+}
+
+// --- Provider probe cache (Settings > Providers status snapshots) --------
+// The original reads status from server snapshots maintained continuously;
+// NSH probes via spawned CLIs, so results are cached (memory + Storage)
+// and only re-probed when stale or on Refresh, instead of every open.
+
+export interface CachedProviderProbe {
+  path: string | null;
+  version: string | null;
+  authenticated: boolean | null;
+  authDetail: string | null;
+  at: number;
+}
+
+export const PROVIDER_PROBES_KEY = "t1code-nsh.provider-probes.v1";
+
+// --- Usage data providers (original UsageProviderSettings sources) --------
+// Relay stations / HTTP sources for usage reporting. NSH stores the
+// entries only; usage collection against them is not wired.
+
+export interface UsageSource {
+  id: string;
+  kind: "relay" | "http";
+  name: string;
+  url: string;
+}
+
+export const USAGE_SOURCES_KEY = "t1code-nsh.usage-sources.v1";
+
+export function parseUsageSources(raw: string | null): UsageSource[] {
+  try {
+    const arr = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(arr)) return [];
+    const out: UsageSource[] = [];
+    for (const item of arr) {
+      const r = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      const name = typeof r.name === "string" ? r.name.trim() : "";
+      const url = typeof r.url === "string" ? r.url.trim() : "";
+      if (!id || !name || !url) continue;
+      out.push({ id, kind: r.kind === "http" ? "http" : "relay", name, url });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function loadUsageSources(): Promise<UsageSource[]> {
+  try {
+    return parseUsageSources(await Storage.getItem(USAGE_SOURCES_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveUsageSources(list: UsageSource[]): Promise<void> {
+  try {
+    await Storage.setItem(USAGE_SOURCES_KEY, JSON.stringify(list));
+  } catch {}
+}
+
+export function parseProviderProbes(raw: string | null): Record<string, CachedProviderProbe> {
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+    const out: Record<string, CachedProviderProbe> = {};
+    for (const [key, value] of Object.entries(data)) {
+      const r = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+      out[key] = {
+        path: typeof r.path === "string" ? r.path : null,
+        version: typeof r.version === "string" ? r.version : null,
+        authenticated:
+          r.authenticated === true ? true : r.authenticated === false ? false : null,
+        authDetail: typeof r.authDetail === "string" ? r.authDetail : null,
+        at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadProviderProbes(): Promise<Record<string, CachedProviderProbe>> {
+  try {
+    return parseProviderProbes(await Storage.getItem(PROVIDER_PROBES_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveProviderProbes(map: Record<string, CachedProviderProbe>): Promise<void> {
+  try {
+    await Storage.setItem(PROVIDER_PROBES_KEY, JSON.stringify(map));
+  } catch {}
 }
 
 // --- Bots (contracts bot.ts BotSummary/BotDetail, file-backed folders) ----

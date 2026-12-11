@@ -1,7 +1,7 @@
-import { appInfo, Clipboard, colorScheme, effect, keymap, Scroll, signal, Storage, Text, View, type JSX, type InputRef } from "nsh";
+import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
-import { AlertDialog, Button, Input, Select, Slider, Switch } from "nsh/base";
+import { AlertDialog, Button, DiffView, Input, Menu, MenuItem, MenuSeparator, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
 import {
   CATALOG_STORAGE_KEY,
@@ -12,7 +12,10 @@ import {
   errorText,
   listMcpSources,
   probeMcpServer,
+  fetchAcpRegistry,
+  type AcpRegistryAgent,
   probeProviderBinary,
+  updateProviderCli,
   type LocalSimulatorProbe,
   type SshProbeResult,
   saveMcpServer,
@@ -22,12 +25,44 @@ import {
   type ModelSelection,
   type PermissionMode,
   type ProviderProbe,
+  getProviderVersionLabel,
+  summarizeProviderStatus,
+  type ProviderStatusKey,
 } from "./agent";
 import { Speech } from "nsh-extra";
 import {
   ACCENTS,
+  BUILT_IN_THEME_PALETTES,
+  resolveFonts,
+  resolvedSchemeOf,
+  themePreviewColors,
+  themePreviewOrbUri,
   type AppearanceSettings,
+  type BuiltInThemeId,
 } from "./theme";
+import {
+  insertSidebarRowSpacer,
+  isDefaultSidebarRowLayout,
+  moveSidebarRowToken,
+  resolveSidebarRowLayout,
+  setSidebarRowLineKept,
+  setSidebarRowTokenForm,
+  SIDEBAR_ROW_ITEMS,
+  SIDEBAR_ROW_LINES,
+  sidebarRowItemForms,
+  storedSidebarRowLayout,
+  type SidebarRowItemId,
+  type SidebarRowLayout,
+  type SidebarRowLine,
+  type SidebarRowToken,
+} from "./sidebarRowLayout";
+import {
+  isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsVisibility,
+  setThreadDetailsItem,
+  THREAD_DETAILS_ITEMS,
+} from "./threadDetailsItems";
+import { SidebarRowLines } from "./Sidebar";
 import {
   nativeLanguageName,
   SUPPORTED_LOCALES,
@@ -39,6 +74,7 @@ import type {
   GeneralSettings,
   NotificationMode,
   ProjectAction,
+  ProjectActionIcon,
   ProjectDefaults,
   ProjectSettingsMap,
   ProviderDriverKind,
@@ -60,7 +96,8 @@ import type {
   WorktreeSettings,
   NavigationEntries,
 } from "./persistence";
-import type { Thread } from "./data";
+import type { CachedProviderProbe, UsageSource } from "./persistence";
+import { projectMonogramStyle, type Project, type Thread } from "./data";
 import {
   BROWSER_SETTINGS_KEY,
   DEFAULT_BROWSER_SETTINGS,
@@ -86,10 +123,12 @@ import {
   deriveAvailableInstanceId,
   deriveInstanceId,
   isSourceControlProviderOffered,
+  PROJECT_ACTION_ICON_NAMES,
   resolveWizardNavigation,
   SOURCE_CONTROL_PROVIDERS,
   validateInstanceId,
 } from "./persistence";
+import { loadT3ProjectScripts } from "./workspace";
 import { TerminalPane } from "./TerminalPane";
 import { BOT_TEMPLATES, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, formatByteCount, utf8ByteLength, type BotTemplateId } from "./bots";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
@@ -111,15 +150,27 @@ const KIND_BIN_NAMES: Record<string, string> = {
 };
 
 /** Shell line that signs in to a provider instance (env exported first). */
+const INSTALL_COMMANDS: Record<string, string> = {
+  opencode: "curl -fsSL https://opencode.ai/install | bash",
+  claudeAgent: "curl -fsSL https://claude.ai/install.sh | bash",
+  claude: "curl -fsSL https://claude.ai/install.sh | bash",
+  codex: "npm install -g @openai/codex",
+};
+
+function installCommandFor(inst: ProviderInstance): string {
+  return INSTALL_COMMANDS[inst.driver] ?? "";
+}
+
 function loginCommandFor(inst: ProviderInstance): string {
   const bin = inst.executable.trim() || KIND_BIN_NAMES[inst.driver] || "";
   if (!bin) return "";
+  // Mirrors t1-code driver setup.canAuthenticate:
+  // codex, claudeAgent, antigravity, cursor, acpRegistry support in-app sign-in;
+  // opencode, pi, fx, kiro do NOT have a Setup/Account sign-in section.
   const suffix =
     inst.driver === "codex"
       ? "login"
-      : inst.driver === "opencode" ||
-          inst.driver === "claudeAgent" ||
-          inst.driver === "pi"
+      : inst.driver === "claudeAgent"
         ? "auth login"
         : "";
   if (!suffix) return "";
@@ -129,6 +180,335 @@ function loginCommandFor(inst: ProviderInstance): string {
     .map((e) => `${e.name}=${sq(e.value)} `)
     .join("");
   return `${prefix}${sq(bin)} ${suffix}\n`;
+}
+
+function canAuthenticateDriver(driver: ProviderInstance["driver"]): boolean {
+  return (
+    driver === "claudeAgent" ||
+    driver === "codex" ||
+    driver === "antigravity" ||
+    driver === "cursor" ||
+    driver === "acpRegistry"
+  );
+}
+
+interface ProviderRuntimeFieldSpec {
+  key: string;
+  label: TranslationKey;
+  description: string;
+  placeholder?: string;
+  control: "text" | "password" | "select";
+  options?: { value: string; label: TranslationKey }[];
+  defaultValue?: string;
+}
+
+interface ProviderEnvFieldSpec {
+  name: string;
+  label: TranslationKey;
+  description: TranslationKey;
+  placeholder: TranslationKey;
+}
+
+const DRIVER_ENV_FIELDS: Partial<Record<ProviderInstance["driver"], ProviderEnvFieldSpec[]>> = {
+  kiro: [
+    {
+      name: "KIRO_API_KEY",
+      label: "Kiro API key",
+      description: "Optional. Signs in without `kiro-cli login` (Kiro Pro and above).",
+      placeholder: "Paste API key",
+    },
+  ],
+  cursor: [
+    {
+      name: "CURSOR_API_KEY",
+      label: "Grok Build API key",
+      description: "Optional. Overrides browser sign-in for this provider.",
+      placeholder: "Paste API key",
+    },
+  ],
+};
+
+function readRuntimeField(inst: ProviderInstance, key: string, defaultValue = ""): string {
+  if (key === "binaryPath") return inst.executable;
+  if (key === "launchArgs") return inst.launchArgs ?? "";
+  if (key === "serverUrl") return inst.serverUrl ?? "";
+  if (key === "serverPassword") return inst.serverPassword ?? "";
+  if (key === "agentId") return inst.agentId ?? "";
+  return inst.config?.[key] ?? defaultValue;
+}
+
+function patchRuntimeField(
+  inst: ProviderInstance,
+  key: string,
+  raw: string,
+): Partial<ProviderInstance> {
+  const trimmed = raw.trim();
+  if (key === "binaryPath") return { executable: trimmed };
+  if (key === "launchArgs") return { launchArgs: trimmed || undefined };
+  if (key === "serverUrl") return { serverUrl: trimmed || undefined };
+  if (key === "serverPassword") return { serverPassword: trimmed || undefined };
+  if (key === "agentId") return { agentId: trimmed || undefined };
+  const nextConfig = { ...(inst.config ?? {}) };
+  if (trimmed) nextConfig[key] = trimmed;
+  else delete nextConfig[key];
+  return { config: Object.keys(nextConfig).length > 0 ? nextConfig : undefined };
+}
+
+function runtimeFieldsFor(inst: ProviderInstance): ProviderRuntimeFieldSpec[] {
+  switch (inst.driver) {
+    case "opencode":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: "OpenCode" }),
+          placeholder: "opencode",
+          control: "text",
+        },
+        {
+          key: "serverUrl",
+          label: "Server URL",
+          description: t("Leave blank to let T3 Code spawn the server when needed."),
+          placeholder: "http://127.0.0.1:4096",
+          control: "text",
+        },
+        {
+          key: "serverPassword",
+          label: "Server password",
+          description: t("Stored separately on the host."),
+          placeholder: t("Not set"),
+          control: "password",
+        },
+      ];
+    case "claudeAgent":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: "Claude" }),
+          placeholder: "claude",
+          control: "text",
+        },
+        {
+          key: "homePath",
+          label: "CLAUDE_CONFIG_DIR path",
+          description: t(
+            "Custom Claude home and config directory. Keeps .claude.json and .claude separate.",
+          ),
+          placeholder: "~/.claude",
+          control: "text",
+        },
+        {
+          key: "autoCompactWindow",
+          label: "Auto-compact after",
+          description: t(
+            "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.",
+          ),
+          placeholder: "e.g. 300000",
+          control: "text",
+        },
+        {
+          key: "idleCompaction",
+          label: "Compact idle threads",
+          description: t(
+            "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+          ),
+          control: "select",
+          defaultValue: "default",
+          options: [
+            { value: "default", label: "Use default" },
+            { value: "onReturn", label: "When you return" },
+            { value: "beforeCacheExpires", label: "Before the cache expires (beta)" },
+            { value: "off", label: "Never" },
+          ],
+        },
+        {
+          key: "launchArgs",
+          label: "Launch arguments",
+          description: t("Additional CLI arguments passed on session start."),
+          placeholder: "e.g. --chrome",
+          control: "text",
+        },
+      ];
+    case "codex":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: "Codex" }),
+          placeholder: "codex",
+          control: "text",
+        },
+        {
+          key: "homePath",
+          label: "CODEX_HOME path",
+          description: t("Custom Codex home and config directory."),
+          placeholder: "~/.codex",
+          control: "text",
+        },
+        {
+          key: "shadowHomePath",
+          label: "Shadow home path",
+          description: t(
+            "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
+          ),
+          placeholder: "~/.codex-t3/personal",
+          control: "text",
+        },
+        {
+          key: "launchArgs",
+          label: "Launch arguments",
+          description: t("Additional CLI arguments passed to codex app-server on session start."),
+          control: "text",
+        },
+      ];
+    case "antigravity": {
+      const authMethod = readRuntimeField(inst, "authMethod", "oauth-personal");
+      const fields: ProviderRuntimeFieldSpec[] = [
+        {
+          key: "authMethod",
+          label: "Sign-in method",
+          description: t(
+            "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.",
+          ),
+          control: "select",
+          defaultValue: "oauth-personal",
+          options: [
+            { value: "oauth-personal", label: "Google account" },
+            { value: "oauth-business", label: "Gemini Enterprise" },
+            { value: "gemini-api-key", label: "Gemini API key" },
+            { value: "agent-platform", label: "Agent Platform (Vertex AI)" },
+          ],
+        },
+      ];
+      if (authMethod === "gemini-api-key" || authMethod === "agent-platform") {
+        fields.push({
+          key: "apiKey",
+          label: "API key",
+          description: t("Gemini or Vertex AI express key. Stored separately on the host."),
+          placeholder: t("Not set"),
+          control: "password",
+        });
+      }
+      if (authMethod === "oauth-business" || authMethod === "agent-platform") {
+        fields.push(
+          {
+            key: "gcpProject",
+            label: "GCP project",
+            description: t(
+              "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
+            ),
+            placeholder: "my-project-id",
+            control: "text",
+          },
+          {
+            key: "gcpLocation",
+            label: "GCP location",
+            description: t("Region for Gemini Enterprise or Agent Platform."),
+            placeholder: "us-central1",
+            control: "text",
+          },
+        );
+      }
+      fields.push({
+        key: "binaryPath",
+        label: "Executable path",
+        description: t("Custom ACP executable. Leave empty to select automatically."),
+        placeholder: t("Automatic"),
+        control: "text",
+      });
+      return fields;
+    }
+    case "pi":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: "Pi" }),
+          placeholder: "pi",
+          control: "text",
+        },
+        {
+          key: "launchArgs",
+          label: "Launch arguments",
+          description: t("Additional CLI arguments passed to pi --mode rpc on session start."),
+          control: "text",
+        },
+      ];
+    case "fx":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the fx binary. All fx instances on this machine share its fx login."),
+          placeholder: "fx",
+          control: "text",
+        },
+      ];
+    case "kiro":
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: "Kiro" }),
+          placeholder: "kiro-cli",
+          control: "text",
+        },
+      ];
+    case "acpRegistry":
+      return [
+        {
+          key: "acpSource",
+          label: "ACP source",
+          description: "",
+          control: "select",
+          defaultValue: "registry",
+          options: [
+            { value: "registry", label: "ACP Registry" },
+            { value: "local", label: "Local command" },
+          ],
+        },
+        {
+          key: "agentId",
+          label: "Registry agent ID",
+          description: t(
+            "Agent identifier from the official ACP Registry, for example 'devin'.",
+          ),
+          placeholder: "devin",
+          control: "text",
+        },
+        {
+          key: "binaryPath",
+          label: "Executable override",
+          description: t(
+            "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
+          ),
+          placeholder: t("Registry default"),
+          control: "text",
+        },
+        {
+          key: "authMethodId",
+          label: "Authentication method",
+          description: t(
+            "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+          ),
+          placeholder: "auto",
+          control: "text",
+        },
+      ];
+    case "cursor":
+      return [];
+    default:
+      return [
+        {
+          key: "binaryPath",
+          label: "Executable path",
+          description: t("Path to the %{name} executable.", { name: inst.displayName }),
+          placeholder: KIND_BIN_NAMES[inst.driver] ?? "",
+          control: "text",
+        },
+      ];
+  }
 }
 
 
@@ -197,19 +577,81 @@ function SettingRow(props: {
   label: string;
   description: string;
   first?: boolean;
+  controlWidth?: number;
+  onReset?: () => void;
+  resetLabel?: string;
+  preview?: JSX.Element;
   children?: JSX.Element;
 }) {
   return (
-    <View
-      class={`flex-row items-start gap-4 py-4 ${
-        props.first ? "" : "border-t border-border/60"
-      }`}
-    >
-      <View class="flex-1 gap-1">
-        <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-        <Text class="text-sm text-muted-foreground">{props.description}</Text>
+    <View class={props.first ? "" : "border-t border-border/50"}>
+    <View class="flex-row items-start gap-8 py-3">
+      <View class="flex-1 min-w-0 gap-1">
+        <View class="flex-row items-center gap-1.5">
+          <Text class="text-sm font-medium text-foreground">{props.label}</Text>
+          {props.onReset ? (
+            <Button
+              class="size-5 items-center justify-center rounded hover:bg-accent"
+              accessibilityLabel={props.resetLabel ?? t("Reset to default")}
+              tooltip={t("Reset to default")}
+              onPress={props.onReset}
+            >
+              <Icon name="undo-2" size={12} />
+            </Button>
+          ) : null}
+        </View>
+        <Text class="text-xs leading-normal text-muted-foreground">{props.description}</Text>
       </View>
-      <View class="w-[240px] shrink-0">{props.children}</View>
+      <View class="shrink-0" style={{ width: props.controlWidth ?? 240 }}>
+        {props.children}
+      </View>
+    </View>
+    {props.preview}
+    </View>
+  );
+}
+
+function SettingsModalDialog(props: {
+  title: string;
+  description?: string;
+  width?: number;
+  testID?: string;
+  onClose: () => void;
+  footer: JSX.Element;
+  children: JSX.Element;
+}) {
+  return (
+    <View
+      class="items-center justify-center bg-background/60 p-6"
+      style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 45 }}
+    >
+      <View
+        testID={props.testID}
+        class="max-w-[94%] max-h-[86%] bg-background border border-border rounded-xl overflow-hidden flex-col"
+        style={{ width: props.width ?? 520 }}
+      >
+        <View class="px-5 py-3.5 border-b border-border/60 flex-row items-start gap-3">
+          <View class="flex-1 gap-0.5">
+            <Text class="text-base font-semibold text-foreground">{props.title}</Text>
+            {props.description ? (
+              <Text class="text-xs text-muted-foreground">{props.description}</Text>
+            ) : null}
+          </View>
+          <Button
+            class="size-7 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Close")}
+            onPress={props.onClose}
+          >
+            <Icon name="x" size={15} />
+          </Button>
+        </View>
+        <Scroll class="max-h-[640px]">
+          <View class="px-5 py-4 gap-3">{props.children}</View>
+        </Scroll>
+        <View class="px-5 py-3 border-t border-border/60 flex-row items-center justify-end gap-2">
+          {props.footer}
+        </View>
+      </View>
     </View>
   );
 }
@@ -219,23 +661,30 @@ function SliderControl(props: {
   value: number;
   min: number;
   max: number;
+  step?: number;
   format?: (v: number) => string;
   onChange: (v: number) => void;
 }) {
   return (
-    <View class="flex-row items-center gap-2">
+    <View class="flex-row items-center gap-3">
+      <View class="min-w-12 rounded-md bg-muted px-2 py-1 items-center justify-center">
+        <Text class="font-mono text-xs font-medium tabular-nums text-foreground">
+          {props.format ? props.format(props.value) : props.value}
+        </Text>
+      </View>
       <Slider
         class="flex-1"
+        trackClass="h-6 justify-center"
+        indicatorClass="h-1.5 rounded-full bg-border"
+        rangeClass="rounded-full bg-primary"
+        thumbClass="size-4 rounded-full border-2 border-primary bg-background"
         value={props.value}
         min={props.min}
         max={props.max}
-        step={1}
+        step={props.step ?? 1}
         accessibilityLabel={props.label}
         onChange={(e) => props.onChange(Number(e.value))}
       />
-      <Text class="w-12 text-right text-sm text-foreground tabular-nums">
-        {props.format ? props.format(props.value) : props.value}
-      </Text>
     </View>
   );
 }
@@ -371,6 +820,7 @@ function DraftInput(props: {
   onChange: (v: string) => void;
   placeholder?: string;
   accessibilityLabel: string;
+  class?: string;
 }) {
   const draft = signal(props.value);
   let lastSent = props.value;
@@ -391,7 +841,7 @@ function DraftInput(props: {
       }}
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
-      class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+      class={props.class ?? "w-full text-sm px-2 py-1.5 border border-border rounded-md"}
     />
   );
 }
@@ -436,34 +886,328 @@ function RetentionInput(props: {
   );
 }
 
+/** Folds power-user rows at the end of a section (original AdvancedSettings). */
+function AdvancedSettings(props: { children?: JSX.Element }) {
+  const open = signal(false);
+  return (
+    <View>
+      <Button
+        class={`flex-row items-center gap-1.5 h-10 w-full px-4 ${open() ? "" : "rounded-b-xl"}`}
+        accessibilityLabel={t("Advanced")}
+        onPress={() => open.set(!open())}
+      >
+        <Icon name={open() ? "chevron-down" : "chevron-right"} size={14} />
+        <Text class="flex-1 text-xs font-medium text-muted-foreground">{t("Advanced")}</Text>
+      </Button>
+      {open() ? <View>{props.children}</View> : null}
+    </View>
+  );
+}
+
+function PanelAnimationsPreview(props: { durationMs: number }) {
+  const open = signal(true);
+  const animStyle = (width?: number, height?: number): Record<string, unknown> => ({
+    ...(width !== undefined ? { width: open() ? width : 0 } : {}),
+    ...(height !== undefined ? { height: open() ? height : 0 } : {}),
+    transitionProperty: "all",
+    transitionDuration: `${props.durationMs}ms`,
+    transitionTimingFunction: "ease-out",
+  });
+  return (
+    <Button
+      class="h-10 w-full flex-row overflow-hidden rounded-lg border border-border bg-background p-1 shadow-xs/5"
+      accessibilityLabel={t("Replay panel animation preview")}
+      onPress={() => open.set(!open())}
+    >
+      <View class="h-full shrink-0 overflow-hidden rounded-md bg-sidebar" style={animStyle(16)} />
+      <View class="flex-1 min-w-0 flex-col px-1">
+        <View class="flex-1 min-h-0 flex-col gap-1 pt-1">
+          <View class="h-0.5 w-full rounded-full bg-muted-foreground/25" />
+          <View class="h-0.5 w-4/5 rounded-full bg-muted-foreground/20" />
+          <View class="h-0.5 w-3/5 rounded-full bg-muted-foreground/15" />
+        </View>
+        <View
+          class="flex shrink-0 items-center overflow-hidden bg-foreground/5 px-2"
+          style={{ ...animStyle(undefined, 8), borderTopWidth: open() ? 1 : 0 }}
+        >
+          <View class="h-px w-2/3 rounded-full bg-muted-foreground/25" />
+        </View>
+      </View>
+      <View class="h-full shrink-0 overflow-hidden rounded-md bg-muted" style={animStyle(20)} />
+    </Button>
+  );
+}
+
+/** Font family text input with a local draft, committed on blur/Enter
+ *  (original FontFamilySettingsRow text-entry fallback; NSH has no
+ *  installed-font enumeration, so the picker is a text field whose
+ *  placeholder is the resolved default family label). */
+function FontFamilyInput(props: {
+  value: string;
+  placeholder: string;
+  accessibilityLabel: string;
+  onCommit: (v: string) => void;
+}) {
+  const draft = signal(props.value);
+  let lastSent = props.value;
+  effect(() => {
+    const v = props.value;
+    if (v !== lastSent) {
+      lastSent = v;
+      draft.set(v);
+    }
+  });
+  const commit = () => {
+    const v = draft().trim();
+    lastSent = v;
+    draft.set(v);
+    props.onCommit(v);
+  };
+  return (
+    <Input
+      value={draft()}
+      onChange={(e) => draft.set(e.value)}
+      onBlur={commit}
+      onSubmit={commit}
+      placeholder={props.placeholder}
+      accessibilityLabel={props.accessibilityLabel}
+      class="w-full text-sm px-2 py-1.5 border border-border rounded-md bg-background"
+    />
+  );
+}
+
+const DIFF_PREVIEW_PATCH = [
+  "diff --git a/src/formatUser.ts b/src/formatUser.ts",
+  "--- a/src/formatUser.ts",
+  "+++ b/src/formatUser.ts",
+  "@@ -1,3 +1,3 @@",
+  " export function formatUser(user: User) {",
+  "-  return user.name.toUpperCase();",
+  "+  return `${user.name} <${user.email}>`; // 0O 1lI",
+  " }",
+  "",
+].join("\n");
+
+/** Static stand-in for the original live composer preview (SettingsFontPreviews). */
+function PromptFontPreview(props: { settings: AppearanceSettings }) {
+  const fonts = resolveFonts(props.settings);
+  const chip = (color: string) => ({
+    color,
+    backgroundColor: color + "1f",
+    fontFamily: fonts.prompt,
+  });
+  return (
+    <View class="mt-1 mb-2 rounded-lg border border-border bg-background px-3 py-2">
+      <Text style={{ fontFamily: fonts.prompt, fontSize: fonts.promptSize }}>
+        Use <Text style={chip("#7c3aed")}>$frontend-design</Text> to fix the flaky test in{" "}
+        <Text style={chip("#ea580c")}>surface.test.ts</Text> and align the header with{" "}
+        <Text style={chip("#2563eb")}>SettingsPanels.tsx</Text> before shipping.
+      </Text>
+    </View>
+  );
+}
+
+function CodeFontPreview(props: { settings: AppearanceSettings }) {
+  const fonts = resolveFonts(props.settings);
+  return (
+    <View class="mt-1 mb-2">
+      <DiffView
+        patch={DIFF_PREVIEW_PATCH}
+        layout="unified"
+        fontFamily={fonts.code}
+        fontSize={fonts.codeSize}
+        softWrap={props.settings.wordWrap}
+        class="w-full"
+        style={{ height: 168 }}
+      />
+    </View>
+  );
+}
+
+/** Static stand-in for the original Ghostty terminal preview (SettingsFontPreviews transcript). */
+function TerminalFontPreview(props: { settings: AppearanceSettings }) {
+  const fonts = resolveFonts(props.settings);
+  const dim = token("muted-foreground");
+  const green = "#22c55e";
+  const cyan = "#06b6d4";
+  const blue = "#3b82f6";
+  const red = "#ef4444";
+  const yellow = "#eab308";
+  const prompt = (
+    <>
+      <Text style={{ color: green, fontWeight: "bold" }}>→</Text>{" "}
+      <Text style={{ color: cyan, fontWeight: "bold" }}>t3code</Text>{" "}
+      <Text style={{ color: blue, fontWeight: "bold" }}>git:(</Text>
+      <Text style={{ color: red, fontWeight: "bold" }}>main</Text>
+      <Text style={{ color: blue, fontWeight: "bold" }}>)</Text>{" "}
+      <Text style={{ color: yellow, fontWeight: "bold" }}>✗</Text>{" "}
+    </>
+  );
+  const line = (children: JSX.Element) => (
+    <Text style={{ fontFamily: fonts.terminal, fontSize: fonts.terminalSize }}>{children}</Text>
+  );
+  return (
+    <View class="mt-1 mb-2 rounded-lg border border-border bg-background px-3 py-2">
+      {line(
+        <>
+          {prompt}
+          {"vpr dev"}
+        </>,
+      )}
+      {line(<>{""}</>)}
+      {line(
+        <>
+          {"  "}
+          <Text style={{ color: green, fontWeight: "bold" }}>VITE</Text>
+          <Text style={{ color: green }}> v7.1.1</Text>
+          <Text style={{ color: dim }}>{"  ready in "}</Text>
+          <Text style={{ fontWeight: "bold" }}>1.24s</Text>
+        </>,
+      )}
+      {line(<>{""}</>)}
+      {line(
+        <>
+          {"  "}
+          <Text style={{ color: green }}>→</Text>
+          <Text style={{ color: dim }}> Local:</Text>
+          {"    "}
+          <Text style={{ color: cyan, textDecorationLine: "underline" }}>http://127.0.0.1:5173/</Text>
+        </>,
+      )}
+      {line(
+        <>
+          {"  "}
+          <Text style={{ color: green }}>→</Text>
+          <Text style={{ color: dim }}> Network:</Text>
+          {"  "}
+          <Text style={{ color: cyan, textDecorationLine: "underline" }}>http://192.168.1.24:5173/</Text>
+        </>,
+      )}
+      {line(<>{""}</>)}
+      {line(
+        <>
+          {"  "}
+          <Text style={{ color: green, fontWeight: "bold" }}>✓ 85 passed</Text>
+          {"   "}
+          <Text style={{ color: yellow, fontWeight: "bold" }}>△ 2 warnings</Text>
+          {"   "}
+          <Text style={{ color: red, fontWeight: "bold" }}>✗ 0 failed</Text>
+        </>,
+      )}
+      {line(<>{""}</>)}
+      {line(
+        <>
+          {" "}
+          <Text style={{ backgroundColor: green, color: "#000000" }}> READY </Text>
+          <Text style={{ color: dim }}>{" watching for changes, press "}</Text>
+          <Text style={{ fontWeight: "bold" }}>q</Text>
+          <Text style={{ color: dim }}> to quit</Text>
+        </>,
+      )}
+      {line(<>{prompt}</>)}
+    </View>
+  );
+}
+
+const ROW_ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, string> = {
+  title: "type",
+  projectIcon: "square-dashed",
+  projectName: "folder",
+  environment: "laptop",
+  branch: "git-branch",
+  terminals: "terminal",
+  pullRequest: "git-pull-request",
+  issues: "info",
+  agents: "cpu",
+  subagents: "bot",
+  time: "clock",
+};
+
+const SKETCH_ROWS: ReadonlyArray<{ key: string; lines: ReadonlyArray<boolean> }> = [
+  { key: "full", lines: [true, true, true] },
+  { key: "title-only", lines: [false, true, false] },
+  { key: "no-last-line", lines: [true, true, false] },
+];
+const SKETCH_LINE_WIDTHS = ["60%", "100%", "80%"] as const;
+
+function HeightSketch(props: { same: boolean }) {
+  return (
+    <View class="shrink-0 flex-col gap-1 rounded-md bg-muted p-1.5 border border-border" style={{ width: 96 }}>
+      {SKETCH_ROWS.map((row) => (
+        <View class="flex-col gap-1 rounded-sm bg-background px-2 py-1.5 border border-border/70">
+          {row.lines.map((present, line) =>
+            present || props.same ? (
+              <View
+                class="h-1 rounded-full"
+                style={{
+                  width: SKETCH_LINE_WIDTHS[line],
+                  backgroundColor: present
+                    ? line === 1
+                      ? token("foreground")
+                      : token("muted-foreground")
+                    : undefined,
+                  opacity: present ? (line === 1 ? 0.7 : 0.5) : 0,
+                }}
+              />
+            ) : null,
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function FontRow(props: {
   label: string;
   description: string;
   family: string;
+  defaultFamilyLabel: string;
   onFamily: (v: string) => void;
   size: number;
   minSize: number;
   maxSize: number;
   onSize: (v: number) => void;
+  defaultSize: number;
+  onResetRow: () => void;
+  resetLabel: string;
   first?: boolean;
+  preview?: JSX.Element;
 }) {
+  const showReset = props.family.trim() !== "" || props.size !== props.defaultSize;
+  const sizeOptions: { value: string; label: string }[] = [];
+  for (let px = props.minSize; px <= props.maxSize; px++) {
+    sizeOptions.push({ value: String(px), label: `${px} px` });
+  }
   return (
-    <SettingRow label={props.label} description={props.description} first={props.first}>
-      <View class="gap-2">
-        <Input
-          value={props.family}
-          onChange={(e) => props.onFamily(e.value)}
-          placeholder={t("Default")}
-          class="text-sm px-2 py-1.5 border border-border rounded-md"
-          accessibilityLabel={`${props.label} family`}
-        />
-        <SliderControl
-          label={`${props.label} size`}
-          value={props.size}
-          min={props.minSize}
-          max={props.maxSize}
-          onChange={props.onSize}
-        />
+    <SettingRow
+      label={props.label}
+      description={props.description}
+      first={props.first}
+      controlWidth={272}
+      preview={props.preview}
+      onReset={showReset ? props.onResetRow : undefined}
+      resetLabel={props.resetLabel}
+    >
+      <View class="flex-row items-center gap-2">
+        <View class="flex-1 min-w-0" style={{ width: 176 }}>
+          <FontFamilyInput
+            value={props.family}
+            placeholder={props.defaultFamilyLabel}
+            accessibilityLabel={`${props.label} family`}
+            onCommit={props.onFamily}
+          />
+        </View>
+        <View style={{ width: 88 }} class="shrink-0">
+          <MiniSelect
+            value={String(props.size)}
+            options={sizeOptions}
+            accessibilityLabel={`${props.label} size`}
+            onChange={(v) => {
+              const n = Number(v);
+              if (Number.isInteger(n) && n >= props.minSize && n <= props.maxSize) props.onSize(n);
+            }}
+          />
+        </View>
       </View>
     </SettingRow>
   );
@@ -480,7 +1224,7 @@ export function SettingsView(props: {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; path?: string }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -513,6 +1257,14 @@ export function SettingsView(props: {
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
   onRestoreAppearanceDefaults: () => void;
+  providerProbes: Record<string, CachedProviderProbe>;
+  onProviderProbesChange: (next: Record<string, CachedProviderProbe>) => void;
+  onRefreshCatalog?: () => void;
+  favorites: string[];
+  onToggleFavoriteModel: (key: string) => void;
+  usageSources: UsageSource[];
+  onUsageSourcesChange: (next: UsageSource[]) => void;
+  onInstallRequest?: (inst: ProviderInstance) => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
   onDeleteSecretProvider: (id: string) => void;
@@ -543,6 +1295,7 @@ export function SettingsView(props: {
     if (s) section.set(s);
   });
   const loginFor = signal<ProviderInstance | null>(null);
+  const installFor = signal<ProviderInstance | null>(null);
   const SETTINGS_SEARCH_INDEX: { section: string; label: TranslationKey; keywords?: string }[] = [
     { section: "appearance", label: "Chat width" },
     { section: "appearance", label: "Interface font" },
@@ -555,12 +1308,33 @@ export function SettingsView(props: {
     { section: "appearance", label: "Environment identification" },
     { section: "appearance", label: "Effort display" },
     { section: "appearance", label: "Keep composer context" },
+    { section: "appearance", label: "Thread details" },
+    { section: "appearance", label: "Sidebar thread rows" },
+    { section: "appearance", label: "Panel animations" },
+    { section: "appearance", label: "Prompt font" },
+    { section: "appearance", label: "Terminal font" },
+    { section: "appearance", label: "Word wrap" },
+    { section: "appearance", label: "Separate fonts" },
     { section: "chat", label: "Rich text composer" },
     { section: "chat", label: "Send shortcut" },
     { section: "chat", label: "Show skills in slash menu" },
-    { section: "chat", label: "Timestamp format", keywords: "time clock 12-hour 24-hour" },
+    { section: "general", label: "Time format", keywords: "timestamp time clock 12-hour 24-hour" },
     { section: "chat", label: "Follow-up behavior" },
+    { section: "chat", label: "Open subagents and side chats in" },
+    { section: "chat", label: "Tool calls in chat" },
+    { section: "chat", label: "Screen reader announcements" },
+    { section: "chat", label: "Screen reader window title" },
     { section: "general", label: "In-app notifications" },
+    { section: "general", label: "Thread notifications" },
+    { section: "general", label: "Navigation entries" },
+    { section: "general", label: "Project grouping" },
+    { section: "general", label: "Project order" },
+    { section: "general", label: "Working section" },
+    { section: "general", label: "Unpin confirmation" },
+    { section: "general", label: "Archive confirmation" },
+    { section: "general", label: "Delete confirmation" },
+    { section: "general", label: "Terminal close confirmation" },
+    { section: "general", label: "Language" },
     { section: "diffs", label: "Diff layout" },
     { section: "diffs", label: "Diff colors" },
     { section: "diffs", label: "Hide whitespace changes by default" },
@@ -754,6 +1528,14 @@ export function SettingsView(props: {
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
           onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
+          providerProbes={props.providerProbes}
+          onProviderProbesChange={props.onProviderProbesChange}
+          onRefreshCatalog={props.onRefreshCatalog}
+          favorites={props.favorites}
+          onToggleFavoriteModel={props.onToggleFavoriteModel}
+          usageSources={props.usageSources}
+          onUsageSourcesChange={props.onUsageSourcesChange}
+          onInstallRequest={(inst) => installFor.set(inst)}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -818,6 +1600,14 @@ export function SettingsView(props: {
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
           onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
+          providerProbes={props.providerProbes}
+          onProviderProbesChange={props.onProviderProbesChange}
+          onRefreshCatalog={props.onRefreshCatalog}
+          favorites={props.favorites}
+          onToggleFavoriteModel={props.onToggleFavoriteModel}
+          usageSources={props.usageSources}
+          onUsageSourcesChange={props.onUsageSourcesChange}
+          onInstallRequest={(inst) => installFor.set(inst)}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -838,10 +1628,36 @@ export function SettingsView(props: {
           section={section}
         />
       )}
+      {installFor() ? (
+        <View
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
+        >
+          <View class="w-[720px] h-[460px] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {t("Install %{name}", { name: installFor()!.displayName })}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => installFor.set(null)}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <TerminalPane
+              note=""
+              toolbar={false}
+              initialInput={installCommandFor(installFor()!)}
+            />
+          </View>
+        </View>
+      ) : null}
       {loginFor() ? (
         <View
-          class="items-center justify-center bg-black/40"
-          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50 }}
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
         >
           <View class="w-[720px] h-[460px] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
@@ -879,7 +1695,7 @@ type SettingsContentProps = {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string }[];
+  projects: { id: string; name: string; path?: string }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -912,6 +1728,14 @@ type SettingsContentProps = {
   onOpenBotMemory: (slug: string) => void;
   onConsumeBotTargets: () => void;
   onRestoreAppearanceDefaults: () => void;
+  providerProbes: Record<string, CachedProviderProbe>;
+  onProviderProbesChange: (next: Record<string, CachedProviderProbe>) => void;
+  onRefreshCatalog?: () => void;
+  favorites: string[];
+  onToggleFavoriteModel: (key: string) => void;
+  usageSources: UsageSource[];
+  onUsageSourcesChange: (next: UsageSource[]) => void;
+  onInstallRequest: (inst: ProviderInstance) => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
   onDeleteSecretProvider: (id: string) => void;
@@ -957,24 +1781,28 @@ function AddProviderDialog(props: {
   onProvidersChange: (list: ProviderInstance[]) => void;
   onClose: () => void;
   onCreated: (id: string) => void;
+  onLoginRequest?: (inst: ProviderInstance) => void;
 }) {
   const FEATURED: { kind: ProviderDriverKind; label: string }[] = [
-    { kind: "opencode", label: "OpenCode" },
-    { kind: "claudeAgent", label: "Claude" },
     { kind: "codex", label: "Codex" },
-    { kind: "pi", label: "Pi" },
+    { kind: "claudeAgent", label: "Claude" },
+    { kind: "cursor", label: "Grok Build" },
+    { kind: "opencode", label: "OpenCode" },
     { kind: "antigravity", label: "Antigravity" },
-    { kind: "fx", label: "fx" },
-    { kind: "kiro", label: "Kiro" },
+    { kind: "muse", label: "Muse Code" },
+    { kind: "pi", label: "Pi" },
   ];
   const step = signal(0);
-  const driver = signal<ProviderDriverKind>("opencode");
-  const label = signal("OpenCode");
+  const driver = signal<ProviderDriverKind>("codex");
+  const label = signal("Codex");
   const idOverride = signal<string | null>(null);
   const accent = signal("");
   const exe = signal("");
-  const agentId = signal("omp");
+  const agentId = signal("");
   const launchArgs = signal("");
+  const serverUrl = signal("");
+  const serverPassword = signal("");
+  const configDraft = signal<Record<string, string>>({});
   const envRows = signal<{ name: string; value: string }[]>([]);
   const attempted = signal(false);
   const showMore = signal(false);
@@ -994,9 +1822,13 @@ function AddProviderDialog(props: {
                 ? "fx"
                 : k === "kiro"
                   ? "Kiro"
-                  : k === "acpRegistry"
-                    ? "ACP Registry"
-                    : t("Custom");
+                  : k === "cursor" || k === "grok"
+                    ? "Grok Build"
+                    : k === "muse"
+                      ? "Muse Code"
+                      : k === "acpRegistry"
+                        ? "ACP Registry"
+                        : t("Custom");
   const existingIds = () =>
     new Set(["codex", "claudeAgent", ...props.providers.map((p) => p.id)]);
   const instanceId = () =>
@@ -1031,66 +1863,112 @@ function AddProviderDialog(props: {
     driver.set(k);
     label.set(driverLabel(k));
     idOverride.set(null);
+    exe.set("");
+    launchArgs.set("");
+    serverUrl.set("");
+    serverPassword.set("");
+    configDraft.set({});
     attempted.set(false);
   };
-  const binaryDescription = () =>
-    driver() === "opencode"
-      ? t("Path to the OpenCode binary.")
-      : driver() === "pi"
-        ? t("Path to the Pi coding agent binary.")
-        : driver() === "claudeAgent"
-          ? t("Path to the Claude binary used by this instance.")
-          : driver() === "codex"
-            ? t("Path to the Codex binary.")
-            : driver() === "antigravity"
-              ? t("Path to the Antigravity (agy) binary.")
-              : driver() === "fx"
-                ? t("Path to the fx binary.")
-                : driver() === "kiro"
-                  ? t("Path to the Kiro CLI binary.")
-                  : driver() === "acpRegistry"
-                    ? t("Optional executable override for the ACP agent.")
-                    : t("The executable this instance uses.");
+  const draftInst = (): ProviderInstance => ({
+    id: instanceId(),
+    driver: driver(),
+    displayName: label().trim() || driverLabel(driver()),
+    executable: exe().trim(),
+    enabled: true,
+    usageAccess: null,
+    env: envRows().filter((e) => e.name.trim()),
+    ...(accent() ? { accentColor: accent() } : {}),
+    ...(launchArgs().trim() ? { launchArgs: launchArgs().trim() } : {}),
+    ...(serverUrl().trim() ? { serverUrl: serverUrl().trim() } : {}),
+    ...(serverPassword().trim() ? { serverPassword: serverPassword().trim() } : {}),
+    ...(Object.keys(configDraft()).length > 0 ? { config: configDraft() } : {}),
+    ...(driver() === "acpRegistry" && agentId().trim()
+      ? { agentId: agentId().trim() }
+      : {}),
+  });
+  const writeDraftField = (key: string, raw: string) => {
+    const trimmed = raw.trim();
+    if (key === "binaryPath") {
+      exe.set(trimmed);
+      return;
+    }
+    if (key === "launchArgs") {
+      launchArgs.set(trimmed);
+      return;
+    }
+    if (key === "serverUrl") {
+      serverUrl.set(trimmed);
+      return;
+    }
+    if (key === "serverPassword") {
+      serverPassword.set(trimmed);
+      return;
+    }
+    if (key === "agentId") {
+      agentId.set(trimmed);
+      return;
+    }
+    const next = { ...configDraft() };
+    if (trimmed) next[key] = trimmed;
+    else delete next[key];
+    configDraft.set(next);
+  };
+  const buildInstance = (): ProviderInstance | null => {
+    if (idError()) return null;
+    if (driver() === "acpRegistry") {
+      const isLocal = configDraft().acpSource === "local";
+      if (isLocal && !exe().trim()) return null;
+      if (!isLocal && !agentId().trim()) return null;
+    }
+    return draftInst();
+  };
   const create = () => {
     if (saving()) return;
     attempted.set(true);
-    if (idError()) return;
-    if (driver() === "custom" && !exe().trim()) return;
-    if (driver() === "acpRegistry" && !agentId().trim()) return;
+    const inst = buildInstance();
+    if (!inst) return;
     saving.set(true);
-    const inst: ProviderInstance = {
-      id: instanceId(),
-      driver: driver(),
-      displayName: label().trim() || driverLabel(driver()),
-      executable: exe().trim(),
-      enabled: true,
-      usageAccess: null,
-      env: envRows().filter((e) => e.name.trim()),
-      ...(accent() ? { accentColor: accent() } : {}),
-      ...(launchArgs().trim() ? { launchArgs: launchArgs().trim() } : {}),
-      ...(driver() === "acpRegistry" && agentId().trim()
-        ? { agentId: agentId().trim() }
-        : {}),
-    };
     props.onProvidersChange([...props.providers, inst]);
     props.onCreated(inst.id);
     props.onClose();
   };
+  const signInAndAdd = () => {
+    attempted.set(true);
+    const inst = buildInstance();
+    if (!inst) return;
+    props.onProvidersChange([...props.providers, inst]);
+    props.onCreated(inst.id);
+    props.onClose();
+    props.onLoginRequest?.(inst);
+  };
+  const registryAgents = signal<AcpRegistryAgent[]>([]);
+  const registryLoaded = signal(false);
+  const registryQuery = signal("");
+  effect(() => {
+    void fetchAcpRegistry().then((list) => {
+      registryAgents.set(list);
+      registryLoaded.set(true);
+    });
+  });
   const stepLabels = [t("Provider"), t("Identity"), t("Config")];
-  const driverCard = (kind: ProviderDriverKind, name: string) => (
+  const driverCard = (kind: ProviderDriverKind, name: string, badge?: string) => (
     <Button
       class={`w-[48%] flex-row items-center gap-3 rounded-lg border px-3 py-3 ${driver() === kind ? "border-primary bg-primary/10" : "border-border bg-card hover:bg-accent"}`}
       accessibilityLabel={name}
       onPress={() => selectDriver(kind)}
     >
       {brandIconName(kind) ? (
-        <Icon name={brandIconName(kind)!} size={20} />
+        <Icon name={brandIconName(kind)!} size={18} />
       ) : (
         <Text class="text-sm font-bold text-muted-foreground">
           {name.slice(0, 1)}
         </Text>
       )}
       <Text class="flex-1 text-sm font-medium text-foreground">{name}</Text>
+      {badge ? (
+        <Text class="text-[10px] font-medium text-amber-600">{badge}</Text>
+      ) : null}
       <View
         class={`size-5 rounded-full items-center justify-center ${driver() === kind ? "bg-primary" : "border border-border"}`}
       >
@@ -1099,7 +1977,7 @@ function AddProviderDialog(props: {
     </Button>
   );
   return (
-    <View class="w-[640px] max-w-[94%] h-[540px] max-h-[88%] bg-background border border-border rounded-lg shadow-xl flex-col overflow-hidden">
+    <View class="w-[640px] max-w-[94%] h-[540px] max-h-[88%] bg-background border border-border rounded-xl shadow-xl flex-col overflow-hidden">
       <View class="px-5 pt-4 pb-3 border-b border-border/60 gap-1">
         <Text class="text-base font-semibold text-foreground">{t("Add provider")}</Text>
         <Text class="text-xs text-muted-foreground">
@@ -1107,16 +1985,21 @@ function AddProviderDialog(props: {
             environment: t("this device"),
           })}
         </Text>
-        <View class="flex-row items-center gap-4 pt-2">
+        <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5 mt-2">
           {stepLabels.map((s, i) => (
             <Button
-              class="rounded-md px-1 py-0.5"
+              class={`flex-1 h-8 flex-row items-center justify-center gap-1.5 rounded-md ${step() === i ? "bg-card shadow-sm" : "hover:bg-accent/60"}`}
               accessibilityLabel={s}
               onPress={() => navigateTo(i)}
             >
-              <Text
-                class={`text-xs ${step() === i ? "font-medium text-foreground" : "text-muted-foreground"}`}
+              <View
+                class={`size-5 rounded-full items-center justify-center ${step() === i ? "bg-primary" : "border border-border"}`}
               >
+                <Text class={`text-[11px] ${step() === i ? "text-primary-foreground" : "text-muted-foreground"}`}>
+                  {i + 1}
+                </Text>
+              </View>
+              <Text class={`text-sm ${step() === i ? "font-medium text-foreground" : "text-muted-foreground"}`}>
                 {s}
               </Text>
             </Button>
@@ -1126,7 +2009,7 @@ function AddProviderDialog(props: {
       <Scroll class="flex-1">
         <View class="px-5 py-4 gap-4">
           {step() === 0 ? (
-            <View class="gap-2">
+            <View class="gap-2.5">
               <Text class="text-sm font-medium text-foreground">{t("Provider")}</Text>
               <View class="flex-row flex-wrap gap-2">
                 {FEATURED.map((o) => driverCard(o.kind, o.label))}
@@ -1139,44 +2022,145 @@ function AddProviderDialog(props: {
                 <Text class="text-xs text-muted-foreground">
                   {showMore() ? t("Show less") : t("Show more")}
                 </Text>
-                <Icon name="chevron-down" size={13} color="#8e8e93" />
+                <Icon name={showMore() ? "chevron-up" : "chevron-down"} size={13} color="#8e8e93" />
               </Button>
               {showMore() ? (
-                <View class="flex-row flex-wrap gap-2">
-                  {driverCard("acpRegistry", "ACP Registry")}
-                  {driverCard("custom", t("Custom"))}
+                <View class="gap-3 pt-1">
+                  <View class="flex-row flex-wrap gap-2">
+                    {driverCard("fx", "fx")}
+                    {driverCard("kiro", "Kiro", t("Early Access"))}
+                  </View>
+                  <View class="flex-row items-center gap-3 pt-1">
+                    <View class="flex-1 border-t border-border" />
+                    <Text class="text-xs text-muted-foreground">{t("Or choose from the ACP Registry")}</Text>
+                    <View class="flex-1 border-t border-border" />
+                  </View>
+                  <View class="flex-row items-center gap-2">
+                    <View class="flex-1 flex-row items-center gap-2 rounded-md border border-border px-2">
+                      <Icon name="search" size={14} />
+                      <Input
+                        value={registryQuery()}
+                        onChange={(e) => registryQuery.set(e.value)}
+                        placeholder={t("Search agents...")}
+                        accessibilityLabel={t("Search agents...")}
+                        class="flex-1 text-sm py-1.5"
+                      />
+                    </View>
+                    <Button
+                      class="h-8 px-2.5 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Manual entry")}
+                      onPress={() => {
+                        selectDriver("acpRegistry");
+                        configDraft.set({ acpSource: "registry" });
+                        navigateTo(1);
+                      }}
+                    >
+                      <Text class="text-xs text-foreground">{t("Manual entry")}</Text>
+                    </Button>
+                    <Button
+                      class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Local ACP command")}
+                      onPress={() => {
+                        selectDriver("acpRegistry");
+                        label.set("Local ACP");
+                        configDraft.set({ acpSource: "local" });
+                        navigateTo(1);
+                      }}
+                    >
+                      <Text class="text-xs text-foreground">{t("Local ACP command")}</Text>
+                    </Button>
+                  </View>
+                  {registryAgents()
+                    .filter(
+                      (a) =>
+                        !registryQuery() ||
+                        (a.name + " " + a.id + " " + a.description)
+                          .toLowerCase()
+                          .includes(registryQuery().trim().toLowerCase()),
+                    )
+                    .slice(0, 30)
+                    .map((a) => (
+                      <View class="flex-row items-center gap-2.5 py-1.5">
+                        <View class="size-8 shrink-0 items-center justify-center rounded-full border border-border">
+                          <Text class="text-xs font-bold text-muted-foreground">
+                            {a.name.slice(0, 1).toUpperCase()}
+                          </Text>
+                        </View>
+                        <View class="flex-1 min-w-0">
+                          <Text class="text-sm font-medium text-foreground">{a.name}</Text>
+                          {a.description ? (
+                            <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                              {a.description}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Icon name="square-arrow-out-up-right" size={13} color="#8e8e93" />
+                        <Button
+                          class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0"
+                          accessibilityLabel={t("Add")}
+                          onPress={() => {
+                            selectDriver("acpRegistry");
+                            agentId.set(a.id);
+                            label.set(a.name);
+                            navigateTo(1);
+                          }}
+                        >
+                          <Text class="text-xs text-foreground">{t("Add")}</Text>
+                        </Button>
+                      </View>
+                    ))}
+                  {registryAgents().length ? null : (
+                    <Text class="text-xs text-muted-foreground">
+                      {registryLoaded() ? t("Registry unavailable.") : t("Loading registry…")}
+                    </Text>
+                  )}
                 </View>
               ) : null}
             </View>
           ) : null}
           {step() === 1 ? (
-            <View class="border border-border rounded-lg px-4">
-              <SettingRow first label={t("Label")} description={t("Shown in the provider list.")}>
+            <View>
+              <View class="flex-row items-center justify-between gap-4 py-3">
+                <View class="flex-1 gap-0.5 min-w-0">
+                  <Text class="text-sm font-medium text-foreground">{t("Label")}</Text>
+                  <Text class="text-xs text-muted-foreground">{t("Shown in the provider list.")}</Text>
+                </View>
                 <Input
                   value={label()}
                   onChange={(e) => label.set(e.value)}
                   onSubmit={() => navigateTo(2)}
                   placeholder={t("e.g. Work")}
                   accessibilityLabel={t("Label")}
-                  class="w-full text-sm"
+                  class="w-[224px] h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground shrink-0"
                 />
-              </SettingRow>
-              <SettingRow label={t("Instance ID")} description={t("Letters, digits, '-', or '_'.")}>
+              </View>
+              <View class="flex-row items-center justify-between gap-4 py-3 border-t border-border/50">
+                <View class="flex-1 gap-0.5 min-w-0">
+                  <Text class="text-sm font-medium text-foreground">{t("Instance ID")}</Text>
+                  <Text class="text-xs text-muted-foreground">{t("Letters, digits, '-', or '_'.")}</Text>
+                  {attempted() && idErrorText() ? (
+                    <Text class="text-xs pt-0.5" style={{ color: "#dc2626" }}>
+                      {idErrorText()}
+                    </Text>
+                  ) : null}
+                </View>
                 <Input
                   value={instanceId()}
                   onChange={(e) => idOverride.set(e.value)}
                   onSubmit={() => navigateTo(2)}
+                  placeholder={`${driver()}_work`}
                   accessibilityLabel={t("Instance ID")}
-                  class="w-full text-sm"
+                  class="w-[224px] h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground shrink-0"
                 />
-              </SettingRow>
-              {attempted() && idErrorText() ? (
-                <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
-                  {idErrorText()}
-                </Text>
-              ) : null}
-              <SettingRow label={t("Accent color")} description={t("Optional marker shown in the picker.")}>
-                <View class="flex-row items-center gap-1.5">
+              </View>
+              <View class="flex-row items-center justify-between gap-4 py-3 border-t border-border/50">
+                <View class="flex-1 gap-0.5 min-w-0">
+                  <Text class="text-sm font-medium text-foreground">{t("Accent color")}</Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {t("Optional marker shown in the picker.")}
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-1.5 shrink-0">
                   <Button
                     class={`size-7 rounded-full border border-border items-center justify-center ${accent() === "" ? "bg-accent" : ""}`}
                     accessibilityLabel={t("None")}
@@ -1197,94 +2181,83 @@ function AddProviderDialog(props: {
                     </Button>
                   ))}
                 </View>
-              </SettingRow>
+              </View>
             </View>
           ) : null}
           {step() === 2 ? (
-            <View class="gap-3">
-              <View class="border border-border rounded-lg px-4">
-                <SettingRow first label={t("Binary path")} description={binaryDescription()}>
-                  <Input
-                    value={exe()}
-                    onChange={(e) => exe.set(e.value)}
-                    placeholder={KIND_BIN_NAMES[driver()] ?? ""}
-                    accessibilityLabel={t("Binary path")}
-                    class="w-full text-sm"
-                  />
-                </SettingRow>
-                {driver() === "custom" && attempted() && !exe().trim() ? (
-                  <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
-                    {t("Executable is required.")}
-                  </Text>
-                ) : null}
-                {driver() === "acpRegistry" ? (
-                  <SettingRow label={t("Agent ID")} description={t("ACP Registry agent identifier, e.g. omp.")}>
-                    <Input
-                      value={agentId()}
-                      onChange={(e) => agentId.set(e.value)}
-                      placeholder="omp"
-                      accessibilityLabel={t("Agent ID")}
-                      class="w-full text-sm"
-                    />
-                  </SettingRow>
-                ) : null}
-                {driver() === "acpRegistry" && attempted() && !agentId().trim() ? (
-                  <Text class="text-xs pb-2" style={{ color: "#dc2626" }}>
-                    {t("Agent ID is required.")}
-                  </Text>
-                ) : null}
-                {driver() !== "opencode" ? (
-                  <SettingRow label={t("Launch arguments")} description={t("Additional CLI arguments passed on session start.")}>
-                    <Input
-                      value={launchArgs()}
-                      onChange={(e) => launchArgs.set(e.value)}
-                      accessibilityLabel={t("Launch arguments")}
-                      class="w-full text-sm"
-                    />
-                  </SettingRow>
-                ) : null}
-              </View>
-              <View class="border border-border rounded-lg px-4 py-3 gap-2">
-                <Text class="text-sm font-medium text-foreground">
-                  {t("Environment variables")}
-                </Text>
-                {envRows().map((ev, idx) => (
-                  <View class="flex-row items-center gap-2">
-                    <Input
-                      value={ev.name}
-                      onChange={(e) =>
-                        envRows.set(envRows().map((x, xi) => (xi === idx ? { ...x, name: e.value } : x)))
-                      }
-                      placeholder="NAME"
-                      accessibilityLabel={t("Environment variables")}
-                      class="w-[140px] text-sm"
-                    />
-                    <Input
-                      value={ev.value}
-                      onChange={(e) =>
-                        envRows.set(envRows().map((x, xi) => (xi === idx ? { ...x, value: e.value } : x)))
-                      }
-                      accessibilityLabel={t("Environment variables")}
-                      class="flex-1 text-sm"
-                    />
-                    <Button
-                      class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                      accessibilityLabel={t("Delete provider")}
-                      onPress={() => envRows.set(envRows().filter((_, xi) => xi !== idx))}
-                    >
-                      <Icon name="x" size={14} />
-                    </Button>
+            <View>
+              {runtimeFieldsFor(draftInst()).length > 0 ? (
+                runtimeFieldsFor(draftInst()).map((field, idx) => (
+                  <View
+                    class={`flex-row items-center justify-between gap-4 py-3 ${
+                      idx > 0 ? "border-t border-border/50" : ""
+                    }`}
+                  >
+                    <View class="flex-1 gap-0.5 min-w-0">
+                      <Text class="text-sm font-medium text-foreground">{t(field.label)}</Text>
+                      {field.description ? (
+                        <Text class="text-xs text-muted-foreground">{field.description}</Text>
+                      ) : null}
+                    </View>
+                    <View class="w-[224px] shrink-0">
+                      {field.control === "select" && field.options ? (
+                        <Select
+                          class="w-full"
+                          placement="bottom"
+                          align="end"
+                          cover={false}
+                          popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                          listClass="max-h-[320px]"
+                          itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                          trigger={
+                            <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5">
+                              <Text class="flex-1 text-sm text-foreground">
+                                {t(
+                                  (
+                                    field.options.find(
+                                      (o) =>
+                                        o.value ===
+                                        readRuntimeField(draftInst(), field.key, field.defaultValue),
+                                    ) ?? field.options[0]
+                                  ).label,
+                                )}
+                              </Text>
+                              <Icon name="chevron-down" size={14} />
+                            </View>
+                          }
+                          value={readRuntimeField(draftInst(), field.key, field.defaultValue)}
+                          onChange={(e) => {
+                            if (e.value != null) writeDraftField(field.key, e.value);
+                          }}
+                          items={field.options.map((o) => ({ value: o.value, title: t(o.label) }))}
+                          accessibilityLabel={t(field.label)}
+                        />
+                      ) : (
+                        <DraftInput
+                          value={readRuntimeField(draftInst(), field.key, field.defaultValue)}
+                          onChange={(v) => writeDraftField(field.key, v)}
+                          placeholder={field.placeholder ?? ""}
+                          accessibilityLabel={t(field.label)}
+                        />
+                      )}
+                    </View>
                   </View>
-                ))}
-                <Button
-                  class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
-                  accessibilityLabel={t("Add variable")}
-                  onPress={() => envRows.set([...envRows(), { name: "", value: "" }])}
-                >
-                  <Icon name="plus" size={13} />
-                  <Text class="text-xs text-foreground">{t("Add variable")}</Text>
-                </Button>
-              </View>
+                ))
+              ) : (
+                <Text class="text-sm text-muted-foreground py-2">
+                  {t("This driver has no required configuration. You can add the instance now.")}
+                </Text>
+              )}
+              {driver() === "acpRegistry" && attempted() && configDraft().acpSource !== "local" && !agentId().trim() ? (
+                <Text class="text-xs pt-2" style={{ color: "#dc2626" }}>
+                  {t("Agent ID is required.")}
+                </Text>
+              ) : null}
+              {driver() === "acpRegistry" && attempted() && configDraft().acpSource === "local" && !exe().trim() ? (
+                <Text class="text-xs pt-2" style={{ color: "#dc2626" }}>
+                  {t("Executable is required.")}
+                </Text>
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -1303,7 +2276,26 @@ function AddProviderDialog(props: {
           </Text>
         </Button>
         <View class="flex-1" />
-        {step() < 2 ? (
+        {step() === 0 && driver() === "codex" ? (
+          <>
+            <Button
+              class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+              accessibilityLabel={t("Configure manually")}
+              onPress={() => navigateTo(1)}
+            >
+              <Text class="text-sm text-foreground">{t("Configure manually")}</Text>
+            </Button>
+            <Button
+              class="h-8 items-center justify-center rounded-md bg-primary px-4"
+              accessibilityLabel={t("Sign in to Codex")}
+              onPress={() => signInAndAdd()}
+            >
+              <Text class="text-sm text-primary-foreground">
+                {saving() ? t("Adding...") : t("Sign in to Codex")}
+              </Text>
+            </Button>
+          </>
+        ) : step() < 2 ? (
           <Button
             class="h-8 items-center justify-center rounded-md bg-primary px-4"
             accessibilityLabel={t("Next")}
@@ -1329,6 +2321,33 @@ function AddProviderDialog(props: {
 
 function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
+  const LAST_ENABLED_GROUPING_MODE_KEY = "t1code-nsh.last-enabled-project-grouping-mode.v1";
+  const mutedFg = () => token("muted-foreground");
+  const navVisibleCount = () =>
+    [
+      props.general.navigationEntries.pullRequests,
+      props.general.navigationEntries.issues,
+      props.general.navigationEntries.usage,
+    ].filter(Boolean).length;
+  const threadDetailsVisibility = () =>
+    resolveThreadDetailsVisibility(props.general.threadDetailsItems);
+  const rowLayoutResolved = () => resolveSidebarRowLayout(props.general.sidebarRowLayout);
+  const saveRowLayout = (layout: SidebarRowLayout) =>
+    props.onGeneralChange({ sidebarRowLayout: storedSidebarRowLayout(layout) });
+  const rowLayoutOpen = signal(false);
+  const envIdOptions = (): [string, string][] =>
+    appInfo().development
+      ? [
+          ["artwork", "Dev artwork"],
+          ["nightly-artwork", "Nightly artwork"],
+          ["pill", "Version pill"],
+          ["none", "None"],
+        ]
+      : [
+          ["artwork", "None"],
+          ["nightly-artwork", "Nightly artwork"],
+          ["dev-artwork", "Dev artwork"],
+        ];
   const permMsg = signal<string | null>(null);
   const followDesc = () =>
     props.general.sendShortcut === "mod-enter-multiline"
@@ -1487,13 +2506,28 @@ function SettingsContent(props: SettingsContentProps) {
   const selectedProvider = signal("opencode");
   const addingProvider = signal(false);
   const deleteArmed = signal(false);
+  const customSlugDraft = signal("");
+  const customModelError = signal("");
+  const addingCustomModel = signal(false);
+  const modelFilter = signal("");
+  const usageAdding = signal<"" | "relay" | "http">("");
+  const usageNameDraft = signal("");
+  const usageUrlDraft = signal("");
+  const usageFormError = signal("");
+  const updatingAll = signal(false);
   const exeDraft = signal("");
-  const probes = signal<Record<string, ProviderProbe>>({});
+  const serverUrlDraft = signal("");
+  const serverPasswordDraft = signal("");
+  const displayNameDraft = signal("");
   const probeKey = (i: ProviderInstance) => `${i.id}|${i.executable}`;
-  const runProbes = () => {
+  const PROBE_TTL_MS = 10 * 60 * 1000;
+  const runProbes = (force = false) => {
+    const now = Date.now();
+    const base: Record<string, CachedProviderProbe> = { ...props.providerProbes };
     for (const inst of props.providers) {
       const k = probeKey(inst);
-      if (probes()[k]) continue;
+      const cached = base[k];
+      if (!force && cached && now - cached.at < PROBE_TTL_MS) continue;
       void probeProviderBinary(
         inst.driver,
         inst.driver === "acpRegistry"
@@ -1501,41 +2535,199 @@ function SettingsContent(props: SettingsContentProps) {
           : inst.executable,
         inst.env,
       )
-        .then((pr) => probes.set({ ...probes(), [k]: pr }))
-        .catch(() =>
-          probes.set({
-            ...probes(),
-            [k]: { path: null, version: null, authenticated: null, authDetail: null },
-          }),
-        );
+        .then((pr) => {
+          base[k] = { ...pr, at: Date.now() };
+          props.onProviderProbesChange({ ...base });
+        })
+        .catch(() => {
+          base[k] = { path: null, version: null, authenticated: null, authDetail: null, at: Date.now() };
+          props.onProviderProbesChange({ ...base });
+        });
     }
   };
   effect(() => {
     if (section() === "providers") runProbes();
   });
+  const checkedAgoText = () => {
+    const ats = Object.values(props.providerProbes).map((p) => p.at).filter((at) => at > 0);
+    if (!ats.length) return null;
+    const diff = Date.now() - Math.max(...ats);
+    if (diff < 45_000) return t("Checked %{when}", { when: t("just now") });
+    const mins = Math.floor(diff / 60000);
+    if (mins < 60) return t("Checked %{when}", { when: t("%{n}m ago", { n: String(mins) }) });
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return t("Checked %{when}", { when: t("%{n}h ago", { n: String(hrs) }) });
+    return t("Checked %{when}", { when: t("%{n}d ago", { n: String(Math.floor(hrs / 24)) }) });
+  };
+  const updateAllProviders = async () => {
+    if (updatingAll()) return;
+    updatingAll.set(true);
+    for (const inst of props.providers) {
+      if (!inst.enabled) continue;
+      await updateProviderCli(
+        inst.driver,
+        inst.driver === "acpRegistry" ? inst.executable || inst.agentId || "" : inst.executable,
+        inst.env,
+      ).catch(() => false);
+    }
+    updatingAll.set(false);
+    runProbes(true);
+  };
   effect(() => {
     deleteArmed.set(false);
-    const inst = props.providers.find((i) => i.id === selectedProvider());
+    addingCustomModel.set(false);
+    modelFilter.set("");
+    customSlugDraft.set("");
+    customModelError.set("");
+    const inst = props.providers.find((i) => i.id === selectedProvider()) ?? props.providers[0];
     exeDraft.set(inst?.executable ?? "");
+    serverUrlDraft.set(inst?.serverUrl ?? "");
+    serverPasswordDraft.set(inst?.serverPassword ?? "");
+    displayNameDraft.set(inst?.displayName ?? "");
   });
+  const usageAccessDescriptionFor = (driver: ProviderInstance["driver"]): string => {
+    switch (driver) {
+      case "opencode":
+        return t("Reads its usage database, and its Go key to ask OpenCode for your Go limits.");
+      case "claudeAgent":
+        return t("Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits.");
+      case "antigravity":
+        return t("Reads its conversation history, and its sign-in to ask Google for your limits.");
+      default:
+        return t("Reads its session history.");
+    }
+  };
+  const DEFAULT_PROVIDER_IDS = new Set([
+    "opencode",
+    "claudeAgent",
+    "codex",
+    "pi",
+    "antigravity",
+    "fx",
+    "kiro",
+    "omp",
+  ]);
+  const isDefaultInstance = (inst: ProviderInstance) => DEFAULT_PROVIDER_IDS.has(inst.id);
+  const isDefaultInstanceDirty = (inst: ProviderInstance) => {
+    if (!isDefaultInstance(inst)) return false;
+    return Boolean(
+      inst.executable.trim() ||
+      inst.launchArgs?.trim() ||
+      inst.serverUrl?.trim() ||
+      inst.serverPassword?.trim() ||
+      (inst.config && Object.keys(inst.config).length > 0) ||
+      inst.accentColor ||
+      inst.env.length > 0,
+    );
+  };
+  const resetDefaultInstance = (inst: ProviderInstance) => {
+    updateInstance(inst.id, {
+      executable: "",
+      launchArgs: undefined,
+      serverUrl: undefined,
+      serverPassword: undefined,
+      config: undefined,
+      accentColor: undefined,
+      env: [],
+    });
+    exeDraft.set("");
+    serverUrlDraft.set("");
+    serverPasswordDraft.set("");
+  };
+  const writeRuntimeField = (inst: ProviderInstance, key: string, raw: string) =>
+    updateInstance(inst.id, patchRuntimeField(inst, key, raw));
+  const showSetupInstallFor = (inst: ProviderInstance) => {
+    const canInstall =
+      (inst.driver === "claudeAgent" && ["", "claude"].includes(inst.executable.trim())) ||
+      (inst.driver === "codex" && ["", "codex"].includes(inst.executable.trim())) ||
+      (inst.driver === "antigravity" && inst.executable.trim() === "");
+    return canInstall && showInstallFor(inst);
+  };
+  const showSetupAccountFor = (inst: ProviderInstance) => {
+    if (!canAuthenticateDriver(inst.driver)) return false;
+    if (inst.driver === "cursor" && inst.env.some((e) => e.name === "CURSOR_API_KEY" && e.value.trim())) {
+      return false;
+    }
+    if (inst.driver === "acpRegistry" && !probeOf(inst)?.path) return false;
+    return Boolean(loginCommandFor(inst)) && probeOf(inst)?.authenticated !== true;
+  };
+  const envFieldsFor = (inst: ProviderInstance) => DRIVER_ENV_FIELDS[inst.driver] ?? [];
+  const genericEnvFor = (inst: ProviderInstance) => {
+    const dedicated = new Set(envFieldsFor(inst).map((f) => f.name));
+    return inst.env.filter((e) => !dedicated.has(e.name));
+  };
+  const setDedicatedEnvField = (inst: ProviderInstance, name: string, value: string) => {
+    const trimmed = value.trim();
+    const rest = inst.env.filter((e) => e.name !== name);
+    updateInstance(inst.id, {
+      env: trimmed ? [{ name, value: trimmed }, ...rest] : rest,
+    });
+  };
+  const updateGenericEnv = (inst: ProviderInstance, nextGeneric: { name: string; value: string }[]) => {
+    const dedicatedNames = new Set(envFieldsFor(inst).map((f) => f.name));
+    const dedicated = inst.env.filter((e) => dedicatedNames.has(e.name));
+    updateInstance(inst.id, { env: [...dedicated, ...nextGeneric] });
+  };
   const selectedInstance = () =>
     props.providers.find((i) => i.id === selectedProvider()) ?? props.providers[0];
   const updateInstance = (id: string, patch: Partial<ProviderInstance>) =>
     props.onProvidersChange(
       props.providers.map((i) => (i.id === id ? { ...i, ...patch } : i)),
     );
-  const probeOf = (inst: ProviderInstance) => probes()[probeKey(inst)];
-  const providerStatus = (inst: ProviderInstance): string => {
-    if (!inst.enabled) return t("Disabled");
+  const probeOf = (inst: ProviderInstance) => props.providerProbes[probeKey(inst)];
+  const STDIO_CATALOG_IDS = new Set(["claudeAgent", "codex", "pi", "fx", "kiro", "antigravity", "custom"]);
+  const providerCatalogMatchesInstance = (providerId: string, inst: ProviderInstance) => {
+    if (providerId.startsWith("acp:")) {
+      const agentId = providerId.slice(4);
+      return inst.driver === "acpRegistry" && (inst.agentId === agentId || inst.id === agentId);
+    }
+    if (inst.driver === "opencode") {
+      return !STDIO_CATALOG_IDS.has(providerId) && !providerId.startsWith("acp:");
+    }
+    if (inst.driver === "acpRegistry") return providerId === `acp:${inst.agentId ?? ""}`;
+    if (inst.driver === "custom") return providerId === "custom";
+    const want = inst.driver;
+    return providerId === want;
+  };
+  const modelsForInstance = (inst: ProviderInstance) => {
+    const rows: { key: string; slug: string; label: string; providerId: string; isCustom: boolean }[] = [];
+    for (const provider of props.catalog?.providers ?? []) {
+      if (provider.id === "replay") continue;
+      if (!providerCatalogMatchesInstance(provider.id, inst)) continue;
+      for (const m of provider.models) {
+        rows.push({
+          key: inst.driver === "opencode" ? `${provider.id}/${m.id}` : m.id,
+          slug: m.id,
+          label: m.label,
+          providerId: provider.id,
+          isCustom: false,
+        });
+      }
+    }
+    for (const c of inst.customModels ?? []) {
+      rows.push({ key: c.slug, slug: c.slug, label: c.name || c.slug, providerId: "", isCustom: true });
+    }
+    return rows;
+  };
+  const STATUS_DOT_COLORS: Record<ProviderStatusKey, string> = {
+    disabled: "#a1a1aa",
+    error: "#dc2626",
+    neutral: "#71717a",
+    ready: "#16a34a",
+    warning: "#d97706",
+  };
+  const providerStatusInfo = (inst: ProviderInstance) =>
+    summarizeProviderStatus(inst, probeOf(inst));
+  const showInstallFor = (inst: ProviderInstance) => {
     const pr = probeOf(inst);
-    if (!pr) return "";
-    if (!pr.path) return t("Not installed");
-    if (pr.authenticated === true)
-      return pr.authDetail
-        ? `${t("Authenticated")} · ${pr.authDetail}`
-        : t("Authenticated");
-    if (pr.authenticated === false) return t("Not signed in");
-    return t("Enabled");
+    return !!pr && !pr.path && !!installCommandFor(inst);
+  };
+  const providerStatus = (inst: ProviderInstance): string => {
+    const info = providerStatusInfo(inst);
+    const pr = probeOf(inst);
+    return pr && info.detail && (info.key === "error" || info.key === "warning")
+      ? info.headline + " · " + info.detail
+      : info.headline;
   };
   const section = props.section;
   const activeLabel = () =>
@@ -1761,49 +2953,7 @@ const renderDiagnostics = () => {
   return (
     <View class="gap-6">
       <View class="gap-3">
-        <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-base font-semibold text-foreground">
-            {t("Providers")}
-          </Text>
-          <Button
-            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Refresh")}
-            onPress={() => {
-              diagLoaded.set(false);
-              void loadDiagnostics();
-            }}
-          >
-            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
-          </Button>
-          <Button
-            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Copy diagnostics")}
-            onPress={() => {
-              void Clipboard.writeText(
-                JSON.stringify(
-                  {
-                    app: appInfo().name ?? "t1code-nsh",
-                    version: appInfo().version ?? "",
-                    platform,
-                    providers: diagProbes(),
-                    storage: storageInfo(),
-                  },
-                  null,
-                  2,
-                ),
-              )
-                .then(() => {
-                  copied.set(true);
-                  setTimeout(() => copied.set(false), 2000);
-                })
-                .catch(() => {});
-            }}
-          >
-            <Text class="text-sm text-foreground">
-              {copied() ? t("Copied") : t("Copy diagnostics")}
-            </Text>
-          </Button>
-        </View>
+        <Text class="text-base font-semibold text-foreground">{t("Providers")}</Text>
         <View class="border border-border rounded-lg px-4">
           {providerRows.map((inst, idx) => {
             const pr = diagProbes()[inst.driver];
@@ -2367,13 +3517,13 @@ const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], TranslationKey> 
   succeeded: "Succeeded",
   failed: "Failed",
 };
+const weekdayLabel = (d: number) =>
+  new Date(2024, 0, 7 + d).toLocaleDateString(
+    props.language === "zh" ? "zh-CN" : undefined,
+    { weekday: "short" },
+  );
 const renderScheduled = () => {
   const tasks = props.scheduledTasks;
-  const weekdayLabel = (d: number) =>
-    new Date(2024, 0, 7 + d).toLocaleDateString(
-      props.language === "zh" ? "zh-CN" : undefined,
-      { weekday: "short" },
-    );
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -2393,233 +3543,7 @@ const renderScheduled = () => {
         <Text class="text-xs text-muted-foreground">
           {t("Tasks run while the app is open. Webhook triggers are not supported in NSH.")}
         </Text>
-        {taskFormOpen() ? (
-          <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Title")}</Text>
-              <Input
-                value={fTitle()}
-                onChange={(e) => fTitle.set(e.value)}
-                accessibilityLabel={t("Title")}
-                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Prompt")}</Text>
-              <Input
-                value={fPrompt()}
-                onChange={(e) => fPrompt.set(e.value)}
-                accessibilityLabel={t("Prompt")}
-                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Schedule type")}</Text>
-              <MiniSelect
-                value={fKind()}
-                options={[
-                  { value: "interval", label: t("Interval") },
-                  { value: "fixed_time", label: t("Fixed time") },
-                  { value: "once", label: t("Once") },
-                ]}
-                accessibilityLabel={t("Schedule type")}
-                onChange={(v) =>
-                  fKind.set(v === "fixed_time" || v === "once" ? v : "interval")
-                }
-              />
-            </View>
-            {fKind() === "interval" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-36 shrink-0 text-sm text-foreground">
-                  {t("Interval (minutes)")}
-                </Text>
-                <Input
-                  value={fIntervalMin()}
-                  onChange={(e) => fIntervalMin.set(e.value)}
-                  accessibilityLabel={t("Interval (minutes)")}
-                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                />
-              </View>
-            ) : null}
-            {fKind() === "fixed_time" ? (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-36 shrink-0 text-sm text-foreground">{t("Time")}</Text>
-                  <Input
-                    value={fTime()}
-                    onChange={(e) => fTime.set(e.value)}
-                    placeholder="09:00"
-                    accessibilityLabel={t("Time")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-36 shrink-0 text-sm text-foreground">
-                    {t("Days to run")}
-                  </Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    {[0, 1, 2, 3, 4, 5, 6].map((d) => (
-                      <Button
-                        class={`h-7 px-2.5 items-center rounded-full border ${
-                          fWeekdays().includes(d)
-                            ? "border-primary bg-primary/10"
-                            : "border-border hover:bg-accent"
-                        }`}
-                        accessibilityLabel={weekdayLabel(d)}
-                        onPress={() =>
-                          fWeekdays.set(
-                            fWeekdays().includes(d)
-                              ? fWeekdays().filter((x) => x !== d)
-                              : [...fWeekdays(), d],
-                          )
-                        }
-                      >
-                        <Text class="text-xs text-foreground">{weekdayLabel(d)}</Text>
-                      </Button>
-                    ))}
-                  </View>
-                </View>
-              </View>
-            ) : null}
-            {fKind() === "once" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-36 shrink-0 text-sm text-foreground">{t("Run at")}</Text>
-                <Input
-                  value={fOnce()}
-                  onChange={(e) => fOnce.set(e.value)}
-                  placeholder="2026-12-11T09:00"
-                  accessibilityLabel={t("Run at")}
-                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                />
-              </View>
-            ) : null}
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Project")}</Text>
-              <MiniSelect
-                value={fProject()}
-                options={props.projects.map((p) => ({ value: p.id, label: p.name }))}
-                accessibilityLabel={t("Project")}
-                onChange={(v) => fProject.set(v)}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">
-                {t("Destination thread")}
-              </Text>
-              <MiniSelect
-                value={fThreadMode()}
-                options={[
-                  { value: "new_thread", label: t("New thread each run") },
-                  {
-                    value: "continue",
-                    label: t("One thread, continuing the conversation"),
-                  },
-                  {
-                    value: "fresh_session",
-                    label: t("One thread, fresh session each run"),
-                  },
-                ]}
-                accessibilityLabel={t("Destination thread")}
-                onChange={(v) =>
-                  fThreadMode.set(
-                    v === "continue" || v === "fresh_session" ? v : "new_thread",
-                  )
-                }
-              />
-            </View>
-            {fThreadMode() !== "new_thread" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-36 shrink-0 text-sm text-foreground">{t("Thread")}</Text>
-                <MiniSelect
-                  value={fThreadId()}
-                  options={[
-                    { value: "", label: t("None (start a new thread)") },
-                    ...props.threads.map((x) => ({
-                      value: x.id,
-                      label: `${x.title} · ${props.projects.find((p) => p.id === x.projectId)?.name ?? ""}`,
-                    })),
-                  ]}
-                  accessibilityLabel={t("Thread")}
-                  onChange={(v) => fThreadId.set(v)}
-                />
-              </View>
-            ) : null}
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Workspace")}</Text>
-              <MiniSelect
-                value={fEnvMode()}
-                options={[
-                  { value: "local", label: t("Local") },
-                  { value: "worktree", label: t("Worktree") },
-                ]}
-                accessibilityLabel={t("Workspace")}
-                onChange={(v) => fEnvMode.set(v === "worktree" ? "worktree" : "local")}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Model")}</Text>
-              <ModelSelect
-                catalog={props.catalog}
-                value={fModel()}
-                noneLabel={t("App default")}
-                accessibilityLabel={t("Model")}
-                onChange={(sel) => fModel.set(sel)}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">
-                {t("Default permissions")}
-              </Text>
-              <MiniSelect
-                value={fPermission()}
-                options={[
-                  { value: "__none", label: t("App default") },
-                  ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
-                    value: m,
-                    label: t(PERMISSION_MODE_LABELS[m]),
-                  })),
-                ]}
-                accessibilityLabel={t("Default permissions")}
-                onChange={(v) => fPermission.set(v)}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
-              <SettingsSwitch
-                checked={fEnabled()}
-                label={t("Enabled")}
-                onChange={(v) => fEnabled.set(v)}
-              />
-            </View>
-            {fError() ? (
-              <Text class="text-xs" style={{ color: "#dc2626" }}>
-                {fError()}
-              </Text>
-            ) : null}
-            <View class="flex-row items-center gap-2 justify-end">
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Cancel")}
-                onPress={() => {
-                  taskFormOpen.set(false);
-                  editingTaskId.set(null);
-                }}
-              >
-                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
-              </Button>
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={editingTaskId() ? t("Save task") : t("Create task")}
-                onPress={() => saveTaskForm()}
-              >
-                <Text class="text-sm text-primary-foreground">
-                  {editingTaskId() ? t("Save task") : t("Create task")}
-                </Text>
-              </Button>
-            </View>
-          </View>
-        ) : null}
-        {tasks.length === 0 && !taskFormOpen() ? (
+        {tasks.length === 0 ? (
           <View class="border border-border rounded-lg px-4 py-3 gap-1">
             <Text class="text-sm font-medium text-foreground">
               {t("No scheduled tasks")}
@@ -2824,56 +3748,56 @@ const saveMcpForm = async () => {
     mcpFormError.set(errorText(e));
   }
 };
+const kvRows = (
+  rows: { name: string; value: string }[],
+  setRows: (rows: { name: string; value: string }[]) => void,
+  label: string,
+) => (
+  <View class="gap-2">
+    {rows.map((row, idx) => (
+      <View class="flex-row items-center gap-2">
+        <Input
+          value={row.name}
+          onChange={(e) =>
+            setRows(rows.map((r, i) => (i === idx ? { ...r, name: e.value } : r)))
+          }
+          placeholder="NAME"
+          accessibilityLabel={label}
+          class="w-[140px] text-sm px-2 py-1.5 border border-border rounded-md"
+        />
+        <Input
+          value={row.value}
+          onChange={(e) =>
+            setRows(rows.map((r, i) => (i === idx ? { ...r, value: e.value } : r)))
+          }
+          accessibilityLabel={label}
+          class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+        />
+        <Button
+          class="size-7 items-center justify-center rounded-md hover:bg-accent"
+          accessibilityLabel={t("Delete")}
+          onPress={() => setRows(rows.filter((_, i) => i !== idx))}
+        >
+          <Icon name="x" size={13} />
+        </Button>
+      </View>
+    ))}
+    <Button
+      class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
+      accessibilityLabel={t("Add variable")}
+      onPress={() => setRows([...rows, { name: "", value: "" }])}
+    >
+      <Icon name="plus" size={13} />
+      <Text class="text-sm text-foreground">{t("Add variable")}</Text>
+    </Button>
+  </View>
+);
 const renderTools = () => {
   const entries = mcpEntries();
   const sources = listMcpSources();
   const presentIds = sources.map((d) => d.id).filter((id) => entries.some((e) => e.sourceId === id));
   const shown =
     mcpFilter() !== "all" && presentIds.includes(mcpFilter()) ? mcpFilter() : "all";
-  const kvRows = (
-    rows: { name: string; value: string }[],
-    setRows: (rows: { name: string; value: string }[]) => void,
-    label: string,
-  ) => (
-    <View class="gap-2">
-      {rows.map((row, idx) => (
-        <View class="flex-row items-center gap-2">
-          <Input
-            value={row.name}
-            onChange={(e) =>
-              setRows(rows.map((r, i) => (i === idx ? { ...r, name: e.value } : r)))
-            }
-            placeholder="NAME"
-            accessibilityLabel={label}
-            class="w-[140px] text-sm px-2 py-1.5 border border-border rounded-md"
-          />
-          <Input
-            value={row.value}
-            onChange={(e) =>
-              setRows(rows.map((r, i) => (i === idx ? { ...r, value: e.value } : r)))
-            }
-            accessibilityLabel={label}
-            class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-          />
-          <Button
-            class="size-7 items-center justify-center rounded-md hover:bg-accent"
-            accessibilityLabel={t("Delete")}
-            onPress={() => setRows(rows.filter((_, i) => i !== idx))}
-          >
-            <Icon name="x" size={13} />
-          </Button>
-        </View>
-      ))}
-      <Button
-        class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
-        accessibilityLabel={t("Add variable")}
-        onPress={() => setRows([...rows, { name: "", value: "" }])}
-      >
-        <Icon name="plus" size={13} />
-        <Text class="text-sm text-foreground">{t("Add variable")}</Text>
-      </Button>
-    </View>
-  );
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -2921,117 +3845,6 @@ const renderTools = () => {
             "Servers from your agents' own configs. Changes take effect on next session start.",
           )}
         </Text>
-        {mcpFormOpen() ? (
-          <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            {!mcpEditingKey() ? (
-              <SettingRow
-                first
-                label={t("Agent")}
-                description={t("Which agent config to write to.")}
-              >
-                <MiniSelect
-                  value={mcpFormSource()}
-                  options={sources.map((d) => ({ value: d.id, label: d.label }))}
-                  accessibilityLabel={t("Agent")}
-                  onChange={(v) => mcpFormSource.set(v)}
-                />
-              </SettingRow>
-            ) : null}
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Server name")}</Text>
-              <Input
-                value={mcpFormName()}
-                onChange={(e) => mcpFormName.set(e.value)}
-                accessibilityLabel={t("Server name")}
-                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-36 shrink-0 text-sm text-foreground">{t("Transport")}</Text>
-              <MiniSelect
-                value={mcpFormTransport()}
-                options={[
-                  { value: "stdio", label: t("Stdio") },
-                  { value: "http", label: t("HTTP") },
-                ]}
-                accessibilityLabel={t("Transport")}
-                onChange={(v) => mcpFormTransport.set(v === "http" ? "http" : "stdio")}
-              />
-            </View>
-            {mcpFormTransport() === "stdio" ? (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-36 shrink-0 text-sm text-foreground">{t("Command")}</Text>
-                  <Input
-                    value={mcpFormCommand()}
-                    onChange={(e) => mcpFormCommand.set(e.value)}
-                    accessibilityLabel={t("Command")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-36 shrink-0 text-sm text-foreground">{t("Arguments")}</Text>
-                  <Input
-                    value={mcpFormArgs()}
-                    onChange={(e) => mcpFormArgs.set(e.value)}
-                    placeholder="-y @upstash/context7-mcp"
-                    accessibilityLabel={t("Arguments")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <Text class="text-xs text-muted-foreground">{t("Environment variables")}</Text>
-                {kvRows(mcpFormEnv(), mcpFormEnv.set, t("Environment variables"))}
-              </View>
-            ) : (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-36 shrink-0 text-sm text-foreground">{t("URL")}</Text>
-                  <Input
-                    value={mcpFormUrl()}
-                    onChange={(e) => mcpFormUrl.set(e.value)}
-                    placeholder="https://example.com/mcp"
-                    accessibilityLabel={t("URL")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <Text class="text-xs text-muted-foreground">{t("Headers")}</Text>
-                {kvRows(mcpFormHeaders(), mcpFormHeaders.set, t("Headers"))}
-              </View>
-            )}
-            <View class="flex-row items-center gap-2">
-              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
-              <SettingsSwitch
-                checked={mcpFormEnabled()}
-                label={t("Enabled")}
-                onChange={(v) => mcpFormEnabled.set(v)}
-              />
-            </View>
-            {mcpFormError() ? (
-              <Text class="text-xs" style={{ color: "#dc2626" }}>
-                {mcpFormError()}
-              </Text>
-            ) : null}
-            <View class="flex-row items-center gap-2 justify-end">
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Cancel")}
-                onPress={() => {
-                  mcpFormOpen.set(false);
-                  mcpEditingKey.set(null);
-                }}
-              >
-                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
-              </Button>
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={t("Save")}
-                onPress={() => void saveMcpForm()}
-              >
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
-              </Button>
-            </View>
-          </View>
-        ) : null}
         {!mcpLoaded() ? (
           <View class="border border-border rounded-lg px-4 py-3">
             <Text class="text-sm text-muted-foreground">
@@ -3194,57 +4007,141 @@ const renderTools = () => {
   );
 };
 const deleteArmedId = signal<string | null>(null);
-const schemeSketch = (kind: "system" | "light" | "dark") => {
-  const bar = (dark: boolean, w: number) => (
-    <View
-      class="rounded-full"
-      style={{ height: 6, width: w, backgroundColor: dark ? "#3f3f46" : "#e4e4e7" }}
-    />
-  );
-  const pane = (dark: boolean) => (
-    <View
-      class="flex-1 flex-row"
-      style={{ backgroundColor: dark ? "#09090b" : "#ffffff" }}
-    >
+const schemeSketch = (kind: "system" | "light" | "dark", themeId: BuiltInThemeId) => {
+  const line = "rgba(127, 127, 127, 0.24)";
+  const light = themePreviewColors(themeId, "light");
+  const dark = themePreviewColors(themeId, "dark");
+  const pane = (c: ReturnType<typeof themePreviewColors>) => (
+    <View class="flex-1" style={{ position: "relative", backgroundColor: c.canvas }}>
       <View
-        class="gap-1.5 p-2"
-        style={{ width: "32%", backgroundColor: dark ? "#27272a" : "#fafafa" }}
+        class="p-1.5 gap-1.5"
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: 0,
+          width: "22%",
+          backgroundColor: c.sidebar,
+          borderRightWidth: 1,
+          borderRightColor: line,
+        }}
       >
-        {bar(dark, 26)}
-        {bar(dark, 32)}
-        {bar(dark, 22)}
-      </View>
-      <View class="flex-1 gap-1.5 p-2">
-        {bar(dark, 18)}
-        {bar(dark, 34)}
-        {bar(dark, 28)}
-        <View class="flex-1" />
         <View
-          class="flex-row items-center justify-end rounded-full border px-1.5 py-1"
-          style={{ borderColor: dark ? "#3f3f46" : "#e4e4e7" }}
+          class="rounded-md"
+          style={{
+            height: 8,
+            backgroundColor: c.surface,
+            borderWidth: 1,
+            borderColor: line,
+          }}
+        />
+        <View class="rounded-md" style={{ height: 7, backgroundColor: c.accentSurface }} />
+        <View
+          class="rounded-md"
+          style={{ height: 7, backgroundColor: c.messageSurface, opacity: 0.7 }}
+        />
+        <View
+          class="rounded-md"
+          style={{ height: 7, backgroundColor: c.messageSurface, opacity: 0.5 }}
+        />
+      </View>
+      <View
+        class="rounded-md"
+        style={{
+          position: "absolute",
+          right: "28%",
+          top: "12%",
+          width: "24%",
+          height: "9%",
+          backgroundColor: c.messageSurface,
+        }}
+      />
+      <View
+        class="rounded-sm"
+        style={{
+          position: "absolute",
+          left: "27%",
+          top: "30%",
+          width: "34%",
+          height: 5,
+          backgroundColor: line,
+        }}
+      />
+      <View
+        class="rounded-sm"
+        style={{
+          position: "absolute",
+          left: "27%",
+          top: "40%",
+          width: "26%",
+          height: 5,
+          backgroundColor: line,
+        }}
+      />
+      <View
+        class="flex-row items-center justify-between rounded-md px-1.5"
+        style={{
+          position: "absolute",
+          bottom: "9%",
+          left: "26%",
+          right: "6%",
+          height: 16,
+          backgroundColor: c.surface,
+          borderWidth: 1,
+          borderColor: line,
+        }}
+      >
+        <View
+          class="rounded-full"
+          style={{ width: "34%", height: 4, backgroundColor: line, opacity: 0.8 }}
+        />
+        <View
+          class="rounded-full"
+          style={{ width: 9, height: 9, backgroundColor: c.messageAction }}
+        />
+      </View>
+      <View
+        class="rounded-md px-1.5 py-1.5 justify-between"
+        style={{
+          position: "absolute",
+          right: "5%",
+          top: "9%",
+          width: "20%",
+          height: "46%",
+          backgroundColor: c.surface,
+          borderWidth: 1,
+          borderColor: line,
+        }}
+      >
+        {(["#34d399", c.messageAction, "#fbbf24"] as const).map((dotColor) => (
+          <View class="flex-row items-center gap-1">
+            <View
+              class="rounded-full"
+              style={{ width: 4, height: 4, backgroundColor: dotColor, opacity: 0.7 }}
+            />
+            <View class="flex-1 rounded-sm" style={{ height: 4, backgroundColor: line }} />
+          </View>
+        ))}
+      </View>
+    </View>
+  );
+  if (kind === "system") {
+    return (
+      <View class="flex-row" style={{ height: 112 }}>
+        <View
+          class="flex-1 overflow-hidden"
+          style={{ borderRightWidth: 1, borderRightColor: line }}
         >
-          <View class="rounded-full" style={{ width: 10, height: 10, backgroundColor: "#2563eb" }} />
+          <View style={{ width: "200%", height: "100%" }}>{pane(light)}</View>
+        </View>
+        <View class="flex-1 overflow-hidden">
+          <View style={{ width: "200%", height: "100%", marginLeft: "-100%" }}>{pane(dark)}</View>
         </View>
       </View>
-    </View>
-  );
-  return kind === "system" ? (
-    <View class="flex-row" style={{ height: 92 }}>
-      {pane(false)}
-      {pane(true)}
-    </View>
-  ) : (
-    <View style={{ height: 92 }}>{pane(kind === "dark")}</View>
-  );
+    );
+  }
+  return <View style={{ height: 112 }}>{pane(kind === "dark" ? dark : light)}</View>;
 };
-const APPEARANCE_THEMES = [
-  { name: "T3 Code", accent: "indigo" },
-  { name: "T3 Chat", accent: "pink" },
-  { name: "Grove", accent: "green" },
-  { name: "Ocean", accent: "blue" },
-  { name: "Ember", accent: "orange" },
-  { name: "Iris", accent: "violet" },
-] as const;
 const secretProviderUsesFor = (entry: SecretProviderEntry): string[] => {
   const classified = classifySecretProvider(entry);
   if (classified.kind !== "one_password") return [];
@@ -3258,6 +4155,29 @@ const secretProviderUsesFor = (entry: SecretProviderEntry): string[] => {
   }
   return uses;
 };
+const saveSecretPanel = () => {
+  const name = secretNameDraft().trim();
+  const account = secretAccountDraft().trim();
+  if (!name || name.length > 64) {
+    secretError.set(t("Enter a name."));
+    return;
+  }
+  if (!account || account.length > 253 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(account)) {
+    secretError.set(t("Enter the 1Password account."));
+    return;
+  }
+  const existingIds = new Set(props.secretProviders.map((e) => e.id));
+  let id = secretEditId();
+  if (!id) {
+    id = secretProviderIdFromName(name) ?? fallbackSecretProviderId(existingIds);
+    if (existingIds.has(id)) {
+      secretError.set(t("A secret provider with this name exists."));
+      return;
+    }
+  }
+  props.onUpsertSecretProvider({ id, kind: "one_password", label: name, config: { account } });
+  secretPanelOpen.set(false);
+};
 const renderSecrets = () => {
   const openSecretPanel = (entry: SecretProviderEntry | null) => {
     secretPanelOpen.set(true);
@@ -3266,29 +4186,6 @@ const renderSecrets = () => {
     const classified = entry ? classifySecretProvider(entry) : null;
     secretAccountDraft.set(classified?.kind === "one_password" ? classified.account : "");
     secretError.set("");
-  };
-  const saveSecretPanel = () => {
-    const name = secretNameDraft().trim();
-    const account = secretAccountDraft().trim();
-    if (!name || name.length > 64) {
-      secretError.set(t("Enter a name."));
-      return;
-    }
-    if (!account || account.length > 253 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(account)) {
-      secretError.set(t("Enter the 1Password account."));
-      return;
-    }
-    const existingIds = new Set(props.secretProviders.map((e) => e.id));
-    let id = secretEditId();
-    if (!id) {
-      id = secretProviderIdFromName(name) ?? fallbackSecretProviderId(existingIds);
-      if (existingIds.has(id)) {
-        secretError.set(t("A secret provider with this name exists."));
-        return;
-      }
-    }
-    props.onUpsertSecretProvider({ id, kind: "one_password", label: name, config: { account } });
-    secretPanelOpen.set(false);
   };
   return (
     <View class="gap-6">
@@ -3304,40 +4201,6 @@ const renderSecrets = () => {
             <Text class="text-sm text-foreground">{t("Add provider")}</Text>
           </Button>
         </View>
-        {secretPanelOpen() ? (
-          <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            <Text class="text-sm font-medium text-foreground">
-              {secretEditId() ? t("Edit provider") : t("Add provider")}
-            </Text>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
-              <DraftInput value={secretNameDraft()} onChange={(v) => secretNameDraft.set(v)} accessibilityLabel={t("Name")} />
-            </View>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Account")}</Text>
-              <DraftInput value={secretAccountDraft()} onChange={(v) => secretAccountDraft.set(v)} placeholder="my-account" accessibilityLabel={t("Account")} />
-            </View>
-            {secretError() ? (
-              <Text class="text-xs text-red-600">{secretError()}</Text>
-            ) : null}
-            <View class="flex-row items-center gap-2 justify-end">
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Cancel")}
-                onPress={() => secretPanelOpen.set(false)}
-              >
-                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
-              </Button>
-              <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={t("Save")}
-                onPress={() => saveSecretPanel()}
-              >
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
-              </Button>
-            </View>
-          </View>
-        ) : null}
         <View class="border border-border rounded-lg px-4">
           {props.secretProviders.length ? (
             props.secretProviders.map((entry, idx) => {
@@ -3532,88 +4395,6 @@ const renderDevices = () => {
             <Text class="text-sm text-foreground">{t("Add Simlock host")}</Text>
           </Button>
         </View>
-        {deviceEdit() ? (
-          <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            <Text class="text-sm font-medium text-foreground">
-              {deviceEdit()!.id ? t("Edit host") : t("Add host")}
-            </Text>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
-              <DraftInput value={devLabel()} onChange={(v) => devLabel.set(v)} accessibilityLabel={t("Name")} />
-            </View>
-            {deviceEdit()!.kind === "ssh" ? (
-              <>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Target")}</Text>
-                  <DraftInput value={devTarget()} onChange={(v) => devTarget.set(v)} placeholder={t("user@host or SSH alias")} accessibilityLabel={t("Target")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Identity file")}</Text>
-                  <DraftInput value={devIdentityFile()} onChange={(v) => devIdentityFile.set(v)} placeholder={t("SSH config default")} accessibilityLabel={t("Identity file")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Port")}</Text>
-                  <DraftInput value={devPort()} onChange={(v) => devPort.set(v)} placeholder={t("Default")} accessibilityLabel={t("Port")} />
-                </View>
-              </>
-            ) : null}
-            {deviceEdit()!.kind === "eas" ? (
-              <>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("App ID")}</Text>
-                  <DraftInput value={devAppId()} onChange={(v) => devAppId.set(v)} accessibilityLabel={t("App ID")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Access token")}</Text>
-                  <DraftInput value={devAccessToken()} onChange={(v) => devAccessToken.set(v)} accessibilityLabel={t("Access token")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Max session minutes")}</Text>
-                  <DraftInput value={devMaxSession()} onChange={(v) => devMaxSession.set(v)} accessibilityLabel={t("Max session minutes")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Idle minutes")}</Text>
-                  <DraftInput value={devIdle()} onChange={(v) => devIdle.set(v)} accessibilityLabel={t("Idle minutes")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Max concurrent sessions")}</Text>
-                  <DraftInput value={devMaxConcurrent()} onChange={(v) => devMaxConcurrent.set(v)} accessibilityLabel={t("Max concurrent sessions")} />
-                </View>
-              </>
-            ) : null}
-            {deviceEdit()!.kind === "simlock" ? (
-              <>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Gateway URL")}</Text>
-                  <DraftInput value={devGatewayUrl()} onChange={(v) => devGatewayUrl.set(v)} placeholder="https://gateway.example.com:4700" accessibilityLabel={t("Gateway URL")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Agent token")}</Text>
-                  <DraftInput value={devAgentToken()} onChange={(v) => devAgentToken.set(v)} accessibilityLabel={t("Agent token")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Max leases")}</Text>
-                  <DraftInput value={devMaxLeases()} onChange={(v) => devMaxLeases.set(v)} accessibilityLabel={t("Max leases")} />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Max lease minutes")}</Text>
-                  <DraftInput value={devMaxLeaseMinutes()} onChange={(v) => devMaxLeaseMinutes.set(v)} accessibilityLabel={t("Max lease minutes")} />
-                </View>
-              </>
-            ) : null}
-            {deviceError() ? (
-              <Text class="text-xs text-red-600">{deviceError()}</Text>
-            ) : null}
-            <View class="flex-row items-center gap-2 justify-end">
-              <Button class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Cancel")} onPress={() => deviceEdit.set(null)}>
-                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
-              </Button>
-              <Button class="h-8 px-3 items-center justify-center rounded-md bg-primary" accessibilityLabel={t("Save")} onPress={() => saveDeviceEditor()}>
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
-              </Button>
-            </View>
-          </View>
-        ) : null}
         <View class="border border-border rounded-lg px-4">
           {hosts.length ? (
             hosts.map((host, idx) => {
@@ -5014,10 +5795,33 @@ const renderWorktrees = () => {
 // Projects / Source control / Worktrees pages (single-device collapse of the
 // original scoped panels; sources cited in persistence.ts).
 const projId = signal("");
-const editActionId = signal<string | null>(null);
+const actionFormOpen = signal(false);
+const actionEditId = signal<string | null>(null);
+const actionNameDraft = signal("");
+const actionCmdDraft = signal("");
+const actionIconDraft = signal<ProjectActionIcon>("play");
+const actionSetupDraft = signal(false);
+const actionWaitDraft = signal(false);
+const actionSettleRunDraft = signal(false);
+const actionSettleStopDraft = signal(false);
+const actionPreviewUrlDraft = signal("");
+const actionAutoPreviewDraft = signal(false);
+const actionShortcutDraft = signal("");
+const actionDraftError = signal<string | null>(null);
+const t3ScriptsByProject = signal<Record<string, Omit<ProjectAction, "id">[]>>({});
 const scProbes = signal<Record<string, ProviderProbe>>({});
 effect(() => {
-  if (!projId() && props.projects.length) projId.set(props.projects[0].id);
+  if (section() !== "projects") return;
+  const target = props.projects.find((p) => p.id === projId());
+  if (!target || !target.path || target.id in t3ScriptsByProject()) return;
+  const targetId = target.id;
+  void loadT3ProjectScripts(target.path)
+    .then((scripts) => {
+      t3ScriptsByProject.set({ ...t3ScriptsByProject(), [targetId]: scripts });
+    })
+    .catch(() => {
+      t3ScriptsByProject.set({ ...t3ScriptsByProject(), [targetId]: [] });
+    });
 });
 effect(() => {
   if (section() !== "source-control") return;
@@ -5033,10 +5837,57 @@ effect(() => {
       );
   }
 });
+const scopeKey = () => projId() || "__all";
 const pd = (): ProjectDefaults =>
-  props.projectSettings[projId()] ?? defaultProjectDefaults();
+  props.projectSettings[scopeKey()] ?? defaultProjectDefaults();
 const setPd = (patch: Partial<ProjectDefaults>) =>
-  props.onProjectChange(projId(), patch);
+  props.onProjectChange(scopeKey(), patch);
+const resetActionForm = () => {
+  actionFormOpen.set(false);
+  actionEditId.set(null);
+  actionNameDraft.set("");
+  actionCmdDraft.set("");
+  actionIconDraft.set("play");
+  actionSetupDraft.set(false);
+  actionWaitDraft.set(false);
+  actionSettleRunDraft.set(false);
+  actionSettleStopDraft.set(false);
+  actionPreviewUrlDraft.set("");
+  actionAutoPreviewDraft.set(false);
+  actionShortcutDraft.set("");
+  actionDraftError.set(null);
+};
+const saveActionDraft = () => {
+  const name = actionNameDraft().trim();
+  const command = actionCmdDraft().trim();
+  if (!name || !command) {
+    actionDraftError.set(t("Action name and command are required."));
+    return;
+  }
+  const previewUrl = actionPreviewUrlDraft().trim();
+  const keybinding = actionShortcutDraft().trim();
+  const editId = actionEditId();
+  const saved: ProjectAction = {
+    id: editId ?? `a-${Date.now()}`,
+    name,
+    command,
+    icon: actionIconDraft(),
+    ...(actionSetupDraft() ? { runOnWorktreeCreate: true } : {}),
+    ...(actionSetupDraft() && actionWaitDraft() ? { waitForSetup: true } : {}),
+    ...(actionSettleRunDraft() ? { runOnSettle: true } : {}),
+    ...(actionSettleStopDraft() ? { stopOnSettle: true } : {}),
+    ...(keybinding ? { keybinding } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
+    ...(previewUrl && actionAutoPreviewDraft() ? { autoOpenPreview: true } : {}),
+  };
+  const exists = editId !== null && pd().actions.some((x) => x.id === editId);
+  setPd({
+    actions: exists
+      ? pd().actions.map((x) => (x.id === saved.id ? saved : x))
+      : [...pd().actions, saved],
+  });
+  resetActionForm();
+};
 const cleanupRows = (
   rules: WorktreeCleanupRules,
   update: (patch: Partial<WorktreeCleanupRules>) => void,
@@ -5133,279 +5984,527 @@ const submodulesOptions = (allowInherit: boolean) => [
   { value: "top-level", label: t("Top level only") },
   { value: "none", label: t("Skip") },
 ];
+const ACTION_ICON_OPTIONS: { icon: ProjectActionIcon; label: TranslationKey }[] = [
+  { icon: "play", label: "Play" },
+  { icon: "test", label: "Test" },
+  { icon: "lint", label: "Lint" },
+  { icon: "configure", label: "Configure" },
+  { icon: "build", label: "Build" },
+  { icon: "debug", label: "Debug" },
+];
 const renderProjects = () => {
-  const editAct = () => pd().actions.find((a) => a.id === editActionId()) ?? null;
-  return (
-    <View class="gap-6">
-      <View class="flex-row flex-wrap gap-2">
-        {props.projects.map((p) => (
-          <Button
-            class={`h-8 px-3 items-center rounded-md border ${projId() === p.id ? "border-primary bg-primary/10" : "border-border hover:bg-accent"}`}
-            accessibilityLabel={p.name}
-            onPress={() => {
-              projId.set(p.id);
-              editActionId.set(null);
-            }}
-          >
-            <Text class="text-sm text-foreground">{p.name}</Text>
-          </Button>
+  const importableScripts = () => {
+    const scripts = t3ScriptsByProject()[projId()] ?? [];
+    const existing = pd().actions;
+    return scripts.filter(
+      (s) =>
+        !existing.some(
+          (a) =>
+            a.command.trim() === s.command.trim() ||
+            a.name.trim().toLowerCase() === s.name.trim().toLowerCase(),
+        ),
+    );
+  };
+  const openNewActionForm = () => {
+    resetActionForm();
+    actionFormOpen.set(true);
+  };
+  const openEditActionForm = (a: ProjectAction) => {
+    actionEditId.set(a.id);
+    actionNameDraft.set(a.name);
+    actionCmdDraft.set(a.command);
+    actionIconDraft.set(a.icon ?? "play");
+    actionSetupDraft.set(a.runOnWorktreeCreate === true);
+    actionWaitDraft.set(a.waitForSetup === true);
+    actionSettleRunDraft.set(a.runOnSettle === true);
+    actionSettleStopDraft.set(a.stopOnSettle === true);
+    actionPreviewUrlDraft.set(a.previewUrl ?? "");
+    actionAutoPreviewDraft.set(a.autoOpenPreview === true);
+    actionShortcutDraft.set(a.keybinding ?? "");
+    actionDraftError.set(null);
+    actionFormOpen.set(true);
+  };
+  const importScript = (script: Omit<ProjectAction, "id">, idx: number) => {
+    const id = `a-${Date.now()}-${idx}`;
+    setPd({ actions: [...pd().actions, { id, ...script }] });
+  };
+  const activeScheme = (): "light" | "dark" =>
+    props.settings.mode === "system" ? colorScheme() : props.settings.mode;
+  const selectedProject = () => props.projects.find((p) => p.id === projId()) ?? null;
+  const renderMonogram = (name: string, size: "sm" | "md" | "lg") => {
+    const st = projectMonogramStyle(name, activeScheme());
+    const boxClass =
+      size === "lg"
+        ? "size-6 rounded-md items-center justify-center shrink-0"
+        : size === "md"
+          ? "size-5 rounded items-center justify-center shrink-0"
+          : "size-4 rounded items-center justify-center shrink-0";
+    const textClass =
+      size === "lg"
+        ? "text-[11px] font-semibold"
+        : size === "md"
+          ? "text-[10px] font-semibold"
+          : "text-[9px] font-semibold";
+    return (
+      <View class={boxClass} style={{ backgroundColor: st.bg }}>
+        <Text class={textClass} style={{ color: st.fg }}>
+          {st.text}
+        </Text>
+      </View>
+    );
+  };
+  const renderActionsCard = () => (
+    <View class="gap-3">
+      <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
+      <View class="border border-border rounded-lg px-4">
+        <SettingRow
+          first
+          label={t("Actions")}
+          description={t("Commands that run in this project's checkout.")}
+        >
+          <View class="flex-row items-center gap-2 justify-end">
+            {projId() && importableScripts().length > 0 ? (
+              <Menu
+                trigger={
+                  <View
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Import scripts")}
+                  >
+                    <Icon name="folder-plus" size={14} />
+                    <Text class="text-sm text-foreground">{t("Import scripts")}</Text>
+                  </View>
+                }
+                popupClass="min-w-56 rounded-lg bg-popover border border-border p-1 shadow-lg"
+              >
+                {importableScripts().map((s, idx) => (
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                    onSelect={() => importScript(s, idx)}
+                  >
+                    <Icon name={PROJECT_ACTION_ICON_NAMES[s.icon ?? "play"]} size={13} />
+                    <View class="flex-1">
+                      <Text class="text-sm text-foreground">{s.name}</Text>
+                      <Text class="text-[11px] font-mono text-muted-foreground">{s.command}</Text>
+                    </View>
+                  </MenuItem>
+                ))}
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground border-t border-border/60 mt-1 pt-2 hover:bg-accent focus:bg-accent"
+                  onSelect={() => {
+                    const batch = importableScripts();
+                    if (!batch.length) return;
+                    const baseTs = Date.now();
+                    setPd({
+                      actions: [
+                        ...pd().actions,
+                        ...batch.map((s, idx) => ({ id: `a-${baseTs}-${idx}`, ...s })),
+                      ],
+                    });
+                  }}
+                >
+                  <Icon name="plus" size={13} />
+                  <Text class="text-sm font-medium text-foreground">
+                    {t("Import from t3.json")}
+                  </Text>
+                </MenuItem>
+              </Menu>
+            ) : null}
+            <Button
+              class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Add action")}
+              onPress={openNewActionForm}
+            >
+              <Icon name="plus" size={14} />
+              <Text class="text-sm text-foreground">{t("Add action")}</Text>
+            </Button>
+          </View>
+        </SettingRow>
+        {pd().actions.length === 0 ? (
+          <View class="py-3 border-t border-border/60">
+            <Text class="text-xs text-muted-foreground">{t("No actions configured.")}</Text>
+          </View>
+        ) : null}
+        {pd().actions.map((a) => (
+          <View class="flex-row items-center gap-2.5 py-2.5 border-t border-border/60">
+            <Icon name={PROJECT_ACTION_ICON_NAMES[a.icon ?? "play"]} size={14} />
+            <View class="flex-1 gap-0.5">
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                <Text class="text-sm font-medium text-foreground">
+                  {a.name || t("Untitled action")}
+                </Text>
+                {a.runOnWorktreeCreate ? (
+                  <View class="rounded px-1.5 py-0.5 border border-border bg-muted">
+                    <Text class="text-[10px] text-muted-foreground">{t("setup")}</Text>
+                  </View>
+                ) : null}
+                {a.runOnSettle ? (
+                  <View class="rounded px-1.5 py-0.5 border border-border bg-muted">
+                    <Text class="text-[10px] text-muted-foreground">{t("on settle")}</Text>
+                  </View>
+                ) : null}
+                {a.previewUrl ? (
+                  <View class="rounded px-1.5 py-0.5 border border-border bg-muted">
+                    <Text class="text-[10px] text-muted-foreground">{t("preview")}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text class="text-xs font-mono text-muted-foreground">{a.command}</Text>
+            </View>
+            {a.keybinding ? (
+              <View class="rounded px-1.5 py-0.5 border border-border">
+                <Text class="text-[11px] font-mono text-muted-foreground">{a.keybinding}</Text>
+              </View>
+            ) : null}
+            <Button
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={`${t("Run")} ${a.name || t("Untitled action")}`}
+              onPress={() => props.onRunProjectAction(projId() || (props.projects[0]?.id ?? ""), a)}
+            >
+              <Text class="text-sm text-foreground">{t("Run")}</Text>
+            </Button>
+            <Button
+              class="size-8 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Edit action")}
+              onPress={() => openEditActionForm(a)}
+            >
+              <Icon name="settings" size={14} />
+            </Button>
+            <Button
+              class="size-8 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Delete")}
+              onPress={() => {
+                setPd({ actions: pd().actions.filter((x) => x.id !== a.id) });
+                if (actionEditId() === a.id) resetActionForm();
+              }}
+            >
+              <Icon name="x" size={14} />
+            </Button>
+          </View>
         ))}
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Model")}
-            description={t("Model for new threads in this project.")}
-          >
-            <ModelSelect
-              catalog={props.catalog}
-              value={pd().model}
-              noneLabel={t("App default")}
-              accessibilityLabel={t("Model")}
-              onChange={(sel) => setPd({ model: sel })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Default permissions")}
-            description={t("Permissions for new threads in this project.")}
-          >
-            <MiniSelect
-              value={pd().permissionMode ?? "__none"}
-              options={[
-                { value: "__none", label: t("App default") },
-                ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
-                  value: m,
-                  label: t(PERMISSION_MODE_LABELS[m]),
-                })),
-              ]}
-              accessibilityLabel={t("Default permissions")}
-              onChange={(v) =>
-                setPd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Workspace")}
-            description={t("Where new threads in this project start.")}
-          >
-            <MiniSelect
-              value={pd().envMode ?? "__inherit"}
-              options={[
-                { value: "__inherit", label: t("Inherit") },
-                { value: "local", label: t("Local") },
-                { value: "worktree", label: t("Worktree") },
-              ]}
-              accessibilityLabel={t("Default workspace")}
-              onChange={(v) =>
-                setPd({
-                  envMode: v === "worktree" || v === "local" ? v : null,
-                })
-              }
-            />
-          </SettingRow>
-        </View>
-      </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Automatically pull")}
-            description={t(
-              "Keeps this project's default branch current when the checkout has no local changes or commits.",
-            )}
-          >
-            <SettingsSwitch
-              checked={pd().autoPull}
-              label={t("Automatically pull")}
-              onChange={(v) => setPd({ autoPull: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Remove agent credits when merging")}
-            description={t(
-              "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
-            )}
-          >
-            <SettingsSwitch
-              checked={pd().removeAgentCredits}
-              label={t("Remove agent credits when merging")}
-              onChange={(v) => setPd({ removeAgentCredits: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Default pull request merge method")}
-            description={t("Pull requests in this project start with this method.")}
-          >
-            <MiniSelect
-              value={pd().prMergeMethod ?? "__last"}
-              options={[
-                { value: "__last", label: t("Last selected") },
-                { value: "merge", label: t("Merge") },
-                { value: "squash", label: t("Squash and merge") },
-                { value: "rebase", label: t("Rebase and merge") },
-              ]}
-              accessibilityLabel={t("Default pull request merge method")}
-              onChange={(v) =>
-                setPd({
-                  prMergeMethod:
-                    v === "merge" || v === "squash" || v === "rebase" ? v : null,
-                })
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Worktree submodules")}
-            description={t("How new worktrees in this project populate git submodules.")}
-          >
-            <MiniSelect
-              value={pd().worktreeSubmodules ?? "__inherit"}
-              options={submodulesOptions(true)}
-              accessibilityLabel={t("Worktree submodules")}
-              onChange={(v) =>
-                setPd({
-                  worktreeSubmodules:
-                    v === "recursive" || v === "top-level" || v === "none" ? v : null,
-                })
-              }
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Automatic worktree cleanup")}
-            description={t(
-              pd().worktreeCleanupMode === "off"
-                ? "Keep this project's worktrees until you delete them manually."
-                : pd().worktreeCleanupMode === "custom"
-                  ? "Use these rules for this project."
-                  : "Use each machine's worktree cleanup settings.",
-            )}
-          >
-            <MiniSelect
-              value={pd().worktreeCleanupMode}
-              options={[
-                { value: "inherit", label: t("Inherit") },
-                { value: "off", label: t("Off") },
-                { value: "custom", label: t("Custom") },
-              ]}
-              accessibilityLabel={t("Automatic worktree cleanup")}
-              onChange={(v) =>
-                setPd({
-                  worktreeCleanupMode:
-                    v === "off" || v === "custom" ? v : "inherit",
-                })
-              }
-            />
-          </SettingRow>
-        </View>
-        {pd().worktreeCleanupMode === "custom"
-          ? cleanupRows(
-              pd().worktreeCleanupRules,
-              (patch) =>
-                setPd({
-                  worktreeCleanupRules: { ...pd().worktreeCleanupRules, ...patch },
-                }),
-              false,
-            )
-          : null}
-      </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Actions")}
-            description={t("Commands that run in this project's checkout.")}
-          >
-            <View class="flex-row justify-end">
-              <Button
-                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Add action")}
-                onPress={() => {
-                  const id = `a-${Date.now()}`;
-                  setPd({ actions: [...pd().actions, { id, name: "", command: "" }] });
-                  editActionId.set(id);
-                }}
-              >
-                <Text class="text-sm text-foreground">{t("Add action")}</Text>
-              </Button>
+    </View>
+  );
+  return (
+    <View class="gap-6">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text class="text-sm text-muted-foreground">{t("Applying settings for")}</Text>
+        <Menu
+          trigger={
+            <View
+              class="h-8 px-2.5 flex-row items-center gap-2 rounded-md border border-border bg-background hover:bg-accent"
+              accessibilityLabel={selectedProject() ? selectedProject()!.name : t("All projects")}
+            >
+              {selectedProject() ? (
+                renderMonogram(selectedProject()!.name, "sm")
+              ) : (
+                <Icon name="folder-tree" size={14} />
+              )}
+              <Text class="text-sm font-medium text-foreground">
+                {selectedProject() ? selectedProject()!.name : t("All projects")}
+              </Text>
+              <Icon name="chevron-down" size={13} />
             </View>
-          </SettingRow>
-          {pd().actions.map((a) => (
-            <View class="flex-row items-center gap-2 py-2.5 border-t border-border/60">
-              <Button
-                class="flex-1 items-start"
-                accessibilityLabel={a.name || t("Untitled action")}
-                onPress={() => editActionId.set(a.id)}
-              >
-                <Text class="text-sm text-foreground">{a.name || t("Untitled action")}</Text>
-                <Text class="text-xs text-muted-foreground">{a.command}</Text>
-              </Button>
-              <Button
-                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Run")}
-                onPress={() => props.onRunProjectAction(projId(), a)}
-              >
-                <Text class="text-sm text-foreground">{t("Run")}</Text>
-              </Button>
-              <Button
-                class="size-8 items-center justify-center rounded-md hover:bg-accent"
-                accessibilityLabel={t("Delete")}
-                onPress={() => {
-                  setPd({ actions: pd().actions.filter((x) => x.id !== a.id) });
-                  if (editActionId() === a.id) editActionId.set(null);
-                }}
-              >
-                <Icon name="x" size={14} />
-              </Button>
-            </View>
+          }
+          popupClass="min-w-60 rounded-lg bg-popover border border-border p-1 shadow-lg"
+        >
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              projId.set("");
+              resetActionForm();
+            }}
+          >
+            <Icon name="folder-tree" size={14} />
+            <Text class="flex-1 text-sm text-foreground">{t("All projects")}</Text>
+            {!projId() ? <Icon name="check" size={13} /> : null}
+          </MenuItem>
+          {props.projects.map((p) => (
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => {
+                projId.set(p.id);
+                resetActionForm();
+              }}
+            >
+              {renderMonogram(p.name, "sm")}
+              <View class="flex-1">
+                <Text class="text-sm text-foreground">{p.name}</Text>
+                {p.path ? (
+                  <Text class="text-[11px] text-muted-foreground">{p.path}</Text>
+                ) : null}
+              </View>
+              {projId() === p.id ? <Icon name="check" size={13} /> : null}
+            </MenuItem>
           ))}
-          {editAct() ? (
-            <View class="gap-2 py-3 border-t border-border/60">
-                            <DraftInput
-                value={editAct()!.name}
-                onChange={(v) =>
-                  setPd({
-                    actions: pd().actions.map((x) =>
-                      x.id === editAct()!.id ? { ...x, name: v } : x,
-                    ),
-                  })}
-                accessibilityLabel={t("Name")}
-                placeholder={t("Name")}
-              />
-                            <DraftInput
-                value={editAct()!.command}
-                onChange={(v) =>
-                  setPd({
-                    actions: pd().actions.map((x) =>
-                      x.id === editAct()!.id ? { ...x, command: v } : x,
-                    ),
-                  })}
-                accessibilityLabel={t("Command")}
-                placeholder={t("Command")}
-              />
-            </View>
-          ) : null}
-        </View>
+        </Menu>
       </View>
-      <Text class="text-xs text-muted-foreground">
-        {t(
-          "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.",
-        )}
-      </Text>
+      {selectedProject() === null ? (
+        <View class="gap-6">
+          {renderActionsCard()}
+          <View class="gap-3">
+            <Text class="text-sm text-muted-foreground">
+              {t("Choose a project to manage its name, icon, checkouts and actions.")}
+            </Text>
+            <View class="border border-border rounded-lg overflow-hidden">
+              {props.projects.map((p, idx) => (
+                <Button
+                  testID={`settings-project-row-${p.id}`}
+                  class={`flex-row items-center gap-3 px-4 py-3 hover:bg-accent/50 ${
+                    idx > 0 ? "border-t border-border/60" : ""
+                  }`}
+                  accessibilityLabel={p.name}
+                  onPress={() => {
+                    projId.set(p.id);
+                    resetActionForm();
+                  }}
+                >
+                  {renderMonogram(p.name, "md")}
+                  <View class="flex-1 items-start gap-0.5">
+                    <Text class="text-sm font-medium text-foreground">{p.name}</Text>
+                    {p.path ? (
+                      <Text class="text-xs text-muted-foreground">{p.path}</Text>
+                    ) : null}
+                  </View>
+                  <Icon name="chevron-right" size={15} />
+                </Button>
+              ))}
+            </View>
+          </View>
+        </View>
+      ) : (
+        <View class="gap-6">
+          <View class="flex-row items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5">
+            <Icon name="info" size={14} />
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {t(
+                "Can't find a setting? Keep this project picked above and hop to any other settings page.",
+              )}
+            </Text>
+          </View>
+          <View class="border border-border rounded-lg px-4">
+            <SettingRow
+              first
+              label={t("Name")}
+              description={t("The shared name for this project group in the sidebar and thread lists.")}
+            >
+              <View class="items-end">
+                <Text class="text-sm font-medium text-foreground">
+                  {selectedProject()!.name}
+                </Text>
+              </View>
+            </SettingRow>
+            <SettingRow label={t("Project icon")} description={t("Automatic")}>
+              <View class="flex-row items-center gap-2 justify-end">
+                {renderMonogram(selectedProject()!.name, "lg")}
+              </View>
+            </SettingRow>
+            {selectedProject()!.path ? (
+              <SettingRow label={t("Checkout")} description={selectedProject()!.path!}>
+                <View class="items-end">
+                  <Text class="text-xs font-mono text-muted-foreground">
+                    {t("Local")}
+                  </Text>
+                </View>
+              </SettingRow>
+            ) : null}
+          </View>
+          <View class="gap-3">
+            <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
+            <View class="border border-border rounded-lg px-4">
+              <SettingRow
+                first
+                label={t("Model")}
+                description={t("Model for new threads in this project.")}
+              >
+                <ModelSelect
+                  catalog={props.catalog}
+                  value={pd().model}
+                  noneLabel={t("App default")}
+                  accessibilityLabel={t("Model")}
+                  onChange={(sel) => setPd({ model: sel })}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Default permissions")}
+                description={t("Permissions for new threads in this project.")}
+              >
+                <MiniSelect
+                  value={pd().permissionMode ?? "__none"}
+                  options={[
+                    { value: "__none", label: t("App default") },
+                    ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                      value: m,
+                      label: t(PERMISSION_MODE_LABELS[m]),
+                    })),
+                  ]}
+                  accessibilityLabel={t("Default permissions")}
+                  onChange={(v) =>
+                    setPd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
+                  }
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Workspace")}
+                description={t("Where new threads in this project start.")}
+              >
+                <MiniSelect
+                  value={pd().envMode ?? "__inherit"}
+                  options={[
+                    { value: "__inherit", label: t("Inherit") },
+                    { value: "local", label: t("Local") },
+                    { value: "worktree", label: t("Worktree") },
+                  ]}
+                  accessibilityLabel={t("Default workspace")}
+                  onChange={(v) =>
+                    setPd({
+                      envMode: v === "worktree" || v === "local" ? v : null,
+                    })
+                  }
+                />
+              </SettingRow>
+            </View>
+          </View>
+          {renderActionsCard()}
+          <View class="gap-3">
+            <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
+            <View class="border border-border rounded-lg px-4">
+              <SettingRow
+                first
+                label={t("Automatically pull")}
+                description={t(
+                  "Keeps this project's default branch current when the checkout has no local changes or commits.",
+                )}
+              >
+                <SettingsSwitch
+                  checked={pd().autoPull}
+                  label={t("Automatically pull")}
+                  onChange={(v) => setPd({ autoPull: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Remove agent credits when merging")}
+                description={t(
+                  "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+                )}
+              >
+                <SettingsSwitch
+                  checked={pd().removeAgentCredits}
+                  label={t("Remove agent credits when merging")}
+                  onChange={(v) => setPd({ removeAgentCredits: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Default pull request merge method")}
+                description={t("Pull requests in this project start with this method.")}
+              >
+                <MiniSelect
+                  value={pd().prMergeMethod ?? "__last"}
+                  options={[
+                    { value: "__last", label: t("Last selected") },
+                    { value: "merge", label: t("Merge") },
+                    { value: "squash", label: t("Squash and merge") },
+                    { value: "rebase", label: t("Rebase and merge") },
+                  ]}
+                  accessibilityLabel={t("Default pull request merge method")}
+                  onChange={(v) =>
+                    setPd({
+                      prMergeMethod:
+                        v === "merge" || v === "squash" || v === "rebase" ? v : null,
+                    })
+                  }
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Worktree submodules")}
+                description={t("How new worktrees in this project populate git submodules.")}
+              >
+                <MiniSelect
+                  value={pd().worktreeSubmodules ?? "__inherit"}
+                  options={submodulesOptions(true)}
+                  accessibilityLabel={t("Worktree submodules")}
+                  onChange={(v) =>
+                    setPd({
+                      worktreeSubmodules:
+                        v === "recursive" || v === "top-level" || v === "none" ? v : null,
+                    })
+                  }
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Automatic worktree cleanup")}
+                description={t(
+                  pd().worktreeCleanupMode === "off"
+                    ? "Keep this project's worktrees until you delete them manually."
+                    : pd().worktreeCleanupMode === "custom"
+                      ? "Use these rules for this project."
+                      : "Use each machine's worktree cleanup settings.",
+                )}
+              >
+                <MiniSelect
+                  value={pd().worktreeCleanupMode}
+                  options={[
+                    { value: "inherit", label: t("Inherit") },
+                    { value: "off", label: t("Off") },
+                    { value: "custom", label: t("Custom") },
+                  ]}
+                  accessibilityLabel={t("Automatic worktree cleanup")}
+                  onChange={(v) =>
+                    setPd({
+                      worktreeCleanupMode:
+                        v === "off" || v === "custom" ? v : "inherit",
+                    })
+                  }
+                />
+              </SettingRow>
+            </View>
+            {pd().worktreeCleanupMode === "custom"
+              ? cleanupRows(
+                  pd().worktreeCleanupRules,
+                  (patch) =>
+                    setPd({
+                      worktreeCleanupRules: { ...pd().worktreeCleanupRules, ...patch },
+                    }),
+                  false,
+                )
+              : null}
+          </View>
+          <Text class="text-xs text-muted-foreground">
+            {t(
+              "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.",
+            )}
+          </Text>
+        </View>
+      )}
     </View>
   );
 };
   return (
     <View class="flex-1">
-      <View class="w-full max-w-[960px] self-center px-6 pt-4 pb-3">
-        <View class="flex-row items-center gap-2">
+      <View class="h-12 w-full flex-row items-center gap-3 border-b border-border pl-5 pr-2">
             <Text class="text-sm text-muted-foreground">{t("Settings")}</Text>
             <Text class="text-sm text-muted-foreground">/</Text>
-            <Text class="flex-1 text-sm font-medium text-foreground">
-              {activeLabel()}
-            </Text>
+            {section() === "projects" && projId() ? (
+              <View class="flex-1 flex-row items-center gap-2">
+                <Button
+                  class="px-1 py-0.5 rounded hover:bg-accent"
+                  accessibilityLabel={t("Back to all projects")}
+                  onPress={() => {
+                    projId.set("");
+                    resetActionForm();
+                  }}
+                >
+                  <Text class="text-sm text-muted-foreground">{activeLabel()}</Text>
+                </Button>
+                <Text class="text-sm text-muted-foreground">/</Text>
+                <Text class="text-sm font-medium text-foreground">
+                  {props.projects.find((p) => p.id === projId())?.name ?? projId()}
+                </Text>
+              </View>
+            ) : (
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {activeLabel()}
+              </Text>
+            )}
             {section() === "general" ? (
               <Button
                 class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
@@ -5423,17 +6522,18 @@ const renderProjects = () => {
             >
               <Icon name="x" size={16} />
             </Button>
-        </View>
       </View>
       <Scroll class="flex-1">
-        <View class="w-full max-w-[960px] self-center px-6 pb-4 gap-6">
+        <View class="w-full max-w-[896px] self-center px-6 pt-6 pb-12 gap-6">
           {section() === "general" ? (
             <View class="gap-8">
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Notifications")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Notifications")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
                     label={t("Thread notifications")}
@@ -5443,6 +6543,7 @@ const renderProjects = () => {
                         "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while the app is open.",
                       )
                     }
+                    controlWidth={224}
                   >
                     <Select
                       class="w-full"
@@ -5513,17 +6614,105 @@ const renderProjects = () => {
                   </SettingRow>
                 </View>
               </View>
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Sidebar")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Sidebar")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
+                    label={t("Navigation entries")}
+                    description={t(
+                      "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
+                    )}
+                    controlWidth={176}
+                    onReset={
+                      navVisibleCount() < 3
+                        ? () =>
+                            props.onGeneralChange({
+                              navigationEntries: {
+                                pullRequests: true,
+                                issues: true,
+                                usage: true,
+                              },
+                            })
+                        : undefined
+                    }
+                    resetLabel={t("Show all navigation entries")}
+                  >
+                    <Menu
+                      trigger={
+                        <View
+                          class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2"
+                          accessibilityLabel={t("Navigation entries: %{enabled} of %{total} on", {
+                            enabled: navVisibleCount(),
+                            total: 3,
+                          })}
+                        >
+                          <Text class="flex-1 text-sm text-foreground">
+                            {t("%{enabled} of %{total} on", {
+                              enabled: navVisibleCount(),
+                              total: 3,
+                            })}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
+                    >
+                      {(
+                        [
+                          ["pullRequests", t("Pull requests"), "git-pull-request"],
+                          ["issues", t("Issues"), "info"],
+                          ["usage", t("Usage"), "chart-column"],
+                        ] as [keyof NavigationEntries, string, string][]
+                      ).map(([key, label, icon]) => {
+                        const visible = props.general.navigationEntries[key];
+                        return (
+                          <MenuItem
+                            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                            checked={visible}
+                            closeOnSelect={false}
+                            accessibilityLabel={label}
+                            onSelect={() =>
+                              props.onGeneralChange({
+                                navigationEntries: {
+                                  ...props.general.navigationEntries,
+                                  [key]: !visible,
+                                },
+                              })
+                            }
+                          >
+                            <View class="flex-row flex-1 items-center gap-2">
+                              <Icon name={icon} size={14} />
+                              <Text class="flex-1 text-sm text-foreground">{label}</Text>
+                              {visible ? (
+                                <Icon name="check" size={14} />
+                              ) : (
+                                <View style={{ width: 14, height: 14 }} />
+                              )}
+                            </View>
+                          </MenuItem>
+                        );
+                      })}
+                    </Menu>
+                  </SettingRow>
+                  <SettingRow
                     label={t("Project grouping")}
                     description={t(
                       "Combine matching repositories across environments.",
                     )}
+                    onReset={
+                      props.general.sidebarProjectGroupingMode !== "repository"
+                        ? () =>
+                            props.onGeneralChange({
+                              sidebarProjectGroupingMode: "repository",
+                            })
+                        : undefined
+                    }
+                    resetLabel={t("Reset project grouping to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
@@ -5531,47 +6720,34 @@ const renderProjects = () => {
                       thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.general.sidebarProjectGroupingMode !== "separate"}
                         accessibilityLabel={t("Project grouping")}
-                        onChange={(e) =>
-                          props.onGeneralChange({
-                            sidebarProjectGroupingMode: e.checked
-                              ? "repository"
-                              : "separate",
-                          })
-                        }
-                      />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Navigation entries")}
-                    description={t(
-                      "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
-                    )}
-                  >
-                    <View class="flex-row items-center gap-1.5">
-                      {(
-                        [
-                          ["pullRequests", t("Pull requests")],
-                          ["issues", t("Issues")],
-                          ["usage", t("Usage")],
-                        ] as [keyof NavigationEntries, string][]
-                      ).map(([key, label]) => (
-                        <Button
-                          class={`h-7 px-2 items-center justify-center rounded-full ${props.general.navigationEntries[key] ? "bg-primary" : "border border-border"}`}
-                          accessibilityLabel={label}
-                          onPress={() =>
+                        onChange={(e) => {
+                          const mode = props.general.sidebarProjectGroupingMode;
+                          if (!e.checked) {
+                            if (mode !== "separate") {
+                              void Storage.setItem(
+                                LAST_ENABLED_GROUPING_MODE_KEY,
+                                mode,
+                              ).catch(() => {});
+                            }
                             props.onGeneralChange({
-                              navigationEntries: {
-                                ...props.general.navigationEntries,
-                                [key]: !props.general.navigationEntries[key],
-                              },
-                            })
+                              sidebarProjectGroupingMode: "separate",
+                            });
+                            return;
                           }
-                        >
-                          <Text class={`text-xs ${props.general.navigationEntries[key] ? "text-primary-foreground" : "text-foreground"}`}>
-                            {label}
-                          </Text>
-                        </Button>
-                      ))}
+                          void (async () => {
+                            let last: "repository" | "repository_path" = "repository";
+                            try {
+                              const v = await Storage.getItem(
+                                LAST_ENABLED_GROUPING_MODE_KEY,
+                              );
+                              if (v === "repository_path") last = "repository_path";
+                            } catch {}
+                            props.onGeneralChange({
+                              sidebarProjectGroupingMode: last,
+                            });
+                          })();
+                        }}
+                      />
                     </View>
                   </SettingRow>
                   <SettingRow
@@ -5579,12 +6755,22 @@ const renderProjects = () => {
                     description={t(
                       "Order of projects in the sidebar project picker and command palette.",
                     )}
+                    controlWidth={176}
+                    onReset={
+                      props.general.sidebarProjectSortOrder !== "updated_at"
+                        ? () =>
+                            props.onGeneralChange({
+                              sidebarProjectSortOrder: "updated_at",
+                            })
+                        : undefined
+                    }
+                    resetLabel={t("Reset project order to default")}
                   >
                     <MiniSelect
                       value={props.general.sidebarProjectSortOrder}
                       options={[
                         { value: "updated_at", label: t("Last user message") },
-                        { value: "created_at", label: t("Created") },
+                        { value: "created_at", label: t("Created at") },
                         { value: "manual", label: t("Manual") },
                       ]}
                       accessibilityLabel={t("Project order")}
@@ -5599,8 +6785,17 @@ const renderProjects = () => {
                   <SettingRow
                     label={t("Working section")}
                     description={t(
-                      "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you.",
+                      "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.",
                     )}
+                    onReset={
+                      props.general.sidebarWorkingShelfEnabled !== true
+                        ? () =>
+                            props.onGeneralChange({
+                              sidebarWorkingShelfEnabled: true,
+                            })
+                        : undefined
+                    }
+                    resetLabel={t("Reset working section to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
@@ -5614,29 +6809,45 @@ const renderProjects = () => {
                   </SettingRow>
                 </View>
               </View>
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Confirmations")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Confirmations")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
-                    label={t("Delete confirmation")}
-                    description={t("Ask before deleting a thread and its chat history.")}
+                    label={t("Unpin confirmation")}
+                    description={t("Ask before unpinning a thread from the pinned section.")}
+                    onReset={
+                      props.general.confirmThreadUnpin !== false
+                        ? () => props.onGeneralChange({ confirmThreadUnpin: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset unpin confirmation to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.general.confirmThreadDelete}
-                        accessibilityLabel={t("Delete confirmation")}
-                        onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
+                        checked={props.general.confirmThreadUnpin}
+                        accessibilityLabel={t("Unpin confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadUnpin: e.checked })}
                       />
                     </View>
                   </SettingRow>
                   <SettingRow
                     label={t("Archive confirmation")}
-                    description={t("Ask before archiving a thread.")}
+                    description={t(
+                      "Require a second click on the inline archive action before a thread is archived.",
+                    )}
+                    onReset={
+                      props.general.confirmThreadArchive !== false
+                        ? () => props.onGeneralChange({ confirmThreadArchive: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset archive confirmation to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
@@ -5649,32 +6860,69 @@ const renderProjects = () => {
                     </View>
                   </SettingRow>
                   <SettingRow
-                    label={t("Unpin confirmation")}
-                    description={t("Ask before unpinning a thread from the pinned section.")}
+                    label={t("Delete confirmation")}
+                    description={t("Ask before deleting a thread and its chat history.")}
+                    onReset={
+                      props.general.confirmThreadDelete !== true
+                        ? () => props.onGeneralChange({ confirmThreadDelete: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset delete confirmation to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.general.confirmThreadUnpin}
-                        accessibilityLabel={t("Unpin confirmation")}
-                        onChange={(e) => props.onGeneralChange({ confirmThreadUnpin: e.checked })}
+                        checked={props.general.confirmThreadDelete}
+                        accessibilityLabel={t("Delete confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Terminal close confirmation")}
+                    description={t(
+                      "Ask before closing terminals and stopping their running processes.",
+                    )}
+                    onReset={
+                      props.general.confirmTerminalClose !== true
+                        ? () => props.onGeneralChange({ confirmTerminalClose: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset terminal close confirmation to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                        checked={props.general.confirmTerminalClose}
+                        accessibilityLabel={t("Terminal close confirmation")}
+                        onChange={(e) => props.onGeneralChange({ confirmTerminalClose: e.checked })}
                       />
                     </View>
                   </SettingRow>
                 </View>
               </View>
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {props.language ? t("Display") : t("Display")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Display")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
-                    label={props.language ? t("Language") : t("Language")}
+                    label={t("Language")}
                     description={t(
                       "System default follows your browser or OS language.",
                     )}
+                    controlWidth={160}
+                    onReset={
+                      props.language !== "en"
+                        ? () => props.onLanguageChange("en")
+                        : undefined
+                    }
+                    resetLabel={t("Reset language to default")}
                   >
                     <Select
                       class="w-full"
@@ -5688,7 +6936,7 @@ const renderProjects = () => {
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">
                             {props.language === SYSTEM_LANGUAGE
-                              ? t("System")
+                              ? t("System default")
                               : nativeLanguageName(props.language)}
                           </Text>
                           <Icon name="chevron-down" size={14} />
@@ -5699,7 +6947,7 @@ const renderProjects = () => {
                         if (e.value) props.onLanguageChange(e.value);
                       }}
                       items={[
-                        { value: SYSTEM_LANGUAGE, title: t("System") },
+                        { value: SYSTEM_LANGUAGE, title: t("System default") },
                         ...SUPPORTED_LOCALES.map((l) => ({
                           value: l,
                           title: nativeLanguageName(l),
@@ -5708,21 +6956,56 @@ const renderProjects = () => {
                       accessibilityLabel={t("Language")}
                     />
                   </SettingRow>
+                  <SettingRow
+                    label={t("Time format")}
+                    description={t(
+                      "System default follows your browser or OS clock preference.",
+                    )}
+                    controlWidth={160}
+                    onReset={
+                      props.general.timestampFormat !== "locale"
+                        ? () => props.onGeneralChange({ timestampFormat: "locale" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset time format to default")}
+                  >
+                    <MiniSelect
+                      value={props.general.timestampFormat}
+                      options={[
+                        { value: "locale", label: t("System default") },
+                        { value: "12-hour", label: t("12-hour") },
+                        { value: "24-hour", label: t("24-hour") },
+                      ]}
+                      accessibilityLabel={t("Time format")}
+                      onChange={(v) =>
+                        props.onGeneralChange({
+                          timestampFormat:
+                            v === "12-hour" || v === "24-hour" ? v : "locale",
+                        })
+                      }
+                    />
+                  </SettingRow>
                 </View>
               </View>
 
             </View>
           ) : section() === "chat" ? (
             <View class="gap-8">
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Composer")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Composer")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
                     label={t("Rich text composer")}
                     description={t("Show formatted Markdown as you type.")}
+                    onReset={
+                      props.general.composerRichTextEnabled !== true
+                        ? () => props.onGeneralChange({ composerRichTextEnabled: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset rich text composer to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
@@ -5731,18 +7014,20 @@ const renderProjects = () => {
                         checked={props.general.composerRichTextEnabled}
                         accessibilityLabel={t("Rich text composer")}
                         onChange={(e) =>
-                          props.onGeneralChange({
-                            composerRichTextEnabled: e.checked,
-                          })
+                          props.onGeneralChange({ composerRichTextEnabled: e.checked })
                         }
                       />
                     </View>
                   </SettingRow>
                   <SettingRow
                     label={t("Send shortcut")}
-                    description={t(
-                      "Choose when Enter sends a prompt or inserts a new line",
-                    )}
+                    description={t("Choose when Enter sends a prompt or inserts a new line")}
+                    onReset={
+                      props.general.sendShortcut !== "enter"
+                        ? () => props.onGeneralChange({ sendShortcut: "enter" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset send shortcut to default")}
                   >
                     <Select
                       class="w-full"
@@ -5785,65 +7070,50 @@ const renderProjects = () => {
                       accessibilityLabel={t("Send shortcut")}
                     />
                   </SettingRow>
-                  <SettingRow
-                    label={t("Show skills in slash menu")}
-                    description={t(
-                      "Also include skills in the / command menu. Skills always appear when you type $.",
-                    )}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                        trackClass={SWITCH_TRACK}
-                        thumbClass={SWITCH_THUMB}
-                        checked={props.general.showSkillsInSlashMenu}
-                        accessibilityLabel={t("Show skills in slash menu")}
-                        onChange={(e) =>
-                          props.onGeneralChange({
-                            showSkillsInSlashMenu: e.checked,
-                          })
-                        }
-                      />
-                    </View>
-                  </SettingRow>
-                </View>
-              </View>
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Timestamps")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
-                  <SettingRow
-                    first
-                    label={t("Timestamp format")}
-                    description={t("How message times are shown.")}
-                  >
-                    <MiniSelect
-                      value={props.general.timestampFormat}
-                      options={[
-                        { value: "locale", label: t("System locale") },
-                        { value: "12-hour", label: t("12-hour") },
-                        { value: "24-hour", label: t("24-hour") },
-                      ]}
-                      accessibilityLabel={t("Timestamp format")}
-                      onChange={(v) =>
-                        props.onGeneralChange({
-                          timestampFormat:
-                            v === "12-hour" || v === "24-hour" ? v : "locale",
-                        })
+                  <AdvancedSettings>
+                    <SettingRow
+                      label={t("Show skills in slash menu")}
+                      description={t(
+                        "Also include skills in the / command menu. Skills always appear when you type $.",
+                      )}
+                      onReset={
+                        props.general.showSkillsInSlashMenu !== true
+                          ? () => props.onGeneralChange({ showSkillsInSlashMenu: true })
+                          : undefined
                       }
-                    />
-                  </SettingRow>
+                      resetLabel={t("Reset skills in slash menu to default")}
+                    >
+                      <View class="flex-row justify-end">
+                        <Switch
+                          trackClass={SWITCH_TRACK}
+                          thumbClass={SWITCH_THUMB}
+                          checked={props.general.showSkillsInSlashMenu}
+                          accessibilityLabel={t("Show skills in slash menu")}
+                          onChange={(e) =>
+                            props.onGeneralChange({ showSkillsInSlashMenu: e.checked })
+                          }
+                        />
+                      </View>
+                    </SettingRow>
+                  </AdvancedSettings>
                 </View>
               </View>
-              <View class="gap-3">
-                <Text class="text-base font-semibold text-foreground">
-                  {t("Follow-ups")}
-                </Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Follow-ups")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
                     label={t("Follow-up behavior")}
                     description={followDesc()}
+                    controlWidth={160}
+                    onReset={
+                      props.general.followUpBehavior !== "steer"
+                        ? () => props.onGeneralChange({ followUpBehavior: "steer" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset follow-up behavior to default")}
                   >
                     <Select
                       class="w-full"
@@ -5856,9 +7126,7 @@ const renderProjects = () => {
                       trigger={
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">
-                            {props.general.followUpBehavior === "queue"
-                              ? t("Queue")
-                              : t("Steer")}
+                            {props.general.followUpBehavior === "queue" ? t("Queue") : t("Steer")}
                           </Text>
                           <Icon name="chevron-down" size={14} />
                         </View>
@@ -5866,9 +7134,7 @@ const renderProjects = () => {
                       value={props.general.followUpBehavior}
                       onChange={(e) => {
                         if (e.value === "queue" || e.value === "steer") {
-                          props.onGeneralChange({
-                            followUpBehavior: e.value,
-                          });
+                          props.onGeneralChange({ followUpBehavior: e.value });
                         }
                       }}
                       items={[
@@ -5880,7 +7146,216 @@ const renderProjects = () => {
                   </SettingRow>
                 </View>
               </View>
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Subagents and side chats")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  <SettingRow
+                    first
+                    label={t("Open subagents and side chats in")}
+                    description={
+                      props.general.sideThreadOpenTarget === "panel"
+                        ? t(
+                            "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the main view instead.",
+                            { modifier: "⌘" },
+                          )
+                        : t(
+                            "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the side panel instead.",
+                            { modifier: "⌘" },
+                          )
+                    }
+                    controlWidth={160}
+                    onReset={
+                      props.general.sideThreadOpenTarget !== "panel"
+                        ? () => props.onGeneralChange({ sideThreadOpenTarget: "panel" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset where subagents and side chats open to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.sideThreadOpenTarget === "panel"
+                              ? t("Side panel")
+                              : t("Main view")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.sideThreadOpenTarget}
+                      onChange={(e) => {
+                        if (e.value === "panel" || e.value === "main") {
+                          props.onGeneralChange({ sideThreadOpenTarget: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "panel", title: t("Side panel") },
+                        { value: "main", title: t("Main view") },
+                      ]}
+                      accessibilityLabel={t("Open subagents and side chats in")}
+                    />
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Activity")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  <SettingRow
+                    first
+                    label={t("Tool calls in chat")}
+                    description={t(
+                      "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+                    )}
+                    controlWidth={160}
+                    onReset={
+                      props.general.toolCallVisibility !== "showAll"
+                        ? () => props.onGeneralChange({ toolCallVisibility: "showAll" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset tool calls in chat to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.toolCallVisibility === "hideSuccessful"
+                              ? t("Hide successful")
+                              : props.general.toolCallVisibility === "hideAll"
+                                ? t("Hide all")
+                                : props.general.toolCallVisibility === "zen"
+                                  ? t("Zen")
+                                  : t("Show all")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.toolCallVisibility}
+                      onChange={(e) => {
+                        if (
+                          e.value === "showAll" ||
+                          e.value === "hideSuccessful" ||
+                          e.value === "hideAll" ||
+                          e.value === "zen"
+                        ) {
+                          props.onGeneralChange({ toolCallVisibility: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "showAll", title: t("Show all") },
+                        { value: "hideSuccessful", title: t("Hide successful") },
+                        { value: "hideAll", title: t("Hide all") },
+                        { value: "zen", title: t("Zen") },
+                      ]}
+                      accessibilityLabel={t("Tool calls in chat")}
+                    />
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Screen reader")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  <SettingRow
+                    first
+                    label={t("Screen reader announcements")}
+                    description={t(
+                      "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
+                    )}
+                    controlWidth={192}
+                    onReset={
+                      props.general.screenReaderAnnouncements !== "status"
+                        ? () => props.onGeneralChange({ screenReaderAnnouncements: "status" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset screen reader announcements to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.screenReaderAnnouncements === "messages"
+                              ? t("Status and messages")
+                              : props.general.screenReaderAnnouncements === "everything"
+                                ? t("Everything")
+                                : t("Status only")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.screenReaderAnnouncements}
+                      onChange={(e) => {
+                        if (
+                          e.value === "status" ||
+                          e.value === "messages" ||
+                          e.value === "everything"
+                        ) {
+                          props.onGeneralChange({ screenReaderAnnouncements: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "status", title: t("Status only") },
+                        { value: "messages", title: t("Status and messages") },
+                        { value: "everything", title: t("Everything") },
+                      ]}
+                      accessibilityLabel={t("Screen reader announcements")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Screen reader window title")}
+                    description={t(
+                      "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+                    )}
+                    onReset={
+                      props.general.screenReaderWindowTitle !== false
+                        ? () => props.onGeneralChange({ screenReaderWindowTitle: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset screen reader window title to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.screenReaderWindowTitle}
+                        accessibilityLabel={t("Screen reader window title")}
+                        onChange={(e) =>
+                          props.onGeneralChange({ screenReaderWindowTitle: e.checked })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
             </View>
+
           ) : section() === "diffs" ? (
             <View class="border border-border rounded-lg px-4">
               <SettingRow
@@ -5980,101 +7455,70 @@ const renderProjects = () => {
                   accessibilityLabel={t("Default diff file state")}
                 />
               </SettingRow>
-              <SettingRow label={t("Diff colors")} description="">
-                <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                  <SegmentedOption
-                    label={t("Red-green")}
-                    small
-                    selected={props.settings.diffColorScheme === "red-green"}
-                    onPress={() => set({ diffColorScheme: "red-green" })}
-                  />
-                  <SegmentedOption
-                    label={t("Blue-orange")}
-                    small
-                    selected={props.settings.diffColorScheme === "blue-orange"}
-                    onPress={() => set({ diffColorScheme: "blue-orange" })}
-                  />
-                </View>
+              <SettingRow
+                label={t("Diff colors")}
+                description={t("Choose colors for additions and deletions, including change counts.")}
+                controlWidth={160}
+                onReset={
+                  props.settings.diffColorScheme !== "red-green"
+                    ? () => set({ diffColorScheme: "red-green" })
+                    : undefined
+                }
+                resetLabel={t("Reset diff colors to default")}
+              >
+                <Select
+                  class="w-full"
+                  placement="bottom"
+                  align="end"
+                  cover={false}
+                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                  listClass="max-h-[320px]"
+                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                  trigger={
+                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                      {props.settings.diffColorScheme === "blue-orange" ? (
+                        <>
+                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#2563eb" }} />
+                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#ea580c" }} />
+                        </>
+                      ) : (
+                        <>
+                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#dc2626" }} />
+                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#16a34a" }} />
+                        </>
+                      )}
+                      <Text class="flex-1 text-sm text-foreground">
+                        {props.settings.diffColorScheme === "blue-orange"
+                          ? t("Blue & orange")
+                          : t("Red & green")}
+                      </Text>
+                      <Icon name="chevron-down" size={14} />
+                    </View>
+                  }
+                  value={props.settings.diffColorScheme}
+                  onChange={(e) => {
+                    if (e.value === "red-green" || e.value === "blue-orange") {
+                      set({ diffColorScheme: e.value });
+                    }
+                  }}
+                  items={[
+                    { value: "red-green", title: t("Red & green (default)") },
+                    { value: "blue-orange", title: t("Blue & orange") },
+                  ]}
+                  accessibilityLabel={t("Diff colors")}
+                />
               </SettingRow>
             </View>
            ) : section() === "providers" ? (
-            <View class="gap-3" style={{ position: "relative" }}>
-              <View class="flex-row items-center gap-2">
-                <Text class="flex-1 text-base font-semibold text-foreground">
-                  {t("Providers")}
-                </Text>
-                <Button
-                  class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"
-                  accessibilityLabel={t("Refresh")}
-                  onPress={() => {
-                    probes.set({});
-                    runProbes();
-                  }}
-                >
-                  <Icon name="rotate-cw" size={13} />
-                  <Text class="text-xs text-foreground">{t("Refresh")}</Text>
-                </Button>
-              </View>
-              <View class="flex-row gap-3 items-start">
-                <View class="w-[240px] shrink-0 border border-border rounded-lg p-1 gap-0.5 bg-card">
-                  {props.providers.map((inst) => (
-                    <View class="flex-row items-center gap-1">
-                      <Button
-                        class={`flex-1 flex-row items-center gap-2.5 rounded-lg px-2 py-2 ${selectedProvider() === inst.id ? "bg-muted" : "hover:bg-accent/60"}`}
-                        onPress={() => {
-                          selectedProvider.set(inst.id);
-                          addingProvider.set(false);
-                        }}
-                      >
-                        <View
-                          class="size-7 items-center justify-center rounded-md bg-muted shrink-0"
-                          style={inst.accentColor ? { backgroundColor: inst.accentColor } : undefined}
-                        >
-                          {brandIconName(inst.driver) ? (
-                            <Icon
-                              name={brandIconName(inst.driver)!}
-                              size={16}
-                              scheme={
-                                props.settings.mode === "system"
-                                  ? colorScheme()
-                                  : props.settings.mode
-                              }
-                            />
-                          ) : (
-                            <Text class="text-[11px] font-bold text-muted-foreground">
-                              {inst.displayName.slice(0, 1).toUpperCase()}
-                            </Text>
-                          )}
-                        </View>
-                        <View class="flex-1 gap-0.5 min-w-0">
-                          <View class="flex-row items-baseline gap-1.5">
-                            <Text class="text-sm font-medium text-foreground">
-                              {inst.displayName}
-                            </Text>
-                            {probeOf(inst)?.version ? (
-                              <Text class="text-[11px] text-muted-foreground">
-                                v{probeOf(inst)!.version}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <Text class="text-[11px] text-muted-foreground">
-                            {providerStatus(inst)}
-                          </Text>
-                        </View>
-                      </Button>
-                      <Switch
-                        trackClass={SWITCH_TRACK}
-                        thumbClass={SWITCH_THUMB}
-                        checked={inst.enabled}
-                        accessibilityLabel={inst.displayName}
-                        onChange={(e) =>
-                          updateInstance(inst.id, { enabled: e.checked })
-                        }
-                      />
-                    </View>
-                  ))}
+            <View class="gap-8" style={{ position: "relative" }}>
+              {/* Providers section: header + single unified split card (ProviderSettingsPanel.tsx) */}
+              <View class="gap-2.5">
+                <View class="flex-row items-center gap-1 px-1">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Providers")}
+                  </Text>
                   <Button
-                    class="flex-row items-center gap-2 rounded-lg px-2.5 py-2 hover:bg-accent/60"
+                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={t("Add provider")}
                     onPress={() => {
                       addingProvider.set(true);
@@ -6082,188 +7526,1037 @@ const renderProjects = () => {
                     }}
                   >
                     <Icon name="plus" size={14} />
-                    <Text class="text-sm text-muted-foreground">
-                      {t("Add provider")}
+                  </Button>
+                  <View class="flex-1" />
+                  <Button
+                    class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Update all")}
+                    onPress={() => void updateAllProviders()}
+                  >
+                    <Text class="text-xs text-muted-foreground">
+                      {updatingAll() ? t("Updating…") : t("Update all")}
+                    </Text>
+                  </Button>
+                  <Button
+                    class="h-7 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-accent"
+                    accessibilityLabel={t("Refresh")}
+                    onPress={() => {
+                      runProbes(true);
+                      props.onRefreshCatalog?.();
+                    }}
+                  >
+                    <Icon name="rotate-cw" size={12} />
+                    <Text class="text-xs text-muted-foreground">
+                      {checkedAgoText() ?? t("Refresh")}
                     </Text>
                   </Button>
                 </View>
-                <View class="flex-1 min-w-0 gap-3">
-                  {selectedInstance() ? (
-                    <View class="gap-3">
-                      <View class="border border-border rounded-lg px-4">
-                        <SettingRow first label={t("Status")} description={providerStatus(selectedInstance()!)}>
-                          <Switch
-                            trackClass={SWITCH_TRACK}
-                            thumbClass={SWITCH_THUMB}
-                            checked={selectedInstance()!.enabled}
-                            accessibilityLabel={t("Status")}
-                            onChange={(e) =>
-                              updateInstance(selectedInstance()!.id, { enabled: e.checked })
-                            }
-                          />
-                        </SettingRow>
-                        <SettingRow label={t("Display name")} description="">
-                          <Input
-                            value={selectedInstance()!.displayName}
-                            onChange={(e) =>
-                              updateInstance(selectedInstance()!.id, { displayName: e.value })
-                            }
-                            accessibilityLabel={t("Display name")}
-                            class="w-full text-sm"
-                          />
-                        </SettingRow>
-                        <SettingRow label={t("Usage access")} description={t("Read its conversation history.")}>
-                          <Switch
-                            trackClass={SWITCH_TRACK}
-                            thumbClass={SWITCH_THUMB}
-                            checked={selectedInstance()!.usageAccess === "allowed"}
-                            accessibilityLabel={t("Usage access")}
-                            onChange={(e) =>
-                              updateInstance(selectedInstance()!.id, {
-                                usageAccess: e.checked ? "allowed" : "denied",
-                              })
-                            }
-                          />
-                        </SettingRow>
-                      </View>
-                      <Text class="text-base font-semibold text-foreground">
-                        {t("Settings")}
-                      </Text>
-                      <View class="border border-border rounded-lg px-4">
-                        <SettingRow first label={t("Executable path")} description={probeOf(selectedInstance()!)?.path ?? t("The executable this instance uses.")}>
-                          <Input
-                            value={exeDraft()}
-                            onChange={(e) => exeDraft.set(e.value)}
-                            onBlur={() =>
-                              updateInstance(selectedInstance()!.id, { executable: exeDraft().trim() })
-                            }
-                            placeholder={KIND_BIN_NAMES[selectedInstance()!.driver] ?? ""}
-                            accessibilityLabel={t("Executable path")}
-                            class="w-full text-sm"
-                          />
-                        </SettingRow>
-                        <SettingRow label={t("Environment variables")} description="">
-                          <View class="gap-2 w-full">
-                            {selectedInstance()!.env.map((ev, idx) => (
-                              <View class="flex-row items-center gap-2">
-                                <Input
-                                  value={ev.name}
-                                  onChange={(e) =>
-                                    updateInstance(selectedInstance()!.id, {
-                                      env: selectedInstance()!.env.map((x, xi) => xi === idx ? { ...x, name: e.value } : x),
-                                    })
-                                  }
-                                  placeholder="NAME"
-                                  accessibilityLabel={t("Environment variables")}
-                                  class="w-[140px] text-sm"
-                                />
-                                <Input
-                                  value={ev.value}
-                                  onChange={(e) =>
-                                    updateInstance(selectedInstance()!.id, {
-                                      env: selectedInstance()!.env.map((x, xi) => xi === idx ? { ...x, value: e.value } : x),
-                                    })
-                                  }
-                                  accessibilityLabel={t("Environment variables")}
-                                  class="flex-1 text-sm"
-                                />
-                                <Button
-                                  class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                                  accessibilityLabel={t("Delete provider")}
-                                  onPress={() =>
-                                    updateInstance(selectedInstance()!.id, {
-                                      env: selectedInstance()!.env.filter((_, xi) => xi !== idx),
-                                    })
-                                  }
-                                >
-                                  <Icon name="x" size={14} />
-                                </Button>
-                              </View>
-                            ))}
-                            <Button
-                              class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
-                              accessibilityLabel={t("Add variable")}
-                              onPress={() =>
-                                updateInstance(selectedInstance()!.id, {
-                                  env: [...selectedInstance()!.env, { name: "", value: "" }],
-                                })
-                              }
+
+                {/* Unified master-detail card: left list (272px, bg-muted/10) + right flat detail pane */}
+                <View class="flex-row rounded-xl border border-border bg-card overflow-hidden h-[620px]">
+                  {/* Left provider list */}
+                  <View class="w-[272px] shrink-0 border-r border-border bg-muted/20">
+                    <Scroll class="flex-1">
+                      <View>
+                        {props.providers.map((inst, idx) => {
+                          const isSelected = selectedInstance()?.id === inst.id;
+                          const status = providerStatusInfo(inst);
+                          const showDot = status.key === "warning" || status.key === "error";
+                          const version = getProviderVersionLabel(probeOf(inst)?.version);
+                          return (
+                            <View
+                              class={`flex-row items-center gap-3 px-4 py-3 ${
+                                idx > 0 ? "border-t border-border/50" : ""
+                              } ${isSelected ? "bg-accent" : "hover:bg-accent/40"}`}
                             >
-                              <Icon name="plus" size={13} />
-                              <Text class="text-xs text-foreground">{t("Add variable")}</Text>
-                            </Button>
-                          </View>
-                        </SettingRow>
-                      </View>
-                      <View class="border border-border rounded-lg px-4">
-                        <SettingRow first label={t("Account")} description={t("Sign in on this device.")}>
-                          <View class="flex-row items-center gap-2">
-                            <Select
-                              class="w-[180px]"
-                              placement="bottom"
-                              align="end"
-                              cover={false}
-                              popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
-                              listClass="max-h-[320px]"
-                              itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
-                              trigger={
-                                <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-                                  <Text class="flex-1 text-sm text-foreground">
-                                    {t("Provider default")}
-                                  </Text>
-                                  <Icon name="chevron-down" size={14} />
-                                </View>
-                              }
-                              value="default"
-                              items={[{ value: "default", title: t("Provider default") }]}
-                              accessibilityLabel={t("Account")}
-                            />
-                            {selectedInstance()!.driver !== "custom" ? (
                               <Button
-                                class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
-                                accessibilityLabel={t("Sign in")}
-                                onPress={() => props.onLoginRequest(selectedInstance()!)}
+                                class="flex-1 flex-row items-start gap-3 min-w-0"
+                                onPress={() => {
+                                  selectedProvider.set(inst.id);
+                                  addingProvider.set(false);
+                                }}
                               >
-                                <Text class="text-sm text-foreground">{t("Sign in")}</Text>
+                                <View
+                                  class={`size-5 items-center justify-center shrink-0 mt-0.5 ${
+                                    !inst.enabled && !isSelected ? "opacity-60" : ""
+                                  }`}
+                                  style={{ position: "relative" }}
+                                >
+                                  {brandIconName(inst.driver) ? (
+                                    <Icon
+                                      name={brandIconName(inst.driver)!}
+                                      size={16}
+                                      scheme={
+                                        props.settings.mode === "system"
+                                          ? colorScheme()
+                                          : props.settings.mode
+                                      }
+                                    />
+                                  ) : (
+                                    <Text class="text-xs font-semibold text-muted-foreground">
+                                      {inst.displayName.slice(0, 1).toUpperCase()}
+                                    </Text>
+                                  )}
+                                  {inst.accentColor ? (
+                                    <View
+                                      class="size-2 rounded-full"
+                                      style={{
+                                        position: "absolute",
+                                        right: -1,
+                                        bottom: -1,
+                                        backgroundColor: inst.accentColor,
+                                      }}
+                                    />
+                                  ) : null}
+                                </View>
+                                <View
+                                  class={`flex-1 min-w-0 gap-0.5 ${
+                                    !inst.enabled && !isSelected ? "opacity-60" : ""
+                                  }`}
+                                >
+                                  <View class="flex-row items-baseline gap-2">
+                                    <Text
+                                      class="text-sm font-medium text-foreground"
+                                      style={{ numberOfLines: 1 }}
+                                    >
+                                      {inst.displayName}
+                                    </Text>
+                                    {version ? (
+                                      <Text class="text-xs font-mono text-muted-foreground">
+                                        {version}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                  <View class="flex-row items-center gap-1.5">
+                                    {showDot ? (
+                                      <View
+                                        class="size-1.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: STATUS_DOT_COLORS[status.key] }}
+                                      />
+                                    ) : null}
+                                    <Text
+                                      class="flex-1 text-xs text-muted-foreground"
+                                      style={{ numberOfLines: 1 }}
+                                    >
+                                      {providerStatus(inst)}
+                                    </Text>
+                                  </View>
+                                </View>
                               </Button>
-                            ) : null}
-                          </View>
-                        </SettingRow>
-                      </View>
-                      {selectedInstance()!.id !== "opencode" ? (
+                              <Switch
+                                trackClass={SWITCH_TRACK}
+                                thumbClass={SWITCH_THUMB}
+                                checked={inst.enabled}
+                                accessibilityLabel={inst.displayName}
+                                onChange={(e) =>
+                                  updateInstance(inst.id, { enabled: e.checked })
+                                }
+                              />
+                            </View>
+                          );
+                        })}
                         <Button
-                          class="self-start rounded-md px-2 py-1 hover:bg-accent"
-                          accessibilityLabel={deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                          class="flex-row items-center gap-3 px-4 py-3 border-t border-border/50 hover:bg-accent/40"
+                          accessibilityLabel={t("Add provider")}
                           onPress={() => {
-                            if (!deleteArmed()) {
-                              deleteArmed.set(true);
-                              return;
-                            }
-                            const sid = selectedInstance()!.id;
-                            props.onProvidersChange(props.providers.filter((i) => i.id !== sid));
-                            selectedProvider.set("opencode");
+                            addingProvider.set(true);
                             deleteArmed.set(false);
                           }}
                         >
-                          <Text class="text-sm" style={{ color: "#dc2626" }}>
-                            {deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                          <Icon name="plus" size={15} />
+                          <Text class="text-sm text-muted-foreground">
+                            {t("Add provider")}
                           </Text>
                         </Button>
-                      ) : null}
-                    </View>
-                  ) : null}
+                      </View>
+                    </Scroll>
+                  </View>
+
+                  {/* Right flat detail pane (ProviderInstanceCard mode="editor") */}
+                  <View class="flex-1 min-w-0 bg-card">
+                    {selectedInstance() ? (
+                      <Scroll class="flex-1">
+                        <View class="py-4 gap-6">
+                          {/* Section 1: Provider identity, status, display name, usage access */}
+                          <View>
+                            {/* Instance header row */}
+                            <View class="flex-row items-center justify-between gap-2 px-4 pb-2.5">
+                              <View class="flex-row items-center gap-2 min-w-0">
+                                <View class="size-5 items-center justify-center shrink-0">
+                                  {brandIconName(selectedInstance()!.driver) ? (
+                                    <Icon
+                                      name={brandIconName(selectedInstance()!.driver)!}
+                                      size={16}
+                                      scheme={
+                                        props.settings.mode === "system"
+                                          ? colorScheme()
+                                          : props.settings.mode
+                                      }
+                                    />
+                                  ) : (
+                                    <Text class="text-xs font-semibold text-muted-foreground">
+                                      {selectedInstance()!.displayName.slice(0, 1).toUpperCase()}
+                                    </Text>
+                                  )}
+                                </View>
+                                <Text class="text-base font-semibold text-foreground">
+                                  {selectedInstance()!.displayName}
+                                </Text>
+                              </View>
+                              <View class="flex-row items-center gap-1.5 shrink-0">
+                                {getProviderVersionLabel(probeOf(selectedInstance()!)?.version) ? (
+                                  <Text class="text-xs font-mono text-muted-foreground">
+                                    {getProviderVersionLabel(probeOf(selectedInstance()!)?.version)}
+                                  </Text>
+                                ) : null}
+                                {isDefaultInstanceDirty(selectedInstance()!) ? (
+                                  <Button
+                                    class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                                    accessibilityLabel={t("Reset to default")}
+                                    onPress={() => resetDefaultInstance(selectedInstance()!)}
+                                  >
+                                    <Icon name="undo-2" size={13} />
+                                  </Button>
+                                ) : null}
+                                {!isDefaultInstance(selectedInstance()!) ? (
+                                  <Button
+                                    class="h-6 px-1.5 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                                    accessibilityLabel={deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                                    onPress={() => {
+                                      if (!deleteArmed()) {
+                                        deleteArmed.set(true);
+                                        return;
+                                      }
+                                      const sid = selectedInstance()!.id;
+                                      props.onProvidersChange(props.providers.filter((i) => i.id !== sid));
+                                      selectedProvider.set("opencode");
+                                      deleteArmed.set(false);
+                                    }}
+                                  >
+                                    <Icon name="trash-2" size={13} color="#dc2626" />
+                                    {deleteArmed() ? (
+                                      <Text class="text-xs" style={{ color: "#dc2626" }}>
+                                        {t("Confirm delete")}
+                                      </Text>
+                                    ) : null}
+                                  </Button>
+                                ) : null}
+                              </View>
+                            </View>
+
+                            {/* Row: Status (stacked vertically, matching ProviderInstanceCard) */}
+                            <View class="px-4 py-3 gap-1">
+                              <Text class="text-sm font-medium text-foreground">
+                                {t("Status")}
+                              </Text>
+                              <View class="flex-row items-center gap-1.5">
+                                {providerStatusInfo(selectedInstance()!).key === "warning" ||
+                                providerStatusInfo(selectedInstance()!).key === "error" ? (
+                                  <View
+                                    class="size-1.5 rounded-full shrink-0"
+                                    style={{
+                                      backgroundColor:
+                                        STATUS_DOT_COLORS[providerStatusInfo(selectedInstance()!).key],
+                                    }}
+                                  />
+                                ) : null}
+                                <Text class="text-xs text-muted-foreground">
+                                  {providerStatusInfo(selectedInstance()!).detail
+                                    ? `${providerStatusInfo(selectedInstance()!).headline} · ${providerStatusInfo(selectedInstance()!).detail}`
+                                    : modelsForInstance(selectedInstance()!).length > 0 &&
+                                        selectedInstance()!.enabled &&
+                                        probeOf(selectedInstance()!)?.path
+                                      ? `${providerStatusInfo(selectedInstance()!).headline} · ${selectedInstance()!.displayName} ${getProviderVersionLabel(probeOf(selectedInstance()!)?.version)?.replace(/^v/, "") ?? ""} (${modelsForInstance(selectedInstance()!).length})`
+                                      : providerStatusInfo(selectedInstance()!).headline}
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* Row: Display name */}
+                            <View class="flex-row items-center justify-between gap-4 px-4 py-3 border-t border-border/50">
+                              <Text class="text-sm font-medium text-foreground">
+                                {t("Display name")}
+                              </Text>
+                              <View class="flex-row items-center gap-2 shrink-0">
+                                <Menu
+                                  trigger={
+                                    <View
+                                      class="size-7 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                      accessibilityLabel={t("Accent color")}
+                                    >
+                                      {selectedInstance()!.accentColor ? (
+                                        <View
+                                          class="size-3.5 rounded-full"
+                                          style={{ backgroundColor: selectedInstance()!.accentColor }}
+                                        />
+                                      ) : (
+                                        <Icon name="plus" size={13} />
+                                      )}
+                                    </View>
+                                  }
+                                  popupClass="min-w-40 rounded-lg bg-popover border border-border p-1 shadow-md"
+                                >
+                                  {["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0f766e"].map((color) => (
+                                    <MenuItem
+                                      class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                                      onSelect={() => updateInstance(selectedInstance()!.id, { accentColor: color })}
+                                    >
+                                      <View class="size-3.5 rounded-full" style={{ backgroundColor: color }} />
+                                      <Text class="flex-1 font-mono text-xs">{color}</Text>
+                                      {selectedInstance()!.accentColor === color ? (
+                                        <Icon name="check" size={14} />
+                                      ) : null}
+                                    </MenuItem>
+                                  ))}
+                                  <MenuItem
+                                    class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                                    onSelect={() => updateInstance(selectedInstance()!.id, { accentColor: undefined })}
+                                  >
+                                    <Text>{t("Clear accent color")}</Text>
+                                  </MenuItem>
+                                </Menu>
+                                <Input
+                                  value={displayNameDraft()}
+                                  onChange={(e) => displayNameDraft.set(e.value)}
+                                  onBlur={() => {
+                                    const next = displayNameDraft().trim();
+                                    if (next && next !== selectedInstance()!.displayName) {
+                                      updateInstance(selectedInstance()!.id, { displayName: next });
+                                    }
+                                  }}
+                                  placeholder={selectedInstance()!.displayName}
+                                  accessibilityLabel={t("Display name")}
+                                  class="w-[224px] h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                                />
+                              </View>
+                            </View>
+
+                            {/* Row: Usage access */}
+                            <View class="flex-row items-center justify-between gap-4 px-4 py-3 border-t border-border/50">
+                              <View class="flex-1 gap-0.5 min-w-0">
+                                <Text class="text-sm font-medium text-foreground">
+                                  {t("Usage access")}
+                                </Text>
+                                <Text class="text-xs text-muted-foreground">
+                                  {usageAccessDescriptionFor(selectedInstance()!.driver)}
+                                </Text>
+                              </View>
+                              <Switch
+                                trackClass={SWITCH_TRACK}
+                                thumbClass={SWITCH_THUMB}
+                                checked={selectedInstance()!.usageAccess === "allowed"}
+                                accessibilityLabel={t("Usage access")}
+                                onChange={(e) =>
+                                  updateInstance(selectedInstance()!.id, {
+                                    usageAccess: e.checked ? "allowed" : "denied",
+                                  })
+                                }
+                              />
+                            </View>
+                          </View>
+
+                          {/* Section 2: Setup (only shown when this driver has install, auth, or dedicated env fields — matches ProviderInstanceCard.tsx) */}
+                          {showSetupInstallFor(selectedInstance()!) ||
+                          showSetupAccountFor(selectedInstance()!) ||
+                          envFieldsFor(selectedInstance()!).length > 0 ? (
+                            <View>
+                              <Text class="px-4 pb-2 text-base font-semibold text-foreground">
+                                {t("Setup")}
+                              </Text>
+                              {showSetupInstallFor(selectedInstance()!) ? (
+                                <View class="flex-row items-center justify-between gap-4 px-4 py-3">
+                                  <View class="flex-1 gap-0.5 min-w-0">
+                                    <Text class="text-sm font-medium text-foreground">
+                                      {t("Runtime")}
+                                    </Text>
+                                    <Text class="text-xs text-muted-foreground">
+                                      {t("Install and run %{name}.", {
+                                        name: selectedInstance()!.displayName,
+                                      })}
+                                    </Text>
+                                  </View>
+                                  <Button
+                                    class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0"
+                                    accessibilityLabel={t("Install %{name}", {
+                                      name: selectedInstance()!.displayName,
+                                    })}
+                                    onPress={() => props.onInstallRequest(selectedInstance()!)}
+                                  >
+                                    <Text class="text-xs font-medium text-foreground">
+                                      {t("Install %{name}", {
+                                        name: selectedInstance()!.displayName,
+                                      })}
+                                    </Text>
+                                  </Button>
+                                </View>
+                              ) : null}
+                              {showSetupAccountFor(selectedInstance()!) ? (
+                                <View
+                                  class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
+                                    showSetupInstallFor(selectedInstance()!)
+                                      ? "border-t border-border/50"
+                                      : ""
+                                  }`}
+                                >
+                                  <View class="flex-1 gap-0.5 min-w-0">
+                                    <Text class="text-sm font-medium text-foreground">
+                                      {t("Account")}
+                                    </Text>
+                                    <Text class="text-xs text-muted-foreground">
+                                      {t("Sign in on this device.")}
+                                    </Text>
+                                  </View>
+                                  <Button
+                                    class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0"
+                                    accessibilityLabel={t("Sign in")}
+                                    onPress={() => props.onLoginRequest(selectedInstance()!)}
+                                  >
+                                    <Text class="text-xs font-medium text-foreground">
+                                      {t("Sign in")}
+                                    </Text>
+                                  </Button>
+                                </View>
+                              ) : null}
+                              {envFieldsFor(selectedInstance()!).map((ef, idx) => (
+                                <View
+                                  class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
+                                    idx > 0 ||
+                                    showSetupInstallFor(selectedInstance()!) ||
+                                    showSetupAccountFor(selectedInstance()!)
+                                      ? "border-t border-border/50"
+                                      : ""
+                                  }`}
+                                >
+                                  <View class="flex-1 gap-0.5 min-w-0">
+                                    <Text class="text-sm font-medium text-foreground">
+                                      {t(ef.label)}
+                                    </Text>
+                                    <Text class="text-xs text-muted-foreground">
+                                      {t(ef.description)}
+                                    </Text>
+                                  </View>
+                                  <View class="w-[224px] shrink-0">
+                                    <DraftInput
+                                      value={
+                                        selectedInstance()!.env.find((e) => e.name === ef.name)
+                                          ?.value ?? ""
+                                      }
+                                      onChange={(v) =>
+                                        setDedicatedEnvField(selectedInstance()!, ef.name, v)
+                                      }
+                                      placeholder={t(ef.placeholder)}
+                                      accessibilityLabel={t(ef.label)}
+                                    />
+                                  </View>
+                                </View>
+                              ))}
+                            </View>
+                          ) : null}
+
+                          {/* Section 3: Runtime (schema-driven per driver, matching ProviderSettingsForm.tsx) */}
+                          {runtimeFieldsFor(selectedInstance()!).length > 0 ? (
+                            <View>
+                              <Text class="px-4 pb-2 text-base font-semibold text-foreground">
+                                {t("Runtime")}
+                              </Text>
+                              {runtimeFieldsFor(selectedInstance()!).map((field, idx) => (
+                                <View
+                                  class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
+                                    idx > 0 ? "border-t border-border/50" : ""
+                                  }`}
+                                >
+                                  <View class="flex-1 gap-0.5 min-w-0">
+                                    <Text class="text-sm font-medium text-foreground">
+                                      {t(field.label)}
+                                    </Text>
+                                    {field.description ? (
+                                      <Text class="text-xs text-muted-foreground">
+                                        {field.description}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                  <View class="w-[224px] shrink-0">
+                                    {field.control === "select" && field.options ? (
+                                      <Select
+                                        class="w-full"
+                                        placement="bottom"
+                                        align="end"
+                                        cover={false}
+                                        popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                                        listClass="max-h-[320px]"
+                                        itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                                        trigger={
+                                          <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5">
+                                            <Text class="flex-1 text-sm text-foreground">
+                                              {t(
+                                                (
+                                                  field.options.find(
+                                                    (o) =>
+                                                      o.value ===
+                                                      readRuntimeField(
+                                                        selectedInstance()!,
+                                                        field.key,
+                                                        field.defaultValue,
+                                                      ),
+                                                  ) ?? field.options[0]
+                                                ).label,
+                                              )}
+                                            </Text>
+                                            <Icon name="chevron-down" size={14} />
+                                          </View>
+                                        }
+                                        value={readRuntimeField(
+                                          selectedInstance()!,
+                                          field.key,
+                                          field.defaultValue,
+                                        )}
+                                        onChange={(e) => {
+                                          if (e.value != null) {
+                                            writeRuntimeField(
+                                              selectedInstance()!,
+                                              field.key,
+                                              e.value,
+                                            );
+                                          }
+                                        }}
+                                        items={field.options.map((o) => ({
+                                          value: o.value,
+                                          title: t(o.label),
+                                        }))}
+                                        accessibilityLabel={t(field.label)}
+                                      />
+                                    ) : (
+                                      <DraftInput
+                                        value={readRuntimeField(
+                                          selectedInstance()!,
+                                          field.key,
+                                          field.defaultValue,
+                                        )}
+                                        onChange={(v) =>
+                                          writeRuntimeField(selectedInstance()!, field.key, v)
+                                        }
+                                        placeholder={field.placeholder ?? ""}
+                                        accessibilityLabel={t(field.label)}
+                                      />
+                                    )}
+                                  </View>
+                                </View>
+                              ))}
+                            </View>
+                          ) : null}
+
+                          {/* Section 4: Environment -> Variables (ProviderEnvironmentSection) */}
+                          <View>
+                            <Text class="px-4 pb-2 text-base font-semibold text-foreground">
+                              {t("Environment")}
+                            </Text>
+                            <View class="px-4 py-3 gap-3">
+                              <View class="flex-row items-center justify-between gap-4">
+                                <View class="flex-1 gap-0.5 min-w-0">
+                                  <Text class="text-sm font-medium text-foreground">
+                                    {t("Variables")}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {t("API keys, base URLs, and other per-instance CLI settings.")}
+                                  </Text>
+                                </View>
+                                <Button
+                                  class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent shrink-0"
+                                  accessibilityLabel={t("Add variable")}
+                                  onPress={() =>
+                                    updateGenericEnv(selectedInstance()!, [
+                                      ...genericEnvFor(selectedInstance()!),
+                                      { name: "", value: "" },
+                                    ])
+                                  }
+                                >
+                                  <Icon name="plus" size={12} />
+                                  <Text class="text-xs font-medium text-foreground">
+                                    {t("Add variable")}
+                                  </Text>
+                                </Button>
+                              </View>
+                              {genericEnvFor(selectedInstance()!).length > 0 ? (
+                                <View class="gap-2">
+                                  {genericEnvFor(selectedInstance()!).map((ev, idx) => (
+                                    <View class="flex-row items-center gap-2">
+                                      <Input
+                                        value={ev.name}
+                                        onChange={(e) =>
+                                          updateGenericEnv(
+                                            selectedInstance()!,
+                                            genericEnvFor(selectedInstance()!).map((x, xi) =>
+                                              xi === idx ? { ...x, name: e.value } : x,
+                                            ),
+                                          )
+                                        }
+                                        placeholder="ENV_VAR_NAME"
+                                        accessibilityLabel={t("Environment variables")}
+                                        class="w-[176px] h-8 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground"
+                                      />
+                                      <Input
+                                        value={ev.value}
+                                        onChange={(e) =>
+                                          updateGenericEnv(
+                                            selectedInstance()!,
+                                            genericEnvFor(selectedInstance()!).map((x, xi) =>
+                                              xi === idx ? { ...x, value: e.value } : x,
+                                            ),
+                                          )
+                                        }
+                                        placeholder="Value"
+                                        accessibilityLabel={t("Environment variables")}
+                                        class="flex-1 h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                                      />
+                                      <Button
+                                        class="size-7 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                        accessibilityLabel={t("Remove")}
+                                        onPress={() =>
+                                          updateGenericEnv(
+                                            selectedInstance()!,
+                                            genericEnvFor(selectedInstance()!).filter(
+                                              (_, xi) => xi !== idx,
+                                            ),
+                                          )
+                                        }
+                                      >
+                                        <Icon name="x" size={13} />
+                                      </Button>
+                                    </View>
+                                  ))}
+                                </View>
+                              ) : null}
+                            </View>
+                          </View>
+
+                          {/* Section 5: Models (ProviderModelsSection) */}
+                          <View>
+                            <Text class="px-4 pb-2 text-base font-semibold text-foreground">
+                              {t("Models")}
+                            </Text>
+                            <View class="px-4 py-2 gap-3">
+                              <Text class="text-xs text-muted-foreground">
+                                {t(
+                                  "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
+                                )}
+                              </Text>
+                              {/* Toolbar: filter + bulk toggle + count + add custom model */}
+                              <View class="flex-row items-center gap-2">
+                                {modelsForInstance(selectedInstance()!).length > 6 ? (
+                                  <Input
+                                    value={modelFilter()}
+                                    onChange={(e) => modelFilter.set(e.value)}
+                                    placeholder={t("Filter models")}
+                                    accessibilityLabel={t("Filter models")}
+                                    class="w-[180px] h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                                  />
+                                ) : null}
+                                {modelsForInstance(selectedInstance()!).some((r) => !r.isCustom) ? (
+                                  <Button
+                                    class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
+                                    accessibilityLabel={
+                                      modelsForInstance(selectedInstance()!)
+                                        .filter((r) => !r.isCustom)
+                                        .every((r) =>
+                                          (selectedInstance()!.hiddenModels ?? []).includes(r.key),
+                                        )
+                                        ? t("Enable all")
+                                        : t("Disable all")
+                                    }
+                                    onPress={() => {
+                                      const inst = selectedInstance()!;
+                                      const rows = modelsForInstance(inst);
+                                      const builtInKeys = rows
+                                        .filter((r) => !r.isCustom)
+                                        .map((r) => r.key);
+                                      const hidden = inst.hiddenModels ?? [];
+                                      const allHidden =
+                                        builtInKeys.length > 0 &&
+                                        builtInKeys.every((k) => hidden.includes(k));
+                                      updateInstance(inst.id, {
+                                        hiddenModels: allHidden
+                                          ? hidden.filter((k) => !builtInKeys.includes(k))
+                                          : [...new Set([...hidden, ...builtInKeys])],
+                                      });
+                                    }}
+                                  >
+                                    <Text class="text-xs text-muted-foreground">
+                                      {modelsForInstance(selectedInstance()!)
+                                        .filter((r) => !r.isCustom)
+                                        .every((r) =>
+                                          (selectedInstance()!.hiddenModels ?? []).includes(r.key),
+                                        ) &&
+                                      modelsForInstance(selectedInstance()!).some((r) => !r.isCustom)
+                                        ? t("Enable all")
+                                        : t("Disable all")}
+                                    </Text>
+                                  </Button>
+                                ) : null}
+                                <Text class="text-xs text-muted-foreground">
+                                  {modelsForInstance(selectedInstance()!).length === 1
+                                    ? t("%{count} model", {
+                                        count: String(modelsForInstance(selectedInstance()!).length),
+                                      })
+                                    : t("%{count} models", {
+                                        count: String(modelsForInstance(selectedInstance()!).length),
+                                      })}
+                                </Text>
+                                <View class="flex-1" />
+                                {selectedInstance()!.driver !== "antigravity" && !addingCustomModel() ? (
+                                  <Button
+                                    class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                                    accessibilityLabel={t("Add custom model")}
+                                    onPress={() => {
+                                      addingCustomModel.set(true);
+                                      customModelError.set("");
+                                    }}
+                                  >
+                                    <Icon name="plus" size={12} />
+                                    <Text class="text-xs text-muted-foreground">
+                                      {t("Add custom model")}
+                                    </Text>
+                                  </Button>
+                                ) : null}
+                              </View>
+
+                              {/* Model rows */}
+                              <View class="gap-0.5">
+                                {(() => {
+                                  const inst = selectedInstance()!;
+                                  const q = modelFilter().trim().toLowerCase();
+                                  const all = modelsForInstance(inst);
+                                  const filtered = q
+                                    ? all.filter(
+                                        (r) =>
+                                          r.label.toLowerCase().includes(q) ||
+                                          r.slug.toLowerCase().includes(q),
+                                      )
+                                    : all;
+                                  if (!filtered.length) {
+                                    return (
+                                      <Text class="py-2 text-xs text-muted-foreground">
+                                        {q
+                                          ? t("No models match.")
+                                          : t("No models reported for this provider yet.")}
+                                      </Text>
+                                    );
+                                  }
+                                  return filtered.map((row) => {
+                                    const hidden = (inst.hiddenModels ?? []).includes(row.key);
+                                    const favKey = row.isCustom
+                                      ? `${row.providerId || inst.driver}/${row.slug}`
+                                      : `${row.providerId}/${row.slug}`;
+                                    const isFav = props.favorites.includes(favKey);
+                                    const isDefault =
+                                      !row.isCustom &&
+                                      props.catalog?.defaults[row.providerId] === row.slug;
+                                    return (
+                                      <View
+                                        class={`flex-row items-center gap-2 py-1.5 rounded-md hover:bg-accent/40 px-1 ${
+                                          hidden ? "opacity-50" : ""
+                                        }`}
+                                      >
+                                        <Button
+                                          class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                          accessibilityLabel={t("Favorite %{label}", {
+                                            label: row.label,
+                                          })}
+                                          onPress={() => props.onToggleFavoriteModel(favKey)}
+                                        >
+                                          <Icon
+                                            name="star"
+                                            size={13}
+                                            color={isFav ? "#d97706" : "#a1a1aa"}
+                                          />
+                                        </Button>
+                                        <View class="flex-1 flex-row items-baseline gap-2 min-w-0">
+                                          <Text
+                                            class={`text-xs ${
+                                              hidden
+                                                ? "text-muted-foreground"
+                                                : "text-foreground"
+                                            }`}
+                                            style={{ numberOfLines: 1 }}
+                                          >
+                                            {row.label}
+                                          </Text>
+                                          {row.label !== row.slug ? (
+                                            <Text
+                                              class="flex-1 text-[11px] text-muted-foreground font-mono"
+                                              style={{ numberOfLines: 1 }}
+                                            >
+                                              {row.slug}
+                                            </Text>
+                                          ) : null}
+                                        </View>
+                                        {isDefault ? (
+                                          <Text class="text-[11px] text-muted-foreground shrink-0">
+                                            {t("Default")}
+                                          </Text>
+                                        ) : null}
+                                        {row.isCustom ? (
+                                          <Button
+                                            class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                            accessibilityLabel={t("Delete custom model")}
+                                            onPress={() =>
+                                              updateInstance(inst.id, {
+                                                customModels: (inst.customModels ?? []).filter(
+                                                  (c) => c.slug !== row.slug,
+                                                ),
+                                              })
+                                            }
+                                          >
+                                            <Icon name="x" size={13} />
+                                          </Button>
+                                        ) : null}
+                                        <Switch
+                                          trackClass={SWITCH_TRACK}
+                                          thumbClass={SWITCH_THUMB}
+                                          checked={!hidden}
+                                          disabled={row.isCustom}
+                                          accessibilityLabel={
+                                            hidden ? t("Show model") : t("Hide model")
+                                          }
+                                          onChange={(e) => {
+                                            if (row.isCustom) return;
+                                            const nextHidden = e.checked
+                                              ? (inst.hiddenModels ?? []).filter(
+                                                  (k) => k !== row.key,
+                                                )
+                                              : [
+                                                  ...new Set([
+                                                    ...(inst.hiddenModels ?? []),
+                                                    row.key,
+                                                  ]),
+                                                ];
+                                            updateInstance(inst.id, {
+                                              hiddenModels: nextHidden,
+                                            });
+                                          }}
+                                        />
+                                      </View>
+                                    );
+                                  });
+                                })()}
+                              </View>
+
+                              {/* Inline custom model input (only shown when + Add custom model clicked) */}
+                              {selectedInstance()!.driver !== "antigravity" &&
+                              addingCustomModel() ? (
+                                <View class="flex-row items-center gap-2 pt-1">
+                                  <Input
+                                    value={customSlugDraft()}
+                                    onChange={(e) => {
+                                      customSlugDraft.set(e.value);
+                                      customModelError.set("");
+                                    }}
+                                    placeholder="model-slug"
+                                    accessibilityLabel={t("Custom model slug")}
+                                    class="flex-1 h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                                  />
+                                  <Button
+                                    class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                                    accessibilityLabel={t("Add")}
+                                    onPress={() => {
+                                      const inst = selectedInstance()!;
+                                      const slug = customSlugDraft().trim();
+                                      if (!slug) {
+                                        customModelError.set(t("Enter a model slug."));
+                                        return;
+                                      }
+                                      const exists =
+                                        (inst.customModels ?? []).some((c) => c.slug === slug) ||
+                                        modelsForInstance(inst).some(
+                                          (r) => !r.isCustom && r.slug === slug,
+                                        );
+                                      if (exists) {
+                                        customModelError.set(
+                                          t("A model with that slug already exists."),
+                                        );
+                                        return;
+                                      }
+                                      updateInstance(inst.id, {
+                                        customModels: [...(inst.customModels ?? []), { slug }],
+                                      });
+                                      customSlugDraft.set("");
+                                      customModelError.set("");
+                                      addingCustomModel.set(false);
+                                    }}
+                                  >
+                                    <Text class="text-xs font-medium text-foreground">
+                                      {t("Add")}
+                                    </Text>
+                                  </Button>
+                                  <Button
+                                    class="h-8 px-2.5 items-center justify-center rounded-md hover:bg-accent"
+                                    accessibilityLabel={t("Cancel")}
+                                    onPress={() => {
+                                      customSlugDraft.set("");
+                                      customModelError.set("");
+                                      addingCustomModel.set(false);
+                                    }}
+                                  >
+                                    <Text class="text-xs text-muted-foreground">
+                                      {t("Cancel")}
+                                    </Text>
+                                  </Button>
+                                </View>
+                              ) : null}
+                              {customModelError() ? (
+                                <Text class="text-xs text-red-600">{customModelError()}</Text>
+                              ) : null}
+                            </View>
+                          </View>
+                        </View>
+                      </Scroll>
+                    ) : null}
+                  </View>
                 </View>
               </View>
+
+              {/* Top-level Section 2: Usage data providers (UsageProviderSettings.tsx) */}
+              <View class="gap-2.5">
+                <View class="flex-row items-center justify-between gap-2 px-1">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Usage data providers")}
+                  </Text>
+                  <View class="flex-row items-center gap-2">
+                    <Button
+                      class="h-7 px-2.5 flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-accent"
+                      accessibilityLabel={t("Add relay station")}
+                      onPress={() => {
+                        usageAdding.set("relay");
+                        usageFormError.set("");
+                      }}
+                    >
+                      <Icon name="plus" size={12} />
+                      <Text class="text-xs font-medium text-foreground">
+                        {t("Add relay station")}
+                      </Text>
+                    </Button>
+                    <Button
+                      class="h-7 px-2.5 flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-accent"
+                      accessibilityLabel={t("Add HTTP source")}
+                      onPress={() => {
+                        usageAdding.set("http");
+                        usageFormError.set("");
+                      }}
+                    >
+                      <Icon name="plus" size={12} />
+                      <Text class="text-xs font-medium text-foreground">
+                        {t("Add HTTP source")}
+                      </Text>
+                    </Button>
+                  </View>
+                </View>
+                <View class="rounded-xl border border-border bg-card overflow-hidden">
+                  {usageAdding() ? (
+                    <View class="flex-row items-center gap-2 px-4 py-3 border-b border-border/50">
+                      <Input
+                        value={usageNameDraft()}
+                        onChange={(e) => usageNameDraft.set(e.value)}
+                        placeholder={t("Name")}
+                        accessibilityLabel={t("Usage source name")}
+                        class="flex-1 min-w-0 h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                      />
+                      <Input
+                        value={usageUrlDraft()}
+                        onChange={(e) => usageUrlDraft.set(e.value)}
+                        placeholder="https://example.com"
+                        accessibilityLabel={t("URL")}
+                        class="flex-1 min-w-0 h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                      />
+                      <Button
+                        class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                        accessibilityLabel={t("Save")}
+                        onPress={() => {
+                          const name = usageNameDraft().trim();
+                          const url = usageUrlDraft().trim();
+                          if (!name || !url.includes("://")) {
+                            usageFormError.set(t("Enter a name and a valid URL."));
+                            return;
+                          }
+                          props.onUsageSourcesChange([
+                            ...props.usageSources,
+                            {
+                              id: usageAdding() + "-" + String(Date.now()),
+                              kind: usageAdding() === "http" ? "http" : "relay",
+                              name,
+                              url,
+                            },
+                          ]);
+                          usageAdding.set("");
+                          usageNameDraft.set("");
+                          usageUrlDraft.set("");
+                          usageFormError.set("");
+                        }}
+                      >
+                        <Text class="text-xs font-medium text-primary-foreground">
+                          {t("Save")}
+                        </Text>
+                      </Button>
+                      <Button
+                        class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Cancel")}
+                        onPress={() => usageAdding.set("")}
+                      >
+                        <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                      </Button>
+                    </View>
+                  ) : null}
+                  {usageFormError() ? (
+                    <Text class="px-4 py-2 text-xs text-red-600">{usageFormError()}</Text>
+                  ) : null}
+                  {props.usageSources.length === 0 ? (
+                    <View class="px-4 py-3.5">
+                      <Text class="text-sm text-muted-foreground">
+                        {t("No usage sources configured.")}
+                      </Text>
+                    </View>
+                  ) : (
+                    props.usageSources.map((src, idx) => (
+                      <View
+                        class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
+                          idx > 0 ? "border-t border-border/50" : ""
+                        }`}
+                      >
+                        <View class="flex-1 min-w-0 gap-0.5">
+                          <Text class="text-sm font-medium text-foreground">{src.name}</Text>
+                          <Text
+                            class="text-xs text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {`${src.kind === "http" ? t("HTTP") : t("Relay")} · ${src.url}`}
+                          </Text>
+                        </View>
+                        <Button
+                          class="h-7 px-2.5 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                          accessibilityLabel={t("Remove")}
+                          onPress={() =>
+                            props.onUsageSourcesChange(
+                              props.usageSources.filter((x) => x.id !== src.id),
+                            )
+                          }
+                        >
+                          <Text class="text-xs text-foreground">{t("Remove")}</Text>
+                        </Button>
+                      </View>
+                    ))
+                  )}
+                </View>
+              </View>
+
               {addingProvider() ? (
                 <View
-                  class="items-center justify-start pt-10 bg-black/40"
-                  style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, zIndex: 40 }}
+                  class="items-center justify-start pt-10 bg-background/60"
+                  style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 40 }}
                 >
                   <AddProviderDialog
                     providers={props.providers}
                     onProvidersChange={props.onProvidersChange}
                     onClose={() => addingProvider.set(false)}
                     onCreated={(id) => selectedProvider.set(id)}
+                    onLoginRequest={props.onLoginRequest}
                   />
                 </View>
               ) : null}
@@ -6376,20 +8669,33 @@ const renderProjects = () => {
               <View class="gap-3">
                 <Text class="text-base font-semibold text-foreground">{t("Color scheme")}</Text>
                 <View class="flex-row gap-3">
-                  {(["system", "light", "dark"] as const).map((mode) => (
-                    <Button
-                      class={`flex-1 rounded-xl border-2 p-1.5 gap-1.5 ${props.settings.mode === mode ? "border-primary" : "border-border"}`}
-                      accessibilityLabel={t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
-                      onPress={() => set({ mode })}
-                    >
-                      <View class="rounded-lg overflow-hidden border border-border">{schemeSketch(mode)}</View>
-                      <Text class="text-sm text-foreground text-center">
-                        {t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
-                      </Text>
-                    </Button>
-                  ))}
+                  {(["system", "light", "dark"] as const).map((mode) => {
+                    const isActive = props.settings.mode === mode;
+                    return (
+                      <Button
+                        class={`flex-1 rounded-xl p-2 gap-1.5 ${
+                          isActive
+                            ? "border-2 border-primary bg-accent/25"
+                            : "border border-border/70 bg-card/60 hover:bg-accent/10"
+                        }`}
+                        accessibilityLabel={t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
+                        onPress={() => set({ mode })}
+                      >
+                        <View class="rounded-lg overflow-hidden border border-border/60">
+                          {schemeSketch(mode, props.settings.themeId)}
+                        </View>
+                        <Text
+                          class={`text-xs font-medium text-center ${
+                            isActive ? "text-foreground" : "text-muted-foreground"
+                          }`}
+                        >
+                          {t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark")}
+                        </Text>
+                      </Button>
+                    );
+                  })}
                 </View>
-                <View class="flex-row items-center gap-2 pt-1">
+                <View class="flex-row items-center gap-2 pt-2">
                   <Text class="flex-1 text-base font-semibold text-foreground">{t("Themes")}</Text>
                   <Button
                     class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
@@ -6400,66 +8706,126 @@ const renderProjects = () => {
                     <Text class="text-sm text-foreground">{t("Restore defaults")}</Text>
                   </Button>
                 </View>
-                <View class="gap-3">
-                  {[0, 2, 4].map((rowStart) => (
-                    <View class="flex-row gap-3">
-                      {APPEARANCE_THEMES.slice(rowStart, rowStart + 2).map((theme) => {
-                        const accent = ACCENTS.find((a) => a.id === theme.accent) ?? ACCENTS[0];
-                        const selected = props.settings.accent === theme.accent;
+                <View class="gap-2.5">
+                  {[0, 3].map((rowStart) => (
+                    <View class="flex-row gap-2.5">
+                      {BUILT_IN_THEME_PALETTES.slice(rowStart, rowStart + 3).map((theme) => {
+                        const selected = props.settings.themeId === theme.id;
                         return (
-                          <Button
-                            class={`flex-1 rounded-xl border-2 px-3 py-3 gap-2 ${selected ? "border-primary" : "border-border"}`}
-                            accessibilityLabel={t(theme.name)}
-                            onPress={() => set({ accent: theme.accent })}
+                          <View
+                            class={`flex-1 rounded-xl border overflow-hidden ${
+                              selected
+                                ? "border-primary/70 bg-accent/25"
+                                : "border-border/70 bg-card/60 hover:bg-accent/10"
+                            }`}
                           >
-                            <View class="flex-row items-center justify-center gap-2 py-1">
-                              <View
-                                class="size-11 rounded-full"
-                                style={{ backgroundImage: "radial-gradient(circle at 35% 35%, " + accent.light + " 0%, " + accent.light + " 55%, transparent 100%)" }}
-                              />
-                              <View
-                                class="size-11 rounded-full"
-                                style={{ backgroundImage: "radial-gradient(circle at 35% 35%, " + accent.dark + " 0%, " + accent.dark + " 55%, transparent 100%)" }}
-                              />
+                            <View class="flex-row items-center justify-center gap-3 px-3 pt-3.5 pb-2">
+                              {(["light", "dark"] as const).map((variantMode) => {
+                                const orbPicked =
+                                  selected &&
+                                  (props.settings.mode === "system" ||
+                                    props.settings.mode === variantMode);
+                                return (
+                                  <Button
+                                    class={`size-[60px] rounded-full items-center justify-center ${
+                                      orbPicked ? "border-2 border-primary" : ""
+                                    }`}
+                                    style={{ position: "relative" }}
+                                    accessibilityLabel={`${t(theme.label)} ${t(
+                                      variantMode === "light" ? "Light" : "Dark",
+                                    )}`}
+                                    onPress={() =>
+                                      set({
+                                        themeId: theme.id,
+                                        accent: theme.accent,
+                                        ...(props.settings.mode === "system"
+                                          ? {}
+                                          : { mode: variantMode }),
+                                      })
+                                    }
+                                  >
+                                    <Image
+                                      src={themePreviewOrbUri(theme.id, variantMode)}
+                                      style={{ width: 50, height: 50, borderRadius: 25 }}
+                                      accessibilityLabel=""
+                                    />
+                                    {orbPicked ? (
+                                      <View
+                                        class="size-5 rounded-full border border-border bg-background items-center justify-center"
+                                        style={{ position: "absolute", right: 0, bottom: 0 }}
+                                      >
+                                        <Icon
+                                          name={variantMode === "light" ? "sun" : "moon"}
+                                          size={11}
+                                        />
+                                      </View>
+                                    ) : null}
+                                  </Button>
+                                );
+                              })}
                             </View>
-                            <Text class="text-sm text-foreground">{t(theme.name)}</Text>
-                          </Button>
+                            <View class="flex-row items-center justify-between px-3 pb-2.5 pt-1">
+                              <Button
+                                class="flex-1 items-start py-0.5"
+                                accessibilityLabel={t(theme.label)}
+                                onPress={() => set({ themeId: theme.id, accent: theme.accent })}
+                              >
+                                <Text class="text-sm font-medium text-foreground">
+                                  {t(theme.label)}
+                                </Text>
+                              </Button>
+                              <Button
+                                class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                                accessibilityLabel={`${t("Copy")} ${t(theme.label)}`}
+                                onPress={() =>
+                                  void Clipboard.writeText(
+                                    JSON.stringify(
+                                      {
+                                        id: theme.id,
+                                        label: theme.label,
+                                        accent: theme.accent,
+                                        light: theme.light,
+                                        dark: theme.dark,
+                                      },
+                                      null,
+                                      2,
+                                    ),
+                                  )
+                                }
+                              >
+                                <Icon name="copy" size={13} />
+                              </Button>
+                            </View>
+                          </View>
                         );
                       })}
                     </View>
                   ))}
                 </View>
-                <View class="flex-row items-center gap-3 pt-1">
-                  <Text class="text-sm text-foreground w-[110px]">{t("Diff colors")}</Text>
-                  <View class="flex-row flex-1 border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                    <SegmentedOption
-                      label={t("Red-green")}
-                      small
-                      selected={props.settings.diffColorScheme === "red-green"}
-                      onPress={() => set({ diffColorScheme: "red-green" })}
-                    />
-                    <SegmentedOption
-                      label={t("Blue-orange")}
-                      small
-                      selected={props.settings.diffColorScheme === "blue-orange"}
-                      onPress={() => set({ diffColorScheme: "blue-orange" })}
-                    />
-                  </View>
-                </View>
               </View>
-              <View>
-                <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Interface") : t("Interface")}</Text>
-                <View class="border border-border rounded-lg px-4">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Interface")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
                     label={t("Contrast")}
                     description={t("Adjust the contrast of colors and borders across the interface.")}
+                    controlWidth={208}
+                    onReset={
+                      props.settings.contrast !== 100
+                        ? () => set({ contrast: 100 })
+                        : undefined
+                    }
+                    resetLabel={t("Reset contrast to default")}
                   >
                     <SliderControl
                       label={t("Contrast")}
                       value={props.settings.contrast}
                       min={50}
                       max={200}
+                      step={5}
                       format={(v) => `${v}%`}
                       onChange={(v) => set({ contrast: v })}
                     />
@@ -6467,12 +8833,20 @@ const renderProjects = () => {
                   <SettingRow
                     label={t("Glass opacity")}
                     description={t("Higher values make menus, dialogs, and the composer more solid.")}
+                    controlWidth={208}
+                    onReset={
+                      props.settings.glassOpacity !== 80
+                        ? () => set({ glassOpacity: 80 })
+                        : undefined
+                    }
+                    resetLabel={t("Reset glass opacity to default")}
                   >
                     <SliderControl
                       label={t("Glass opacity")}
                       value={props.settings.glassOpacity}
                       min={40}
                       max={100}
+                      step={5}
                       format={(v) => `${v}%`}
                       onChange={(v) => set({ glassOpacity: v })}
                     />
@@ -6480,63 +8854,13 @@ const renderProjects = () => {
                   <SettingRow
                     label={t("Chat width")}
                     description={t("Set how wide messages and the composer can grow on large screens.")}
-                  >
-                    <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label={t("Comfortable")} small selected={props.settings.chatWidth === "comfortable"} onPress={() => set({ chatWidth: "comfortable" })} />
-                      <SegmentedOption label={t("Wide")} small selected={props.settings.chatWidth === "wide"} onPress={() => set({ chatWidth: "wide" })} />
-                      <SegmentedOption label={t("Full")} small selected={props.settings.chatWidth === "full"} onPress={() => set({ chatWidth: "full" })} />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("HTML preview width")}
-                    description={t("Let HTML previews in a chat grow wider than its messages, which stay centered.")}
-                  >
-                    <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label={t("Chat")} small selected={props.settings.htmlPreviewWidth === "chat"} onPress={() => set({ htmlPreviewWidth: "chat" })} />
-                      <SegmentedOption label={t("Wide")} small selected={props.settings.htmlPreviewWidth === "wide"} onPress={() => set({ htmlPreviewWidth: "wide" })} />
-                      <SegmentedOption label={t("Full")} small selected={props.settings.htmlPreviewWidth === "full"} onPress={() => set({ htmlPreviewWidth: "full" })} />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Effort display")}
-                    description={t("Show reasoning effort in the composer as its name, such as High, or as bars.")}
-                  >
-                    <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5">
-                      <SegmentedOption label={t("Word")} small selected={props.settings.effortDisplay === "label"} onPress={() => set({ effortDisplay: "label" })} />
-                      <SegmentedOption label={t("Bars")} small selected={props.settings.effortDisplay === "bars"} onPress={() => set({ effortDisplay: "bars" })} />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Render math")}
-                    description={t("Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.")}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        testID="render-math-switch"
-                        checked={props.settings.renderMath}
-                        accessibilityLabel={t("Render math")}
-                        onChange={(e) => set({ renderMath: e.checked })}
-                      />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Panel animations")}
-                    description={t("Set how fast panels open and close.")}
-                  >
-                    <SliderControl
-                      label={t("Panel animation duration")}
-                      value={props.settings.panelAnimationMs}
-                      min={0}
-                      max={400}
-                      format={(v) => (v === 0 ? t("Off") : `${v}ms`)}
-                      onChange={(v) => set({ panelAnimationMs: v })}
-                    />
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Environment identification")}
-                    description={t("Show Dev or Nightly artwork in the sidebar header.")}
+                    controlWidth={160}
+                    onReset={
+                      props.settings.chatWidth !== "comfortable"
+                        ? () => set({ chatWidth: "comfortable" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset chat width to default")}
                   >
                     <Select
                       class="w-full"
@@ -6549,114 +8873,455 @@ const renderProjects = () => {
                       trigger={
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">
-                            {t(props.settings.environmentIdentification === "artwork"
-                              ? "Artwork"
-                              : props.settings.environmentIdentification === "nightly-artwork"
-                                ? "Nightly artwork"
-                                : props.settings.environmentIdentification === "dev-artwork"
-                                  ? "Dev artwork"
-                                  : props.settings.environmentIdentification === "pill"
-                                    ? "Version pill"
-                                    : "None")}
+                            {props.settings.chatWidth === "wide"
+                              ? t("Wide")
+                              : props.settings.chatWidth === "full"
+                                ? t("Full")
+                                : t("Comfortable")}
                           </Text>
                           <Icon name="chevron-down" size={14} />
                         </View>
                       }
-                      value={props.settings.environmentIdentification}
-                      onChange={(e) =>
-                        set({
-                          environmentIdentification: e.value as AppearanceSettings["environmentIdentification"],
-                        })
-                      }
+                      value={props.settings.chatWidth}
+                      onChange={(e) => {
+                        if (e.value === "comfortable" || e.value === "wide" || e.value === "full") {
+                          set({ chatWidth: e.value });
+                        }
+                      }}
                       items={[
-                        { value: "artwork", title: t("Artwork") },
-                        { value: "nightly-artwork", title: t("Nightly artwork") },
-                        { value: "dev-artwork", title: t("Dev artwork") },
-                        { value: "pill", title: t("Version pill") },
-                        { value: "none", title: t("None") },
+                        { value: "comfortable", title: t("Comfortable (default)") },
+                        { value: "wide", title: t("Wide") },
+                        { value: "full", title: t("Full") },
                       ]}
-                      accessibilityLabel={t("Environment identification")}
+                      accessibilityLabel={t("Chat width")}
                     />
                   </SettingRow>
                   <SettingRow
-                    label={t("Keep composer context")}
-                    description={t("Keep branch and worktree controls below the composer after a thread starts.")}
+                    label={t("HTML preview width")}
+                    description={t("Let HTML previews in a chat grow wider than its messages, which stay centered.")}
+                    controlWidth={160}
+                    onReset={
+                      props.settings.htmlPreviewWidth !== "chat"
+                        ? () => set({ htmlPreviewWidth: "chat" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset HTML preview width to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.settings.htmlPreviewWidth === "wide"
+                              ? t("Wide")
+                              : props.settings.htmlPreviewWidth === "full"
+                                ? t("Full")
+                                : t("Match chat")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.settings.htmlPreviewWidth}
+                      onChange={(e) => {
+                        if (e.value === "chat" || e.value === "wide" || e.value === "full") {
+                          set({ htmlPreviewWidth: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "chat", title: t("Match chat (default)") },
+                        { value: "wide", title: t("Wide") },
+                        { value: "full", title: t("Full") },
+                      ]}
+                      accessibilityLabel={t("HTML preview width")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Thread details")}
+                    description={t("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it.")}
+                    controlWidth={160}
+                    onReset={
+                      isDefaultThreadDetailsVisibility(threadDetailsVisibility())
+                        ? undefined
+                        : () => props.onGeneralChange({ threadDetailsItems: {} })
+                    }
+                    resetLabel={t("Reset thread details to default")}
+                  >
+                    <Menu
+                      trigger={
+                        <View
+                          class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2"
+                          accessibilityLabel={t("Thread details: %{enabled} of %{total} on", {
+                            enabled: THREAD_DETAILS_ITEMS.filter((i) => threadDetailsVisibility()[i.id]).length,
+                            total: THREAD_DETAILS_ITEMS.length,
+                          })}
+                        >
+                          <Text class="flex-1 text-sm text-foreground">
+                            {t("%{enabled} of %{total} on", {
+                              enabled: THREAD_DETAILS_ITEMS.filter((i) => threadDetailsVisibility()[i.id]).length,
+                              total: THREAD_DETAILS_ITEMS.length,
+                            })}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
+                    >
+                      <Text class="px-2.5 py-1.5 text-xs text-muted-foreground">{t("Show in thread details")}</Text>
+                      {THREAD_DETAILS_ITEMS.map((item) => {
+                        const visible = threadDetailsVisibility()[item.id];
+                        return (
+                          <MenuItem
+                            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                            checked={visible}
+                            closeOnSelect={false}
+                            accessibilityLabel={t(item.label)}
+                            onSelect={() =>
+                              props.onGeneralChange({
+                                threadDetailsItems: setThreadDetailsItem(
+                                  props.general.threadDetailsItems,
+                                  item,
+                                  !visible,
+                                ),
+                              })
+                            }
+                          >
+                            <View class="flex-row flex-1 items-center gap-2">
+                              <Text class="flex-1 text-sm text-foreground">{t(item.label)}</Text>
+                              {visible ? (
+                                <Icon name="check" size={14} />
+                              ) : (
+                                <View style={{ width: 14, height: 14 }} />
+                              )}
+                            </View>
+                          </MenuItem>
+                        );
+                      })}
+                      <MenuSeparator class="my-1 h-px bg-border" />
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        disabled={isDefaultThreadDetailsVisibility(threadDetailsVisibility())}
+                        accessibilityLabel={t("Reset to default")}
+                        onSelect={() => props.onGeneralChange({ threadDetailsItems: {} })}
+                      >
+                        <Text class="text-sm text-foreground">{t("Reset to default")}</Text>
+                      </MenuItem>
+                    </Menu>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Sidebar thread rows")}
+                    description={t("Choose what sidebar thread cards show, and where.")}
+                    controlWidth={160}
+                    onReset={
+                      isDefaultSidebarRowLayout(rowLayoutResolved())
+                        ? undefined
+                        : () => saveRowLayout(resolveSidebarRowLayout({}))
+                    }
+                    resetLabel={t("Reset sidebar thread rows to default")}
+                  >
+                    <Button
+                      class="w-full h-8 flex-row items-center justify-center rounded-md border border-border bg-background px-2 hover:bg-accent"
+                      accessibilityLabel={t("Customize")}
+                      onPress={() => rowLayoutOpen.set(true)}
+                    >
+                      <Text class="text-sm text-foreground">{t("Customize")}</Text>
+                    </Button>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Effort display")}
+                    description={t("Show reasoning effort in the composer as its name, such as High, or as bars.")}
+                    controlWidth={160}
+                    onReset={
+                      props.settings.effortDisplay !== "label"
+                        ? () => set({ effortDisplay: "label" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset effort display to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.settings.effortDisplay === "bars" ? t("Bars") : t("Word")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.settings.effortDisplay}
+                      onChange={(e) => {
+                        if (e.value === "label" || e.value === "bars") {
+                          set({ effortDisplay: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "label", title: t("Word (default)") },
+                        { value: "bars", title: t("Bars") },
+                      ]}
+                      accessibilityLabel={t("Effort display")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Render math")}
+                    description={t("Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.")}
+                    onReset={
+                      props.settings.renderMath !== false
+                        ? () => set({ renderMath: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset math rendering to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
                       trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                       thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        testID="composer-context-switch"
-                        checked={props.settings.composerContext}
-                        accessibilityLabel={t("Keep composer context visible in active threads")}
-                        onChange={(e) => set({ composerContext: e.checked })}
+                        testID="render-math-switch"
+                        checked={props.settings.renderMath}
+                        accessibilityLabel={t("Render math")}
+                        onChange={(e) => set({ renderMath: e.checked })}
                       />
                     </View>
                   </SettingRow>
+                  <AdvancedSettings>
+                    <SettingRow
+                      label={t("Panel animations")}
+                      description={t("Set how fast panels open and close.")}
+                      controlWidth={336}
+                      onReset={
+                        props.settings.panelAnimationMs !== 0
+                          ? () => set({ panelAnimationMs: 0 })
+                          : undefined
+                      }
+                      resetLabel={t("Reset panel animations to default")}
+                    >
+                      <View class="flex-row items-center gap-4">
+                        <View style={{ width: 112 }} class="shrink-0">
+                          <PanelAnimationsPreview durationMs={props.settings.panelAnimationMs} />
+                        </View>
+                        <View class="flex-1 min-w-0">
+                          <SliderControl
+                            label={t("Panel animation duration")}
+                            value={props.settings.panelAnimationMs}
+                            min={0}
+                            max={400}
+                            step={25}
+                            format={(v) => `${v} ms`}
+                            onChange={(v) => set({ panelAnimationMs: v })}
+                          />
+                        </View>
+                      </View>
+                    </SettingRow>
+                    <SettingRow
+                      label={t("Environment identification")}
+                      description={
+                        appInfo().development
+                          ? t("Choose how Dev and Nightly environments are identified.")
+                          : t("Show Dev or Nightly artwork in the sidebar header.")
+                      }
+                      controlWidth={160}
+                      onReset={
+                        props.settings.environmentIdentification !== "artwork"
+                          ? () => set({ environmentIdentification: "artwork" })
+                          : undefined
+                      }
+                      resetLabel={t("Reset environment identification to default")}
+                    >
+                      <Select
+                        class="w-full"
+                        placement="bottom"
+                        align="end"
+                        cover={false}
+                        popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                        listClass="max-h-[320px]"
+                        itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                        trigger={
+                          <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                            <Text class="flex-1 text-sm text-foreground">
+                              {t(
+                                (envIdOptions().find(
+                                  ([v]) => v === props.settings.environmentIdentification,
+                                )?.[1] ??
+                                  {
+                                    artwork: "Artwork",
+                                    "nightly-artwork": "Nightly artwork",
+                                    "dev-artwork": "Dev artwork",
+                                    pill: "Version pill",
+                                    none: "None",
+                                  }[props.settings.environmentIdentification] ??
+                                  "Artwork") as TranslationKey,
+                              )}
+                            </Text>
+                            <Icon name="chevron-down" size={14} />
+                          </View>
+                        }
+                        value={props.settings.environmentIdentification}
+                        onChange={(e) => {
+                          if (envIdOptions().some(([v]) => v === e.value)) {
+                            set({
+                              environmentIdentification:
+                                e.value as AppearanceSettings["environmentIdentification"],
+                            });
+                          }
+                        }}
+                        items={envIdOptions().map(([v, l]) => ({
+                          value: v,
+                          title: t(l as TranslationKey),
+                        }))}
+                        accessibilityLabel={t("Environment identification")}
+                      />
+                    </SettingRow>
+                    <SettingRow
+                      label={t("Composer context")}
+                      description={t("Keep branch and worktree controls below the composer after a thread starts.")}
+                      onReset={
+                        props.settings.composerContext !== false
+                          ? () => set({ composerContext: false })
+                          : undefined
+                      }
+                      resetLabel={t("Reset composer context to default")}
+                    >
+                      <View class="flex-row justify-end">
+                        <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                          testID="composer-context-switch"
+                          checked={props.settings.composerContext}
+                          accessibilityLabel={t("Keep composer context visible in active threads")}
+                          onChange={(e) => set({ composerContext: e.checked })}
+                        />
+                      </View>
+                    </SettingRow>
+                  </AdvancedSettings>
                 </View>
               </View>
-              <View>
-                <Text class="text-base font-semibold text-foreground pb-1">{props.language ? t("Typography") : t("Typography")}</Text>
-                <View class="border border-border rounded-lg px-4">
-                  <FontRow
-                    first
-                    label={t("Interface font")}
-                    description={t("Everything outside code blocks and the terminal.")}
-                    family={props.settings.fontSans}
-                    onFamily={(v) => set({ fontSans: v })}
-                    size={props.settings.interfaceSize}
-                    minSize={12}
-                    maxSize={20}
-                    onSize={(v) => set({ interfaceSize: v })}
-                  />
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Typography")}</Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   {props.settings.separateFonts ? (
                     <View>
+                      <FontRow
+                        first
+                        label={t("Interface font")}
+                        description={t("Everything outside code blocks and the terminal.")}
+                        family={props.settings.fontSans}
+                        defaultFamilyLabel="SF Pro"
+                        onFamily={(v) => set({ fontSans: v })}
+                        size={props.settings.interfaceSize}
+                        minSize={12}
+                        maxSize={20}
+                        onSize={(v) => set({ interfaceSize: v })}
+                        defaultSize={16}
+                        onResetRow={() => set({ fontSans: "", interfaceSize: 16 })}
+                        resetLabel={t("Reset interface font to default")}
+                      />
                       <FontRow
                         label={t("Prompt font")}
                         description={t("Only the box you write prompts in. Mono works well here.")}
                         family={props.settings.fontPrompt}
+                        defaultFamilyLabel={props.settings.fontSans.trim() || "SF Pro"}
                         onFamily={(v) => set({ fontPrompt: v })}
                         size={props.settings.promptSize}
                         minSize={12}
                         maxSize={20}
                         onSize={(v) => set({ promptSize: v })}
+                        defaultSize={14}
+                        onResetRow={() => set({ fontPrompt: "", promptSize: 14 })}
+                        resetLabel={t("Reset prompt font to default")}
+                        preview={<PromptFontPreview settings={props.settings} />}
                       />
                       <FontRow
                         label={t("Code font")}
                         description={t("Code blocks, diffs, and file previews.")}
                         family={props.settings.fontCode}
+                        defaultFamilyLabel="SF Mono"
                         onFamily={(v) => set({ fontCode: v })}
                         size={props.settings.codeSize}
                         minSize={10}
                         maxSize={18}
                         onSize={(v) => set({ codeSize: v })}
+                        defaultSize={13}
+                        onResetRow={() => set({ fontCode: "", codeSize: 13 })}
+                        resetLabel={t("Reset code font to default")}
+                        preview={<CodeFontPreview settings={props.settings} />}
                       />
                       <FontRow
                         label={t("Terminal font")}
                         description={t("Terminal output, independent from code blocks and diffs.")}
                         family={props.settings.fontTerminal}
+                        defaultFamilyLabel="SF Mono"
                         onFamily={(v) => set({ fontTerminal: v })}
                         size={props.settings.terminalSize}
                         minSize={8}
                         maxSize={20}
                         onSize={(v) => set({ terminalSize: v })}
+                        defaultSize={12}
+                        onResetRow={() => set({ fontTerminal: "", terminalSize: 12 })}
+                        resetLabel={t("Reset terminal font to default")}
+                        preview={<TerminalFontPreview settings={props.settings} />}
                       />
                     </View>
                   ) : (
-                    <FontRow
-                      label={t("Monospace font")}
-                      description={t("Code blocks, diffs, file previews, and the terminal.")}
-                      family={props.settings.fontCode}
-                      onFamily={(v) => set({ fontCode: v })}
-                      size={props.settings.codeSize}
-                      minSize={10}
-                      maxSize={18}
-                      onSize={(v) => set({ codeSize: v })}
-                    />
+                    <View>
+                      <FontRow
+                        first
+                        label={t("Interface font")}
+                        description={t("Everything outside code blocks and the terminal.")}
+                        family={props.settings.fontSans}
+                        defaultFamilyLabel="SF Pro"
+                        onFamily={(v) => set({ fontSans: v })}
+                        size={props.settings.interfaceSize}
+                        minSize={12}
+                        maxSize={20}
+                        onSize={(v) => set({ interfaceSize: v })}
+                        defaultSize={16}
+                        onResetRow={() => set({ fontSans: "", interfaceSize: 16 })}
+                        resetLabel={t("Reset interface font to default")}
+                        preview={<PromptFontPreview settings={props.settings} />}
+                      />
+                      <FontRow
+                        label={t("Monospace font")}
+                        description={t("Code blocks, diffs, file previews, and the terminal.")}
+                        family={props.settings.fontCode}
+                        defaultFamilyLabel="SF Mono"
+                        onFamily={(v) => set({ fontCode: v })}
+                        size={props.settings.codeSize}
+                        minSize={10}
+                        maxSize={18}
+                        onSize={(v) => set({ codeSize: v })}
+                        defaultSize={13}
+                        onResetRow={() => set({ fontCode: "", codeSize: 13 })}
+                        resetLabel={t("Reset monospace font to default")}
+                        preview={
+                          <View>
+                            <CodeFontPreview settings={props.settings} />
+                            <TerminalFontPreview settings={props.settings} />
+                          </View>
+                        }
+                      />
+                    </View>
                   )}
                   <SettingRow
-                    label={t("Wrap code")}
+                    label={t("Word wrap")}
                     description={t("Wrap long lines in code blocks, diffs, and file previews by default.")}
+                    onReset={
+                      props.settings.wordWrap !== true
+                        ? () => set({ wordWrap: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset word wrapping to default")}
                   >
                     <View class="flex-row justify-end">
                       <Switch
@@ -6668,39 +9333,348 @@ const renderProjects = () => {
                       />
                     </View>
                   </SettingRow>
-                  <SettingRow
-                    label={t("Separate fonts")}
-                    description={t("Set the prompt, code, and terminal fonts separately instead of one monospace font.")}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.settings.separateFonts}
-                        accessibilityLabel={t("Separate fonts")}
-                        onChange={(e) => set({ separateFonts: e.checked })}
-                      />
-                    </View>
-                  </SettingRow>
-                  <SettingRow
-                    label={t("Font smoothing")}
-                    description={t("Use thinner grayscale text smoothing instead of the macOS default.")}
-                  >
-                    <View class="flex-row justify-end">
-                      <Switch
-                      trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                      thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
-                        checked={props.settings.fontSmoothing}
-                        accessibilityLabel={t("Font smoothing")}
-                        onChange={(e) => set({ fontSmoothing: e.checked })}
-                      />
-                    </View>
-                  </SettingRow>
+                  <AdvancedSettings>
+                    <SettingRow
+                      label={t("Separate fonts")}
+                      description={t("Set the prompt, code, and terminal fonts separately instead of one monospace font.")}
+                    >
+                      <View class="flex-row justify-end">
+                        <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                          checked={props.settings.separateFonts}
+                          accessibilityLabel={t("Separate fonts")}
+                          onChange={(e) => set({ separateFonts: e.checked })}
+                        />
+                      </View>
+                    </SettingRow>
+                    <SettingRow
+                      label={t("Font smoothing")}
+                      description={t("Use thinner grayscale text smoothing instead of the macOS default.")}
+                      onReset={
+                        props.settings.fontSmoothing !== true
+                          ? () => set({ fontSmoothing: true })
+                          : undefined
+                      }
+                      resetLabel={t("Reset font smoothing to default")}
+                    >
+                      <View class="flex-row justify-end">
+                        <Switch
+                        trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
+                        thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                          checked={props.settings.fontSmoothing}
+                          accessibilityLabel={t("Font smoothing")}
+                          onChange={(e) => set({ fontSmoothing: e.checked })}
+                        />
+                      </View>
+                    </SettingRow>
+                  </AdvancedSettings>
                 </View>
                 <Text class="text-xs text-muted-foreground pt-3">
-                  {t("Panel animation duration, interface font size and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.")}
+                  {t("Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.")}
                 </Text>
               </View>
+              {rowLayoutOpen() ? (
+                <SettingsModalDialog
+                  testID="sidebar-row-layout-dialog"
+                  title={t("Sidebar thread rows")}
+                  description={t("Choose what each thread row shows, and where.")}
+                  width={840}
+                  onClose={() => rowLayoutOpen.set(false)}
+                  footer={
+                    <>
+                      <Button
+                        class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Reset")}
+                        disabled={isDefaultSidebarRowLayout(rowLayoutResolved())}
+                        onPress={() => saveRowLayout(resolveSidebarRowLayout({}))}
+                      >
+                        <Text class="text-sm text-foreground">{t("Reset")}</Text>
+                      </Button>
+                      <Button
+                        class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                        accessibilityLabel={t("Done")}
+                        onPress={() => rowLayoutOpen.set(false)}
+                      >
+                        <Text class="text-sm font-medium text-primary-foreground">{t("Done")}</Text>
+                      </Button>
+                    </>
+                  }
+                >
+                  <View class="gap-5">
+                    <View class="gap-2">
+                      <Text class="text-xs text-muted-foreground">{t("Preview")}</Text>
+                      <View class="rounded-lg border border-border bg-background px-3 py-2 gap-2">
+                        {(() => {
+                          const baseProject = props.projects[0];
+                          const previewProject: Project = baseProject
+                            ? {
+                                id: baseProject.id,
+                                name: baseProject.name,
+                                path: baseProject.path ?? "",
+                                initials: baseProject.name.slice(0, 2).toUpperCase(),
+                                badgeColor: "#18181b",
+                              }
+                            : {
+                                id: "preview",
+                                name: "t1code-nsh",
+                                path: "",
+                                initials: "T1",
+                                badgeColor: "#18181b",
+                              };
+                          const previewThreads: Thread[] = [
+                            {
+                              id: "preview-1",
+                              projectId: previewProject.id,
+                              title: "Use nsh to rewrite t1-code, desktop only for now.",
+                              status: "running",
+                              updatedAt: "now",
+                              branch: "feat/nsh-rewrite",
+                              model: "opencode/glm-5.1",
+                              prs: ["#8 feat(nsh): native desktop shell"],
+                              messages: [],
+                            },
+                            {
+                              id: "preview-2",
+                              projectId: previewProject.id,
+                              title: "Fix sidebar thread grouping",
+                              status: "idle",
+                              updatedAt: "2h",
+                              branch: "fix/sidebar-grouping",
+                              model: "opencode/glm-5.1",
+                              messages: [],
+                            },
+                          ];
+                          return previewThreads.map((th) => (
+                            <View class="rounded-md px-2.5 py-2">
+                              <SidebarRowLines
+                                thread={th}
+                                project={previewProject}
+                                layout={rowLayoutResolved()}
+                                scheme={resolvedSchemeOf(props.settings.mode)}
+                                selected={th.id === "preview-1"}
+                              />
+                            </View>
+                          ));
+                        })()}
+                      </View>
+                    </View>
+                    <View class="gap-2">
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-xs text-muted-foreground">{t("Layout · drag items to move them")}</Text>
+                        <Button
+                          class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                          accessibilityLabel={t("Spacer")}
+                          onPress={() =>
+                            saveRowLayout(
+                              insertSidebarRowSpacer(
+                                rowLayoutResolved(),
+                                "bottom",
+                                Number.POSITIVE_INFINITY,
+                              ).layout,
+                            )
+                          }
+                        >
+                          <Icon name="plus" size={13} />
+                          <Text class="text-xs text-foreground">{t("Spacer")}</Text>
+                        </Button>
+                      </View>
+                      <View class="gap-1.5">
+                        {SIDEBAR_ROW_LINES.map((line) => {
+                          const layoutNow = rowLayoutResolved();
+                          const tokens = layoutNow[line];
+                          const lineIndex = SIDEBAR_ROW_LINES.indexOf(line);
+                          const lineLabel = (
+                            { top: "Top", middle: "Middle", bottom: "Bottom", hidden: "Hidden" } as const
+                          )[line];
+                          return (
+                            <View
+                              class={`flex-row items-center gap-3 rounded-lg px-3 py-1.5 ${
+                                line === "hidden" ? "border border-dashed border-border" : "bg-muted/50"
+                              }`}
+                            >
+                              <Text class="w-10 shrink-0 text-xs text-muted-foreground">{t(lineLabel)}</Text>
+                              <View class="flex-1 min-w-0 flex-row flex-wrap items-center gap-1.5">
+                                {tokens.map((token, index) => {
+                                  const item = SIDEBAR_ROW_ITEMS.find((i) => i.id === token.id)!;
+                                  const itemLabel = t(item.label);
+                                  const forms = sidebarRowItemForms(token.id);
+                                  const move = (targetLine: SidebarRowLine, targetIndex: number) =>
+                                    saveRowLayout(moveSidebarRowToken(layoutNow, token.key, targetLine, targetIndex));
+                                  const chipBtn = (
+                                    icon: string,
+                                    label: string,
+                                    disabled: boolean,
+                                    onPress: () => void,
+                                  ) => (
+                                    <Button
+                                      class="size-5 shrink-0 items-center justify-center rounded hover:bg-accent"
+                                      accessibilityLabel={label}
+                                      disabled={disabled}
+                                      onPress={onPress}
+                                    >
+                                      <Icon name={icon} size={12} />
+                                    </Button>
+                                  );
+                                  return (
+                                    <View
+                                      class={`flex-row items-center gap-1.5 h-7 max-w-48 rounded-md border border-border bg-background ps-1 pe-1 ${
+                                        token.id === "spacer" ? "w-20 shrink-0 border-dashed justify-center" : ""
+                                      }`}
+                                    >
+                                      <Icon name="grip-vertical" size={12} color={mutedFg()} />
+                                      {token.id === "spacer" ? (
+                                        <Text class="text-xs text-muted-foreground/60">{t("space")}</Text>
+                                      ) : (
+                                        <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                                          <Icon name={ROW_ITEM_ICONS[token.id]} size={14} color={mutedFg()} />
+                                          <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>{itemLabel}</Text>
+                                          {token.form ? (
+                                            <Text class="text-xs text-muted-foreground/70">
+                                              {t(
+                                                (token.form === "compact"
+                                                  ? "Icon only"
+                                                  : token.form === "wide"
+                                                    ? "Icon and name"
+                                                    : token.form === "truncate"
+                                                      ? "One line"
+                                                      : "Wrap to two lines") as TranslationKey,
+                                              )}
+                                            </Text>
+                                          ) : null}
+                                        </View>
+                                      )}
+                                      {forms.length > 1 ? (
+                                        <Menu
+                                          trigger={
+                                            <View
+                                              class="size-6 shrink-0 items-center justify-center rounded hover:bg-accent"
+                                              accessibilityLabel={itemLabel}
+                                            >
+                                              <Icon name="chevron-down" size={12} />
+                                            </View>
+                                          }
+                                          popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
+                                        >
+                                          {forms.map((form) => (
+                                            <MenuItem
+                                              class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                                              checked={token.form === form}
+                                              closeOnSelect={false}
+                                              accessibilityLabel={itemLabel}
+                                              onSelect={() =>
+                                                saveRowLayout(
+                                                  setSidebarRowTokenForm(layoutNow, token.key, form),
+                                                )
+                                              }
+                                            >
+                                              <View class="flex-row flex-1 items-center gap-2">
+                                                <Text class="flex-1 text-sm text-foreground">
+                                                  {t(
+                                                    (form === "compact"
+                                                      ? "Icon only"
+                                                      : form === "wide"
+                                                        ? "Icon and name"
+                                                        : form === "truncate"
+                                                          ? "One line"
+                                                          : "Wrap to two lines") as TranslationKey,
+                                                  )}
+                                                </Text>
+                                                {token.form === form ? (
+                                                  <Icon name="check" size={14} />
+                                                ) : (
+                                                  <View style={{ width: 14, height: 14 }} />
+                                                )}
+                                              </View>
+                                            </MenuItem>
+                                          ))}
+                                        </Menu>
+                                      ) : null}
+                                      {chipBtn("chevron-left", t("Move") + " " + itemLabel, index === 0, () =>
+                                        move(line, index - 1),
+                                      )}
+                                      {chipBtn(
+                                        "chevron-right",
+                                        t("Move") + " " + itemLabel,
+                                        index >= tokens.length - 1,
+                                        () => move(line, index + 1),
+                                      )}
+                                      {chipBtn(
+                                        "chevron-up",
+                                        t("Move") + " " + itemLabel,
+                                        lineIndex === 0 ||
+                                          (line === "middle" && false),
+                                        () => {
+                                          const target = SIDEBAR_ROW_LINES[lineIndex - 1];
+                                          if (target) move(target, Math.min(index, layoutNow[target].length));
+                                        },
+                                      )}
+                                      {chipBtn(
+                                        "chevron-down",
+                                        t("Move") + " " + itemLabel,
+                                        lineIndex >= SIDEBAR_ROW_LINES.length - 1,
+                                        () => {
+                                          const target = SIDEBAR_ROW_LINES[lineIndex + 1];
+                                          if (target) move(target, Math.min(index, layoutNow[target].length));
+                                        },
+                                      )}
+                                      {line !== "hidden"
+                                        ? chipBtn("x", t("Hide") + " " + itemLabel, token.id === "title", () =>
+                                            move("hidden", Number.POSITIVE_INFINITY),
+                                          )
+                                        : null}
+                                    </View>
+                                  );
+                                })}
+                                {line === "hidden" && tokens.length === 0 ? (
+                                  <Text class="text-xs text-muted-foreground/70">{t("Drop an item here to hide it.")}</Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+                    <Text class="text-xs text-muted-foreground">
+                      {t("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")}
+                    </Text>
+                    <View class="gap-2">
+                      <Text class="text-xs text-muted-foreground">{t("Row height")}</Text>
+                      <View class="flex-row gap-2">
+                        {(["fit", "same"] as const).map((choice) => {
+                          const fixed = rowLayoutResolved().keepLines.length > 0;
+                          const picked = (choice === "same") === fixed;
+                          return (
+                            <Button
+                              class={`flex-1 flex-row items-center gap-3 rounded-lg border p-2.5 ${
+                                picked ? "border-primary/60 bg-accent/40" : "border-border"
+                              }`}
+                              accessibilityLabel={choice === "same" ? t("Same height") : t("Fit each thread")}
+                              onPress={() =>
+                                saveRowLayout(
+                                  setSidebarRowLineKept(
+                                    setSidebarRowLineKept(rowLayoutResolved(), "middle", choice === "same"),
+                                    "bottom",
+                                    choice === "same",
+                                  ),
+                                )
+                              }
+                            >
+                              <HeightSketch same={choice === "same"} />
+                              <View class="size-4 shrink-0 rounded-full border border-border items-center justify-center">
+                                {picked ? <View class="size-2 rounded-full bg-primary" /> : null}
+                              </View>
+                              <Text class="text-sm text-foreground">
+                                {choice === "same" ? t("Same height") : t("Fit each thread")}
+                              </Text>
+                            </Button>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  </View>
+                </SettingsModalDialog>
+              ) : null}
             </View>
           ) : section() === "projects" ? (
             renderProjects()
@@ -6750,6 +9724,718 @@ const renderProjects = () => {
           )}
         </View>
       </Scroll>
+      {actionFormOpen() ? (
+        <SettingsModalDialog
+          testID="action-editor-dialog"
+          title={actionEditId() === null ? t("Add action") : t("Edit action")}
+          description={t("Commands that run in this project's checkout.")}
+          width={560}
+          onClose={resetActionForm}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={resetActionForm}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={saveActionDraft}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <Input
+                value={actionNameDraft()}
+                onChange={(e) => {
+                  actionNameDraft.set(e.value);
+                  actionDraftError.set(null);
+                }}
+                accessibilityLabel={t("Name")}
+                placeholder={t("Name")}
+                class="w-full text-sm px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+              />
+            </View>
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Command")}</Text>
+              <Input
+                value={actionCmdDraft()}
+                onChange={(e) => {
+                  actionCmdDraft.set(e.value);
+                  actionDraftError.set(null);
+                }}
+                accessibilityLabel={t("Command")}
+                placeholder={t("Command")}
+                class="w-full text-xs font-mono px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+              />
+            </View>
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Icon")}</Text>
+              <View class="flex-row flex-wrap gap-1.5">
+                {ACTION_ICON_OPTIONS.map((opt) => (
+                  <Button
+                    class={`h-7 px-2.5 flex-row items-center gap-1.5 rounded-md border ${
+                      actionIconDraft() === opt.icon
+                        ? "border-primary bg-primary/10"
+                        : "border-border hover:bg-accent"
+                    }`}
+                    accessibilityLabel={t(opt.label)}
+                    onPress={() => actionIconDraft.set(opt.icon)}
+                  >
+                    <Icon name={PROJECT_ACTION_ICON_NAMES[opt.icon]} size={13} />
+                    <Text class="text-xs text-foreground">{t(opt.label)}</Text>
+                  </Button>
+                ))}
+              </View>
+            </View>
+            <View class="gap-2 pt-1">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-foreground">{t("Run on worktree create")}</Text>
+                <SettingsSwitch
+                  checked={actionSetupDraft()}
+                  label={t("Run on worktree create")}
+                  onChange={(v) => {
+                    actionSetupDraft.set(v);
+                    if (!v) actionWaitDraft.set(false);
+                  }}
+                />
+              </View>
+              {actionSetupDraft() ? (
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-xs text-foreground">{t("Wait for setup")}</Text>
+                  <SettingsSwitch
+                    checked={actionWaitDraft()}
+                    label={t("Wait for setup")}
+                    onChange={(v) => actionWaitDraft.set(v)}
+                  />
+                </View>
+              ) : null}
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-foreground">{t("Run on settle")}</Text>
+                <SettingsSwitch
+                  checked={actionSettleRunDraft()}
+                  label={t("Run on settle")}
+                  onChange={(v) => actionSettleRunDraft.set(v)}
+                />
+              </View>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-foreground">{t("Stop on settle")}</Text>
+                <SettingsSwitch
+                  checked={actionSettleStopDraft()}
+                  label={t("Stop on settle")}
+                  onChange={(v) => actionSettleStopDraft.set(v)}
+                />
+              </View>
+            </View>
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Preview URL")}</Text>
+              <Input
+                value={actionPreviewUrlDraft()}
+                onChange={(e) => actionPreviewUrlDraft.set(e.value)}
+                accessibilityLabel={t("Preview URL")}
+                placeholder="http://localhost:3000"
+                class="w-full text-xs font-mono px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+              />
+            </View>
+            {actionPreviewUrlDraft().trim().length > 0 ? (
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-foreground">{t("Auto-open preview")}</Text>
+                <SettingsSwitch
+                  checked={actionAutoPreviewDraft()}
+                  label={t("Auto-open preview")}
+                  onChange={(v) => actionAutoPreviewDraft.set(v)}
+                />
+              </View>
+            ) : null}
+            <View class="gap-1.5">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Shortcut")}</Text>
+              <Input
+                value={actionShortcutDraft()}
+                onChange={(e) => actionShortcutDraft.set(e.value)}
+                accessibilityLabel={t("Shortcut")}
+                placeholder="mod+shift+r"
+                class="w-full text-xs font-mono px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+              />
+            </View>
+            {actionDraftError() ? (
+              <Text class="text-xs text-red-500">{actionDraftError()}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {mcpFormOpen() ? (
+        <SettingsModalDialog
+          testID="mcp-editor-dialog"
+          title={mcpEditingKey() ? t("Edit server") : t("Add server")}
+          width={560}
+          onClose={() => {
+            mcpFormOpen.set(false);
+            mcpEditingKey.set(null);
+          }}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => {
+                  mcpFormOpen.set(false);
+                  mcpEditingKey.set(null);
+                }}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => void saveMcpForm()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            {!mcpEditingKey() ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Agent")}</Text>
+                <MiniSelect
+                  value={mcpFormSource()}
+                  options={listMcpSources().map((d) => ({ value: d.id, label: d.label }))}
+                  accessibilityLabel={t("Agent")}
+                  onChange={(v) => mcpFormSource.set(v)}
+                />
+              </View>
+            ) : null}
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Server name")}</Text>
+              <Input
+                value={mcpFormName()}
+                onChange={(e) => mcpFormName.set(e.value)}
+                accessibilityLabel={t("Server name")}
+                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Transport")}</Text>
+              <MiniSelect
+                value={mcpFormTransport()}
+                options={[
+                  { value: "stdio", label: t("Stdio") },
+                  { value: "http", label: t("HTTP") },
+                ]}
+                accessibilityLabel={t("Transport")}
+                onChange={(v) => mcpFormTransport.set(v === "http" ? "http" : "stdio")}
+              />
+            </View>
+            {mcpFormTransport() === "stdio" ? (
+              <View class="gap-2">
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Command")}</Text>
+                  <Input
+                    value={mcpFormCommand()}
+                    onChange={(e) => mcpFormCommand.set(e.value)}
+                    accessibilityLabel={t("Command")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Arguments")}</Text>
+                  <Input
+                    value={mcpFormArgs()}
+                    onChange={(e) => mcpFormArgs.set(e.value)}
+                    placeholder="-y @upstash/context7-mcp"
+                    accessibilityLabel={t("Arguments")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+                <Text class="text-xs text-muted-foreground">{t("Environment variables")}</Text>
+                {kvRows(mcpFormEnv(), mcpFormEnv.set, t("Environment variables"))}
+              </View>
+            ) : (
+              <View class="gap-2">
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("URL")}</Text>
+                  <Input
+                    value={mcpFormUrl()}
+                    onChange={(e) => mcpFormUrl.set(e.value)}
+                    placeholder="https://example.com/mcp"
+                    accessibilityLabel={t("URL")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+                <Text class="text-xs text-muted-foreground">{t("Headers")}</Text>
+                {kvRows(mcpFormHeaders(), mcpFormHeaders.set, t("Headers"))}
+              </View>
+            )}
+            <View class="flex-row items-center gap-2">
+              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
+              <SettingsSwitch
+                checked={mcpFormEnabled()}
+                label={t("Enabled")}
+                onChange={(v) => mcpFormEnabled.set(v)}
+              />
+            </View>
+            {mcpFormError() ? (
+              <Text class="text-xs" style={{ color: "#dc2626" }}>
+                {mcpFormError()}
+              </Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {secretPanelOpen() ? (
+        <SettingsModalDialog
+          testID="secret-editor-dialog"
+          title={secretEditId() ? t("Edit provider") : t("Add provider")}
+          width={460}
+          onClose={() => secretPanelOpen.set(false)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => secretPanelOpen.set(false)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => saveSecretPanel()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={secretNameDraft()}
+                onChange={(v) => secretNameDraft.set(v)}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Account")}</Text>
+              <DraftInput
+                value={secretAccountDraft()}
+                onChange={(v) => secretAccountDraft.set(v)}
+                placeholder="my-account"
+                accessibilityLabel={t("Account")}
+              />
+            </View>
+            {secretError() ? (
+              <Text class="text-xs text-red-600">{secretError()}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {deviceEdit() !== null ? (
+        <SettingsModalDialog
+          testID="device-editor-dialog"
+          title={deviceEdit()?.id ? t("Edit host") : t("Add host")}
+          width={480}
+          onClose={() => deviceEdit.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => deviceEdit.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save")}
+                onPress={() => saveDeviceEditor()}
+              >
+                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
+              <DraftInput
+                value={devLabel()}
+                onChange={(v) => devLabel.set(v)}
+                accessibilityLabel={t("Name")}
+              />
+            </View>
+            {deviceEdit()?.kind === "ssh" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Target")}</Text>
+                  <DraftInput
+                    value={devTarget()}
+                    onChange={(v) => devTarget.set(v)}
+                    placeholder={t("user@host or SSH alias")}
+                    accessibilityLabel={t("Target")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Identity file")}</Text>
+                  <DraftInput
+                    value={devIdentityFile()}
+                    onChange={(v) => devIdentityFile.set(v)}
+                    placeholder={t("SSH config default")}
+                    accessibilityLabel={t("Identity file")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Port")}</Text>
+                  <DraftInput
+                    value={devPort()}
+                    onChange={(v) => devPort.set(v)}
+                    placeholder={t("Default")}
+                    accessibilityLabel={t("Port")}
+                  />
+                </View>
+              </>
+            ) : null}
+            {deviceEdit()?.kind === "eas" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("App ID")}</Text>
+                  <DraftInput
+                    value={devAppId()}
+                    onChange={(v) => devAppId.set(v)}
+                    accessibilityLabel={t("App ID")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Access token")}</Text>
+                  <DraftInput
+                    value={devAccessToken()}
+                    onChange={(v) => devAccessToken.set(v)}
+                    accessibilityLabel={t("Access token")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("Max session minutes")}
+                  </Text>
+                  <DraftInput
+                    value={devMaxSession()}
+                    onChange={(v) => devMaxSession.set(v)}
+                    accessibilityLabel={t("Max session minutes")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Idle minutes")}</Text>
+                  <DraftInput
+                    value={devIdle()}
+                    onChange={(v) => devIdle.set(v)}
+                    accessibilityLabel={t("Idle minutes")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("Max concurrent sessions")}
+                  </Text>
+                  <DraftInput
+                    value={devMaxConcurrent()}
+                    onChange={(v) => devMaxConcurrent.set(v)}
+                    accessibilityLabel={t("Max concurrent sessions")}
+                  />
+                </View>
+              </>
+            ) : null}
+            {deviceEdit()?.kind === "simlock" ? (
+              <>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Gateway URL")}</Text>
+                  <DraftInput
+                    value={devGatewayUrl()}
+                    onChange={(v) => devGatewayUrl.set(v)}
+                    placeholder="https://gateway.example.com:4700"
+                    accessibilityLabel={t("Gateway URL")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Agent token")}</Text>
+                  <DraftInput
+                    value={devAgentToken()}
+                    onChange={(v) => devAgentToken.set(v)}
+                    accessibilityLabel={t("Agent token")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Max leases")}</Text>
+                  <DraftInput
+                    value={devMaxLeases()}
+                    onChange={(v) => devMaxLeases.set(v)}
+                    accessibilityLabel={t("Max leases")}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("Max lease minutes")}
+                  </Text>
+                  <DraftInput
+                    value={devMaxLeaseMinutes()}
+                    onChange={(v) => devMaxLeaseMinutes.set(v)}
+                    accessibilityLabel={t("Max lease minutes")}
+                  />
+                </View>
+              </>
+            ) : null}
+            {deviceError() ? (
+              <Text class="text-xs text-red-600">{deviceError()}</Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
+      {taskFormOpen() ? (
+        <SettingsModalDialog
+          testID="task-editor-dialog"
+          title={editingTaskId() ? t("Edit task") : t("New task")}
+          width={560}
+          onClose={() => {
+            taskFormOpen.set(false);
+            editingTaskId.set(null);
+          }}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => {
+                  taskFormOpen.set(false);
+                  editingTaskId.set(null);
+                }}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={editingTaskId() ? t("Save task") : t("Create task")}
+                onPress={() => saveTaskForm()}
+              >
+                <Text class="text-sm text-primary-foreground">
+                  {editingTaskId() ? t("Save task") : t("Create task")}
+                </Text>
+              </Button>
+            </>
+          }
+        >
+          <>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Title")}</Text>
+              <Input
+                value={fTitle()}
+                onChange={(e) => fTitle.set(e.value)}
+                accessibilityLabel={t("Title")}
+                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Prompt")}</Text>
+              <Input
+                value={fPrompt()}
+                onChange={(e) => fPrompt.set(e.value)}
+                accessibilityLabel={t("Prompt")}
+                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Schedule type")}</Text>
+              <MiniSelect
+                value={fKind()}
+                options={[
+                  { value: "interval", label: t("Interval") },
+                  { value: "fixed_time", label: t("Fixed time") },
+                  { value: "once", label: t("Once") },
+                ]}
+                accessibilityLabel={t("Schedule type")}
+                onChange={(v) =>
+                  fKind.set(v === "fixed_time" || v === "once" ? v : "interval")
+                }
+              />
+            </View>
+            {fKind() === "interval" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-32 shrink-0 text-sm text-foreground">
+                  {t("Interval (minutes)")}
+                </Text>
+                <Input
+                  value={fIntervalMin()}
+                  onChange={(e) => fIntervalMin.set(e.value)}
+                  accessibilityLabel={t("Interval (minutes)")}
+                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                />
+              </View>
+            ) : null}
+            {fKind() === "fixed_time" ? (
+              <View class="gap-2">
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Time")}</Text>
+                  <Input
+                    value={fTime()}
+                    onChange={(e) => fTime.set(e.value)}
+                    placeholder="09:00"
+                    accessibilityLabel={t("Time")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">
+                    {t("Days to run")}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+                      <Button
+                        class={`h-7 px-2.5 items-center rounded-full border ${
+                          fWeekdays().includes(d)
+                            ? "border-primary bg-primary/10"
+                            : "border-border hover:bg-accent"
+                        }`}
+                        accessibilityLabel={weekdayLabel(d)}
+                        onPress={() =>
+                          fWeekdays.set(
+                            fWeekdays().includes(d)
+                              ? fWeekdays().filter((x) => x !== d)
+                              : [...fWeekdays(), d],
+                          )
+                        }
+                      >
+                        <Text class="text-xs text-foreground">{weekdayLabel(d)}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                </View>
+              </View>
+            ) : null}
+            {fKind() === "once" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Run at")}</Text>
+                <Input
+                  value={fOnce()}
+                  onChange={(e) => fOnce.set(e.value)}
+                  placeholder="2026-12-11T09:00"
+                  accessibilityLabel={t("Run at")}
+                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                />
+              </View>
+            ) : null}
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Project")}</Text>
+              <MiniSelect
+                value={fProject()}
+                options={props.projects.map((p) => ({ value: p.id, label: p.name }))}
+                accessibilityLabel={t("Project")}
+                onChange={(v) => fProject.set(v)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">
+                {t("Destination thread")}
+              </Text>
+              <MiniSelect
+                value={fThreadMode()}
+                options={[
+                  { value: "new_thread", label: t("New thread each run") },
+                  {
+                    value: "continue",
+                    label: t("One thread, continuing the conversation"),
+                  },
+                  {
+                    value: "fresh_session",
+                    label: t("One thread, fresh session each run"),
+                  },
+                ]}
+                accessibilityLabel={t("Destination thread")}
+                onChange={(v) =>
+                  fThreadMode.set(
+                    v === "continue" || v === "fresh_session" ? v : "new_thread",
+                  )
+                }
+              />
+            </View>
+            {fThreadMode() !== "new_thread" ? (
+              <View class="flex-row items-center gap-2">
+                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Thread")}</Text>
+                <MiniSelect
+                  value={fThreadId()}
+                  options={[
+                    { value: "", label: t("None (start a new thread)") },
+                    ...props.threads.map((x) => ({
+                      value: x.id,
+                      label: `${x.title} · ${props.projects.find((p) => p.id === x.projectId)?.name ?? ""}`,
+                    })),
+                  ]}
+                  accessibilityLabel={t("Thread")}
+                  onChange={(v) => fThreadId.set(v)}
+                />
+              </View>
+            ) : null}
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Workspace")}</Text>
+              <MiniSelect
+                value={fEnvMode()}
+                options={[
+                  { value: "local", label: t("Local") },
+                  { value: "worktree", label: t("Worktree") },
+                ]}
+                accessibilityLabel={t("Workspace")}
+                onChange={(v) => fEnvMode.set(v === "worktree" ? "worktree" : "local")}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Model")}</Text>
+              <ModelSelect
+                catalog={props.catalog}
+                value={fModel()}
+                noneLabel={t("App default")}
+                accessibilityLabel={t("Model")}
+                onChange={(sel) => fModel.set(sel)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">
+                {t("Default permissions")}
+              </Text>
+              <MiniSelect
+                value={fPermission()}
+                options={[
+                  { value: "__none", label: t("App default") },
+                  ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                    value: m,
+                    label: t(PERMISSION_MODE_LABELS[m]),
+                  })),
+                ]}
+                accessibilityLabel={t("Default permissions")}
+                onChange={(v) => fPermission.set(v)}
+              />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
+              <SettingsSwitch
+                checked={fEnabled()}
+                label={t("Enabled")}
+                onChange={(v) => fEnabled.set(v)}
+              />
+            </View>
+            {fError() ? (
+              <Text class="text-xs" style={{ color: "#dc2626" }}>
+                {fError()}
+              </Text>
+            ) : null}
+          </>
+        </SettingsModalDialog>
+      ) : null}
     </View>
   );
 }
@@ -6800,6 +10486,14 @@ function SettingsContentZh(props: SettingsContentProps) {
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
           onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
+          providerProbes={props.providerProbes}
+          onProviderProbesChange={props.onProviderProbesChange}
+          onRefreshCatalog={props.onRefreshCatalog}
+          favorites={props.favorites}
+          onToggleFavoriteModel={props.onToggleFavoriteModel}
+          usageSources={props.usageSources}
+          onUsageSourcesChange={props.onUsageSourcesChange}
+          onInstallRequest={props.onInstallRequest}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}
@@ -6868,6 +10562,14 @@ function SettingsContentEn(props: SettingsContentProps) {
           onOpenBotMemory={props.onOpenBotMemory}
           onConsumeBotTargets={props.onConsumeBotTargets}
           onRestoreAppearanceDefaults={props.onRestoreAppearanceDefaults}
+          providerProbes={props.providerProbes}
+          onProviderProbesChange={props.onProviderProbesChange}
+          onRefreshCatalog={props.onRefreshCatalog}
+          favorites={props.favorites}
+          onToggleFavoriteModel={props.onToggleFavoriteModel}
+          usageSources={props.usageSources}
+          onUsageSourcesChange={props.onUsageSourcesChange}
+          onInstallRequest={props.onInstallRequest}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
           onDeleteSecretProvider={props.onDeleteSecretProvider}

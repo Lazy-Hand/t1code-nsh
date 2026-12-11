@@ -279,6 +279,17 @@ const KIND_BINS: Record<string, string> = {
  * pi auth print-api-key). Instance env vars are exported in the login
  * shell script, mirroring the serve spawn wrapper.
  */
+/** Absolute candidate paths for a provider CLI (known install dirs). */
+export function providerBinaryCandidates(binName: string, home: string | null): string[] {
+  const dirs = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    ...(home ? [`${home}/.local/bin`, `${home}/.bun/bin`, `${home}/.opencode/bin`, `${home}/bin`] : []),
+  ];
+  return dirs.map((d) => `${d}/${binName}`);
+}
+
 export async function probeProviderBinary(
   kind: string,
   executable: string,
@@ -293,43 +304,76 @@ export async function probeProviderBinary(
   const binName = KIND_BINS[kind] ?? executable.trim();
   if (!binName) return probe;
   const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
-  const home = safeHomedir();
   let path: string | null = null;
   if (binName.includes("/")) {
     const ok = await runQuiet(
       "/bin/zsh",
-      ["-c", `[ -x ${q(binName)} ] && echo ${q(binName)}`],
+      ["-c", `[ -x ${q(binName)} ] && echo ${q(binName)}; true`],
       4000,
     );
     if (ok?.includes(binName)) path = binName;
-  } else {
+  } else if (/^[A-Za-z0-9._+-]+$/.test(binName)) {
+    // $HOME is expanded by zsh itself (it repopulates HOME from the
+    // passwd entry even when the app environment lacks it), unlike an
+    // interpolated homedir(). Scripts end with `true` so a missing
+    // binary (non-zero test) never discards captured stdout.
     const dirs = [
+      "$HOME/.local/bin",
+      "$HOME/.bun/bin",
+      "$HOME/.opencode/bin",
+      "$HOME/bin",
       "/opt/homebrew/bin",
       "/usr/local/bin",
-      ...(home ? [`${home}/.local/bin`, `${home}/.opencode/bin`, `${home}/.bun/bin`] : []),
+      "/usr/bin",
     ];
-    const script = dirs
-      .map((d) => `[ -x ${q(`${d}/${binName}`)} ] && echo ${q(`${d}/${binName}`)}`)
-      .join("; ");
+    const script =
+      dirs.map((d) => `[ -x "${d}/${binName}" ] && echo "${d}/${binName}"`).join("; ") +
+      "; true";
     const fromKnown = await runQuiet("/bin/zsh", ["-c", script], 4000);
-    path =
-      fromKnown
-        ?.split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`))
-        .pop() ?? null;
+    const lines = (fromKnown ?? "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`));
+    path = lines.pop() ?? null;
     if (!path) {
-      const fromLogin = await runQuiet(
-        "/bin/zsh",
-        ["-ilc", `command -v ${binName}`],
-        10000,
-      );
-      path =
-        fromLogin
-          ?.split("\n")
+      // Login+interactive shell (user PATH lives in .zshrc); whence -p
+      // resolves aliases (e.g. `agy` prints bare via command -v).
+      for (const flags of ["-ilc", "-lc"]) {
+        const fromLogin = await runQuiet(
+          "/bin/zsh",
+          [flags, `command -v ${binName}; whence -p ${binName}; true`],
+          10000,
+        );
+        const found = (fromLogin ?? "")
+          .split("\n")
           .map((l) => l.trim())
-          .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`))
-          .pop() ?? null;
+          .filter((l) => l.startsWith("/") && l.endsWith(`/${binName}`));
+        if (found.length) {
+          path = found[found.length - 1];
+          break;
+        }
+      }
+    }
+    if (!path) {
+      // Last resort: actually run `--version` at each candidate path.
+      // Stat-based discovery can fail under the app sandbox even when
+      // exec works (the serve spawn proves exec does), so a version
+      // banner from the binary itself is the ground truth.
+      for (const candidate of providerBinaryCandidates(binName, safeHomedir())) {
+        const out = await runQuiet(
+          "/bin/zsh",
+          ["-c", `exec ${q(candidate)} --version`],
+          8000,
+        );
+        if (out && /\d+\.\d+\.\d+/.exec(out)) {
+          path = candidate;
+          break;
+        }
+        if (out && out.trim().length > 0 && !out.includes("no such file")) {
+          path = candidate;
+          break;
+        }
+      }
     }
   }
   if (!path) return probe;
@@ -385,6 +429,76 @@ export async function probeProviderBinary(
   // stable auth-status command wired; status shows Enabled/Not installed).
   return probe;
 }
+
+/** Port of getProviderVersionLabel (original providerStatus.ts). */
+export function getProviderVersionLabel(version: string | null | undefined): string | null {
+  if (!version) return null;
+  const antigravity = /^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$/.exec(version);
+  if (antigravity) {
+    const [, year, month, day, candidate] = antigravity;
+    return `${year}-${month}-${day}${candidate ? ` ${candidate}` : ""}`;
+  }
+  return /^\d/.test(version) ? `v${version}` : version;
+}
+
+export type ProviderStatusKey = "disabled" | "error" | "neutral" | "ready" | "warning";
+
+/**
+ * Port of getProviderSummary (original providerStatus.ts) over an NSH
+ * probe result: headline + optional detail + status dot key.
+ */
+export function summarizeProviderStatus(
+  inst: { enabled: boolean; driver: string },
+  pr: ProviderProbe | null | undefined,
+): { key: ProviderStatusKey; headline: string; detail: string | null } {
+  if (!inst.enabled) {
+    return {
+      key: "disabled",
+      headline: t("Disabled"),
+      detail:
+        pr && !pr.path
+          ? t("CLI not detected on PATH.")
+          : t("This provider is installed but disabled for new sessions in T3 Code."),
+    };
+  }
+  if (!pr) {
+    return {
+      key: "warning",
+      headline: t("Checking provider status"),
+      detail: t("Probing the CLI on this device."),
+    };
+  }
+  if (!pr.path) {
+    return { key: "error", headline: t("Not found"), detail: t("CLI not detected on PATH.") };
+  }
+  const authLabel =
+    pr.authDetail === "customEndpoint"
+      ? t("Custom API endpoint")
+      : (pr.authDetail ?? null);
+  if (pr.authenticated === false) {
+    return {
+      key: "warning",
+      headline: authLabel
+        ? t("Not authenticated · %{method}", { method: authLabel })
+        : t("Not authenticated"),
+      detail: null,
+    };
+  }
+  if (inst.driver === "antigravity" && pr.authenticated === null) {
+    return { key: "neutral", headline: t("Installed · Sign-in not checked"), detail: null };
+  }
+  if (pr.authenticated === true) {
+    return {
+      key: "ready",
+      headline: authLabel
+        ? t("Authenticated · %{method}", { method: authLabel })
+        : t("Authenticated"),
+      detail: null,
+    };
+  }
+  return { key: "ready", headline: t("Available"), detail: null };
+}
+
 
 // Pi provider transport (packages/provider-pi rpc.ts protocol): one
 // long-lived `pi --mode rpc` child per thread over a login-shell wrapper
@@ -932,15 +1046,24 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
     const isoData = isolatedDataDir();
     const home = safeHomedir();
     const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
-    const copyAuth = home
-      ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
-      : "";
     const pidFile = `${isoData}/opencode.pid`;
     const killStale = `[ -f ${q(pidFile)} ] && kill $(cat ${q(pidFile)}) 2>/dev/null && /bin/sleep 1; `;
+    // OpenCode v2 stores provider auth & connections in ~/.local/share/opencode/opencode.db
+    // (there is no auth.json); overriding XDG_DATA_HOME to an empty isolated dir blinds v2
+    // to connected providers and drops the catalog to only free built-in models. Only isolate
+    // XDG_DATA_HOME for legacy 1.x binaries that cannot read a v2 DB.
+    const v2 = isServerV2();
+    const copyAuth =
+      !v2 && home
+        ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
+        : "";
+    const envExport = v2
+      ? `export OPENCODE_SERVER_PASSWORD=${q(servePassword)}`
+      : `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}`;
     const serveScript =
       `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
       `echo $$ > ${q(pidFile)}; ` +
-      `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}; exec ${q(binary)} serve --hostname 127.0.0.1 --port 0 --print-logs`;
+      `${envExport}; exec ${q(binary)} serve --hostname 127.0.0.1 --port 0 --print-logs`;
     serverChild = spawn("/bin/zsh", ["-c", serveScript], { lines: true });
     // Capture serve output so a startup crash (e.g. an incompatible
     // opencode data DB) surfaces its own message instead of a bare
@@ -4468,6 +4591,65 @@ export async function openInEditor(app: string, path: string): Promise<boolean> 
   }
 }
 
+const UPDATE_COMMANDS: Record<string, string> = {
+  opencode: "upgrade",
+  claudeAgent: "update",
+  claude: "update",
+  pi: "update",
+};
+
+/** Run a provider CLI's self-update (original "Update all" action). */
+export async function updateProviderCli(
+  driver: string,
+  executable: string,
+  env: { name: string; value: string }[],
+): Promise<boolean> {
+  const cmd = UPDATE_COMMANDS[driver];
+  if (!cmd) return false;
+  const pr = await probeProviderBinary(driver, executable, env);
+  if (!pr.path) return false;
+  const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
+  const envPrefix = env
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => `export ${e.name}=${q(e.value)}; `)
+    .join("");
+  const out = await runQuiet("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(pr.path)} ${cmd}`], 180000);
+  return out !== null;
+}
+
+export interface AcpRegistryAgent {
+  id: string;
+  name: string;
+  description: string;
+}
+
+let acpRegistryCache: AcpRegistryAgent[] | null = null;
+
+/** Fetch the ACP registry agent list (original Add-provider dialog data). */
+export async function fetchAcpRegistry(): Promise<AcpRegistryAgent[]> {
+  if (acpRegistryCache) return acpRegistryCache;
+  const out = await runQuiet(
+    "/bin/zsh",
+    ["-c", "curl -fsSL https://agentclientprotocol.com/registry/v1/latest.json"],
+    20000,
+  );
+  if (!out) return [];
+  try {
+    const root = JSON.parse(out) as Record<string, unknown>;
+    const arr = Array.isArray(root.agents) ? root.agents : [];
+    acpRegistryCache = arr.flatMap((a) => {
+      const r = (typeof a === "object" && a !== null ? a : {}) as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      const name = typeof r.name === "string" && r.name.trim() ? r.name.trim() : id;
+      if (!id) return [];
+      return [{ id, name, description: typeof r.description === "string" ? r.description : "" }];
+    }).slice(0, 300);
+    return acpRegistryCache;
+  } catch {
+    return [];
+  }
+}
+
 export function stopSpeaking(): void {
   try {
     sayChild?.kill();
@@ -5118,6 +5300,50 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
 
 export const CATALOG_STORAGE_KEY = "t1code-nsh.catalog.v1";
 
+export interface CatalogProviderInstanceFilter {
+  id?: string;
+  driver: string;
+  enabled?: boolean;
+  agentId?: string;
+  customModels?: { slug: string; name?: string }[];
+  hiddenModels?: string[];
+}
+
+/**
+ * Whether a catalog provider belongs to an added (present + enabled)
+ * provider instance, mirroring the original picker which lists only
+ * configured instance entries (isProviderInstancePickerVisible =
+ * enabled). OpenCode sub-providers (anthropic/openai/...) are served
+ * by the OpenCode instance; stdio/ACP ids map to their drivers.
+ * Replay always counts as visible here; callers hide it when real
+ * providers exist. Undefined instances = no filtering (legacy callers).
+ */
+export function catalogProviderVisible(
+  providerId: string,
+  instances: CatalogProviderInstanceFilter[] | undefined,
+): boolean {
+  if (!instances) return true;
+  if (providerId === REPLAY_PROVIDER.id) return true;
+  const enabled = instances.filter((i) => i.enabled !== false);
+  if (providerId.startsWith("acp:")) {
+    const agentId = providerId.slice(4);
+    return enabled.some(
+      (i) => i.driver === "acpRegistry" && (i.agentId === agentId || i.id === agentId),
+    );
+  }
+  if (providerId === "claudeAgent") {
+    return enabled.some((i) => i.driver === "claudeAgent" || i.driver === "claude");
+  }
+  if (providerId === "custom") {
+    return enabled.some((i) => i.driver === "custom");
+  }
+  if (["codex", "pi", "fx", "kiro", "antigravity"].includes(providerId)) {
+    return enabled.some((i) => i.driver === providerId);
+  }
+  if (enabled.some((i) => i.driver === "opencode")) return true;
+  return enabled.some((i) => i.id === providerId);
+}
+
 /** Append the synthetic Replay provider (dedupe by id). */
 export function withReplayProvider(catalog: ModelCatalog): ModelCatalog {
   return {
@@ -5271,16 +5497,47 @@ export async function fetchModelCatalog(opts?: {
     if (!availabilityNow.ok) throw new Error(availabilityNow.reason);
     let catalog: ModelCatalog;
     if (isServerV2()) {
-      // The v2 model catalog populates asynchronously after serve
-      // startup (models-dev refresh); an empty list right after boot
-      // is transient, so retry briefly before giving up. Provider
-      // display names are cosmetic (id is used), so no extra fetch.
+      // Mirrors t1-code settleOpenCode2Catalog (provider-opencode status.ts:571-591):
+      // a cold OpenCode v2 server first returns an unsettled pre-auth snapshot
+      // (e.g. 87 models under only `opencode` with activation="auto") for ~3-5s
+      // until auth/provider plugins finish activating (settling to connected
+      // providers like opencode + opencode-go = 33 models). Wait until provider
+      // activation settles (or up to 10s), then require two agreeing reads.
+      const fingerprint = (list: ProviderEntry[]) =>
+        list
+          .flatMap((p) => p.models.map((m) => `${p.id}/${m.id}`))
+          .sort()
+          .join("\n");
+      const providersActivating = async (list: ProviderEntry[]): Promise<boolean> => {
+        if (!(list.length === 1 && list[0].id === "opencode" && list[0].models.length > 30)) {
+          return false;
+        }
+        try {
+          const prov = asRecord(await fetchJson("/api/provider"));
+          const arr = Array.isArray(prov?.data) ? prov.data : [];
+          return !arr.some((p) => asRecord(p)?.activation === "enabled");
+        } catch {
+          return false;
+        }
+      };
       let v2Providers = parseV2ModelList(await fetchJson("/api/model"));
       for (let attempt = 0; attempt < 20 && !v2Providers.length; attempt++) {
-        await delay(1000);
+        await delay(500);
         v2Providers = parseV2ModelList(await fetchJson("/api/model"));
       }
       if (!v2Providers.length) throw new Error("v2 model list is empty");
+      let prevFp = fingerprint(v2Providers);
+      for (let settle = 0; settle < 20; settle++) {
+        const stillCold = await providersActivating(v2Providers);
+        await delay(500);
+        const next = parseV2ModelList(await fetchJson("/api/model"));
+        if (next.length) {
+          const nextFp = fingerprint(next);
+          v2Providers = next;
+          if (!stillCold && nextFp === prevFp) break;
+          prevFp = nextFp;
+        }
+      }
       const v2Defaults: Record<string, string> = {};
       try {
         const def = asRecord(asRecord(await fetchJson("/api/model/default"))?.data);

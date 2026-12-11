@@ -1,10 +1,18 @@
-import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View } from "nsh";
+import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { homedir } from "os";
+import {
+  resolveSidebarRowLayout,
+  resolveSidebarRowLines,
+  type SidebarRowLayout,
+  type SidebarRowToken,
+  type StoredSidebarRowLayout,
+} from "./sidebarRowLayout";
 import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
-import type { Project, Thread } from "./data";
-import { Icon } from "./Icon";
+import { projectMonogramStyle, type Project, type Thread } from "./data";
+import { brandIconName, Icon } from "./Icon";
 import { t } from "./i18n";
 
 function IconButton(props: {
@@ -26,13 +34,19 @@ function IconButton(props: {
 
 // Plain functions (not JSX components) so list rows re-execute when the
 // parent re-renders — nested component instances are reused by position.
-function renderProjectBadge(project: Project) {
+function renderProjectBadge(project: Project, scheme: "light" | "dark") {
+  const mono = projectMonogramStyle(project.name, scheme);
   return (
     <View
       class="size-4 items-center justify-center rounded-[4px] shrink-0"
-      style={{ backgroundColor: project.badgeColor }}
+      style={{ backgroundColor: mono.bg }}
     >
-      <Text class="text-[9px] font-bold text-white">{project.initials}</Text>
+      <Text
+        class="font-mono text-[9px] font-bold leading-none"
+        style={{ color: mono.fg }}
+      >
+        {mono.text}
+      </Text>
     </View>
   );
 }
@@ -84,6 +98,192 @@ function envTint(mode: string, isDev: boolean): string | undefined {
   }
   if (mode === "nightly-artwork") return "rgba(124,58,237,0.12)";
   return undefined;
+}
+
+
+const MACHINE_NAME = homedir().split("/").filter(Boolean).pop() ?? "This machine";
+
+/**
+ * Token-driven sidebar thread-row lines (sidebarRowLayout.ts): renders the
+ * visible top/middle/bottom lines for one thread. Plain function like
+ * renderThreadRow so rows re-execute when the parent re-renders; the
+ * settings layout preview reuses it with sample threads.
+ */
+export function SidebarRowLines(props: {
+  thread: Thread;
+  project: Project;
+  layout: SidebarRowLayout;
+  scheme: "light" | "dark";
+  selected?: boolean;
+  hasDraft?: boolean;
+  jumpIndex?: number;
+  renderEditor?: () => JSX.Element;
+}) {
+  const thread = props.thread;
+  const project = props.project;
+  const secondary = token("secondary-label");
+  const statusRight = renderStatusRight(thread);
+  const emphasized =
+    Boolean(props.selected) ||
+    thread.status !== "idle" ||
+    Boolean(thread.unread) ||
+    Boolean(thread.wokeAt);
+  const brandName = brandIconName(thread.model?.split("/")[0] ?? "opencode");
+  const hasContent = (token: SidebarRowToken): boolean => {
+    switch (token.id) {
+      case "environment":
+        return Boolean(MACHINE_NAME);
+      case "branch":
+        return Boolean(thread.branch);
+      case "pullRequest":
+        return (thread.prs?.length ?? 0) > 0;
+      case "time":
+        return Boolean(thread.updatedAt) || statusRight !== null;
+      case "terminals":
+      case "issues":
+      case "subagents":
+        // NSH threads carry no terminal/subagent/issue counts.
+        return false;
+      default:
+        return true;
+    }
+  };
+  const renderToken = (token: SidebarRowToken) => {
+    switch (token.id) {
+      case "spacer":
+        return <View class="flex-1" />;
+      case "projectIcon":
+        return renderProjectBadge(project, props.scheme);
+      case "projectName":
+        return (
+          <Text class="flex-1 text-xs" style={{ color: secondary, numberOfLines: 1 }}>
+            {project.name}
+          </Text>
+        );
+      case "title":
+        if (props.renderEditor) return props.renderEditor();
+        return (
+          <Text
+            class={`text-sm leading-5 ${
+              emphasized ? "font-medium text-foreground" : "font-normal text-foreground/75"
+            } ${token.form === "truncate" ? "flex-1 min-w-0" : "flex-1"}`}
+            style={token.form === "truncate" ? { numberOfLines: 1 } : undefined}
+          >
+            {thread.title}
+          </Text>
+        );
+      case "environment":
+        return token.form === "compact" ? (
+          <View tooltip={MACHINE_NAME} class="shrink-0">
+            <Icon name="laptop" size={12} color={secondary} />
+          </View>
+        ) : (
+          <View class="flex-row items-center gap-1 shrink-0" tooltip={MACHINE_NAME}>
+            <Icon name="laptop" size={12} color={secondary} />
+            <Text class="text-xs" style={{ color: secondary, numberOfLines: 1 }}>
+              {MACHINE_NAME}
+            </Text>
+          </View>
+        );
+      case "branch":
+        return token.form === "compact" ? (
+          <View tooltip={thread.branch} class="shrink-0">
+            <Icon name="git-branch" size={12} color={secondary} />
+          </View>
+        ) : (
+          <View class="flex-row items-center gap-1 min-w-0">
+            <Icon name="git-branch" size={12} color={secondary} />
+            <Text class="text-xs" style={{ color: secondary, numberOfLines: 1 }}>
+              {thread.branch}
+            </Text>
+          </View>
+        );
+      case "pullRequest":
+        return (thread.prs?.length ?? 0) > 0 ? (
+          <View tooltip={thread.prs![0]} class="shrink-0">
+            <Icon name="git-pull-request" size={12} color="#7c3aed" />
+          </View>
+        ) : null;
+      case "agents":
+        return brandName ? (
+          <View class="opacity-60 shrink-0">
+            <Icon name={brandName} size={13} scheme={props.scheme} />
+          </View>
+        ) : (
+          <View class="shrink-0">
+            <Icon
+              name="asterisk"
+              size={13}
+              color={thread.status === "running" ? "#c2410c" : "#8e8e93"}
+            />
+          </View>
+        );
+      case "time":
+        return statusRight ?? (
+          <Text class="shrink-0 tabular-nums text-xs" style={{ color: secondary }}>
+            {thread.updatedAt}
+          </Text>
+        );
+      default:
+        return null;
+    }
+  };
+  const layout = props.layout;
+  const titleLine =
+    (["top", "middle", "bottom"] as const).find((line) =>
+      layout[line].some((t) => t.id === "title"),
+    ) ?? "middle";
+  const lines = resolveSidebarRowLines({
+    lines: { top: layout.top, middle: layout.middle, bottom: layout.bottom },
+    titleLine,
+    keepLines: layout.keepLines,
+    hasContent,
+  });
+  const timeVisible = (["top", "middle", "bottom"] as const).some((line) =>
+    lines[line]?.some((t) => t.id === "time"),
+  );
+  const jumpHint =
+    props.jumpIndex != null && props.jumpIndex >= 0 && props.jumpIndex < 9 ? (
+      <Text class="text-[10px] text-muted-foreground shrink-0">
+        {keymap.label("mod+" + String(props.jumpIndex + 1))}
+      </Text>
+    ) : null;
+  const lineClass = (line: "top" | "middle" | "bottom") =>
+    line === "top"
+      ? "flex-row items-center gap-1.5 h-5"
+      : line === "bottom"
+        ? "flex-row items-center gap-1.5 mt-0.5 min-h-4 text-xs"
+        : "flex-row items-center gap-1.5";
+  return (
+    <View class="gap-0.5">
+      {lines.top ? (
+        <View class={lineClass("top")}>
+          {lines.top.map((token) => renderToken(token))}
+          {props.hasDraft ? (
+            <View tooltip={t("Unsent draft")} class="shrink-0">
+              <Icon name="square-pen" size={12} color={secondary} />
+            </View>
+          ) : null}
+          {thread.pinned ? (
+            <Icon name="star" size={12} color={secondary} />
+          ) : null}
+          {!timeVisible && statusRight ? statusRight : null}
+        </View>
+      ) : null}
+      {lines.middle ? (
+        <View class={lineClass("middle")}>
+          {lines.middle.map((token) => renderToken(token))}
+          {!lines.bottom ? jumpHint : null}
+        </View>
+      ) : null}
+      {lines.bottom ? (
+        <View class={lineClass("bottom")}>
+          {lines.bottom.map((token) => renderToken(token))}
+          {jumpHint}
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 export type SidebarBlock =
@@ -165,12 +365,21 @@ export function Sidebar(props: {
   onDeleteBot: (slug: string) => void;
   envMode: string;
   groupingMode: string;
+  rowLayout?: StoredSidebarRowLayout;
   envIsDev: boolean;
   envVersion?: string;
+  scheme?: "light" | "dark";
 }) {
   const query = signal("");
+  const searchHistory = signal<string[]>([]);
+  const scopedProjectId = signal<string | null>(null);
   const projectOf = (id: string) =>
     props.projects.find((p) => p.id === id) ?? props.projects[0];
+  const recordSearch = (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    searchHistory.set([q, ...searchHistory().filter((x) => x !== q)].slice(0, 8));
+  };
   // Flat card list in both grouping modes: project folder headers only
   // exist in the original's boring-sidebar mode (boringSidebarEnabled,
   // default false — contracts settings.ts), which NSH does not implement;
@@ -182,17 +391,19 @@ export function Sidebar(props: {
   const settledOpen = signal(false);
   const snoozedOpen = signal(false);
   const workingOpen = signal(true);
-  const botsOpen = signal(true);
+  const botsOpen = signal(false);
   const collapsedBotSlugs = signal<string[]>([]);
   const filteredThreads = (): Thread[] => {
     const q = query().trim().toLowerCase();
+    const scope = scopedProjectId();
     const list = props.threads.filter(
       (th) =>
         !th.botSlug &&
+        (!scope || th.projectId === scope) &&
         (!q ||
-        th.title.toLowerCase().includes(q) ||
-        projectOf(th.projectId).name.toLowerCase().includes(q) ||
-        th.messages.some((m) => m.text.toLowerCase().includes(q))),
+          th.title.toLowerCase().includes(q) ||
+          projectOf(th.projectId).name.toLowerCase().includes(q) ||
+          th.messages.some((m) => m.text.toLowerCase().includes(q))),
     );
     return props.groupsEnabled ? list : list.map((t) => ({ ...t, group: undefined }));
   };
@@ -391,85 +602,46 @@ export function Sidebar(props: {
         <Text>{t("Back")}</Text>
       </View>
     );
+    const emphasized =
+      selected || thread.status !== "idle" || Boolean(thread.unread) || Boolean(thread.wokeAt);
+    const activeScheme = props.scheme ?? colorScheme();
     const rowView = (
       <View
-        class={`rounded-md px-2.5 py-2 border border-transparent ${
-          selected ? "bg-sidebar-row-active" : "hover:bg-sidebar-row-hover"
+        class={`rounded-md px-2.5 py-2 border ${
+          selected
+            ? activeScheme === "light"
+              ? "bg-sidebar-row-active border-sidebar-border/70"
+              : "bg-sidebar-row-active border-transparent"
+            : "border-transparent hover:bg-sidebar-row-hover"
         }`}
-        style={
-          selected && colorScheme() === "light"
-            ? { boxShadow: `inset 0 0 0 1px ${token("sidebar-border")}` }
-            : undefined
-        }
         onPress={() => props.onSelect(thread.id)}
       >
-        <View class="gap-1">
-          <View class="flex-row items-center gap-1.5 h-5">
-            {renderProjectBadge(project)}
-            <Text class="flex-1 text-xs" style={{ color: token("secondary-label") }}>
-              {project.name}
-            </Text>
-            {hasDraft ? (
-              <View tooltip={t("Unsent draft")}>
-                <Icon name="square-pen" size={12} color={token("secondary-label")} />
-              </View>
-            ) : null}
-            {thread.pinned ? (
-              <Icon name="star" size={12} color={token("secondary-label")} />
-            ) : null}
-            {renderStatusRight(thread)}
-          </View>
-          {editing ? (
-            <View class="flex-row items-center gap-1">
-              <Input
-                value={renameDraft()}
-                onChange={(e) => renameDraft.set(e.value)}
-                onSubmit={() => commitRename(thread)}
-                accessibilityLabel={t("Thread title")}
-                class="flex-1 h-7 text-sm px-1.5 border border-border rounded-md bg-background"
-              />
-              {opButton("check", t("Rename"), undefined, () => commitRename(thread))}
-              {opButton("x", t("Cancel"), undefined, () => editingId.set(null))}
-            </View>
-          ) : (
-            <Text
-              class={`text-sm leading-5 text-foreground ${
-                selected || thread.status !== "idle" || thread.unread
-                  ? "font-medium"
-                  : ""
-              }`}
-            >
-              {thread.title}
-            </Text>
-          )}
-          <View class="flex-row items-center gap-1.5 mt-0.5 min-h-4 text-xs">
-            <Icon name="git-branch" size={12} color={token("secondary-label")} />
-            <Text style={{ color: token("secondary-label") }}>
-              {thread.branch}
-            </Text>
-            {thread.updatedAt ? (
-              <>
-                <Text class="shrink-0" style={{ color: token("secondary-label") }}>
-                  {"\u00b7"}
-                </Text>
-                <Text class="shrink-0 tabular-nums" style={{ color: token("secondary-label") }}>
-                  {thread.updatedAt}
-                </Text>
-              </>
-            ) : null}
-            <View class="flex-1" />
-            {jumpIndex >= 0 && jumpIndex < 9 ? (
-              <Text class="text-[10px] text-muted-foreground">
-                {keymap.label("mod+" + String(jumpIndex + 1))}
-              </Text>
-            ) : null}
-            <Icon
-              name="asterisk"
-              size={14}
-              color={thread.status === "running" ? "#c2410c" : "#8e8e93"}
-            />
-          </View>
-        </View>
+        <SidebarRowLines
+          thread={thread}
+          project={project}
+          layout={resolveSidebarRowLayout(props.rowLayout ?? {})}
+          scheme={activeScheme}
+          selected={selected}
+          hasDraft={hasDraft}
+          jumpIndex={jumpIndex}
+          renderEditor={
+            editing
+              ? () => (
+                  <View class="flex-row items-center gap-1 flex-1">
+                    <Input
+                      value={renameDraft()}
+                      onChange={(e) => renameDraft.set(e.value)}
+                      onSubmit={() => commitRename(thread)}
+                      accessibilityLabel={t("Thread title")}
+                      class="flex-1 h-7 text-sm px-1.5 border border-border rounded-md bg-background"
+                    />
+                    {opButton("check", t("Rename"), undefined, () => commitRename(thread))}
+                    {opButton("x", t("Cancel"), undefined, () => editingId.set(null))}
+                  </View>
+                )
+              : undefined
+          }
+        />
       </View>
     );
     return (
@@ -743,83 +915,260 @@ export function Sidebar(props: {
           </View>
         ) : null}
       </TitleBar>
-      <View class="flex-row items-center px-2 pt-2 pb-2 gap-1">
-        <View class="pl-2 shrink-0">
-          <Icon name="search" size={16} />
+      {/* SidebarThreadHeader: rounded search pill + Project scope menu + New thread */}
+      <View class="flex-row items-center px-2 pt-1.5 pb-1.5 gap-1">
+        <View class="flex-1 h-8 flex-row items-center gap-1.5 rounded-md px-2 hover:bg-sidebar-row-hover">
+          <Icon name="search" size={15} color={token("secondary-label")} />
+          <Input
+            value={query()}
+            onChange={(e) => query.set(e.value)}
+            onSubmit={() => recordSearch(query())}
+            placeholder={t("Search")}
+            accessibilityLabel={t("Search")}
+            class="flex-1 h-7 text-sm font-medium text-foreground"
+          />
+          {searchHistory().length > 0 ? (
+            <Menu
+              trigger={
+                <View
+                  class="size-5 shrink-0 items-center justify-center rounded hover:bg-sidebar-row-hover"
+                  accessibilityLabel={t("Recent searches")}
+                >
+                  <Icon name="history" size={12} color={token("secondary-label")} />
+                </View>
+              }
+              popupClass="min-w-48 rounded-lg bg-popover border border-border p-1 shadow-md"
+            >
+              {searchHistory().map((q) => (
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                  onSelect={() => query.set(q)}
+                >
+                  <Text>{q}</Text>
+                </MenuItem>
+              ))}
+              <MenuSeparator class="my-1 h-px bg-border" />
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-accent focus:bg-accent"
+                onSelect={() => {
+                  query.set("");
+                  searchHistory.set([]);
+                }}
+              >
+                <Text>{t("Clear search history")}</Text>
+              </MenuItem>
+            </Menu>
+          ) : null}
+          {query().length > 0 ? (
+            <Button
+              class="size-5 shrink-0 items-center justify-center rounded hover:bg-sidebar-row-hover"
+              accessibilityLabel={t("Clear thread search")}
+              onPress={() => query.set("")}
+            >
+              <Icon name="x" size={12} color={token("secondary-label")} />
+            </Button>
+          ) : null}
         </View>
-        <Input
-          value={query()}
-          onChange={(e) => query.set(e.value)}
-          placeholder={t("Search")}
-          accessibilityLabel={t("Search")}
-          class="flex-1 h-8 text-sm font-medium"
-        />
-        <Button
-          class="size-7 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
-          accessibilityLabel={t("Add project")}
-          onPress={props.onAddProject}
+        {/* Project scope filter menu (Sidebar.tsx:3558-3645) */}
+        <Menu
+          trigger={
+            <View
+              class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+              accessibilityLabel={t("Projects")}
+            >
+              {scopedProjectId() ? (
+                renderProjectBadge(projectOf(scopedProjectId()!), props.scheme ?? colorScheme())
+              ) : (
+                <Icon name="folder" size={15} />
+              )}
+            </View>
+          }
+          popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
         >
-          <Icon name="folder-plus" size={16} />
-        </Button>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => scopedProjectId.set(null)}
+          >
+            <Icon name="folder" size={13} />
+            <Text class="flex-1">{t("All projects")}</Text>
+            {scopedProjectId() === null ? <Icon name="check" size={13} /> : null}
+          </MenuItem>
+          {props.projects.map((p) => (
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => scopedProjectId.set(p.id)}
+            >
+              {renderProjectBadge(p, props.scheme ?? colorScheme())}
+              <Text class="flex-1">{p.name}</Text>
+              {scopedProjectId() === p.id ? <Icon name="check" size={13} /> : null}
+            </MenuItem>
+          ))}
+          <MenuSeparator class="my-1 h-px bg-border" />
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={props.onAddProject}
+          >
+            <Icon name="folder-plus" size={13} />
+            <Text>{t("Add project")}</Text>
+          </MenuItem>
+        </Menu>
         <Button
-          class="size-7 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
+          class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
           accessibilityLabel={t("New thread")}
           onPress={props.onNewThread}
         >
-          <Icon name="square-pen" size={16} />
+          <Icon name="square-pen" size={15} />
         </Button>
       </View>
+
       <Scroll class="flex-1">
-        <View class="px-2 pt-2 pb-2 gap-1">
+        <View class="px-2 pt-1 pb-2 gap-1">
+          {/* Bots section (SidebarBotsSection.tsx) */}
+          {!query().trim() ? (
+            <View class="pb-1">
+              <View class="flex-row items-center">
+                <Button
+                  class="h-8 flex-1 flex-row items-center gap-2 px-2 hover:bg-sidebar-row-hover rounded-md"
+                  accessibilityLabel={t("Bots")}
+                  onPress={() => botsOpen.set(!botsOpen())}
+                >
+                  <Text
+                    class={`text-xs font-medium ${
+                      props.bots.length > 0 ? "text-foreground/80" : "text-muted-foreground"
+                    }`}
+                  >
+                    {t("Bots")}
+                  </Text>
+                  <View class="flex-1" />
+                  <Text class="text-xs tabular-nums text-muted-foreground">
+                    {props.bots.length}
+                  </Text>
+                  <Icon
+                    name={botsOpen() ? "chevron-down" : "chevron-right"}
+                    size={12}
+                    color={token("secondary-label")}
+                  />
+                </Button>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+                  accessibilityLabel={t("New bot")}
+                  onPress={() => props.onOpenBots()}
+                >
+                  <Icon name="plus" size={13} />
+                </Button>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
+                  accessibilityLabel={t("Open bots")}
+                  onPress={() => props.onOpenBots()}
+                >
+                  <Icon name="external-link" size={12} />
+                </Button>
+              </View>
+              {botsOpen() ? (
+                props.bots.length ? (
+                  props.bots.map((bot) => renderBotRow(bot))
+                ) : (
+                  <View class="px-1.5 pt-0.5 pb-1">
+                    <Button
+                      class="h-7 w-full flex-row items-center gap-2 rounded-md border border-dashed border-sidebar-border px-2 hover:bg-sidebar-row-hover"
+                      accessibilityLabel={t("Create a bot")}
+                      onPress={() => props.onOpenBots()}
+                    >
+                      <Icon name="bot" size={13} color={token("secondary-label")} />
+                      <Text class="text-xs text-muted-foreground">{t("Create a bot")}</Text>
+                    </Button>
+                  </View>
+                )
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* Active threads */}
           {buildSidebarBlocks(visibleThreads()).map((b) =>
             b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
           )}
-          <View class="pt-2">
-            <View class="flex-row items-center">
+
+          {/* Working shelf (inline above its threads, only shown when non-empty) */}
+          {props.workingShelfEnabled && workingThreads().length > 0 ? (
+            <View class="pt-2 gap-1">
               <Button
-                class="h-7 flex-1 flex-row items-center gap-1.5 px-1 hover:bg-sidebar-row-hover rounded-md"
-                accessibilityLabel={t("Bots")}
-                onPress={() => botsOpen.set(!botsOpen())}
+                class="h-8 w-full flex-row items-center gap-2 px-2 rounded-md hover:bg-sidebar-row-hover"
+                accessibilityLabel={t("Working")}
+                onPress={() => workingOpen.set(!workingOpen())}
               >
-                <Icon name={botsOpen() ? "chevron-down" : "chevron-right"} size={12} />
-                <Text class="text-xs font-medium text-muted-foreground">{t("Bots")}</Text>
+                <Text class="text-xs font-medium text-muted-foreground">{t("Working")}</Text>
+                <View class="flex-1" />
                 <Text class="text-xs tabular-nums text-muted-foreground">
-                  {props.bots.length}
+                  {workingThreads().length}
                 </Text>
+                <Icon
+                  name={workingOpen() ? "chevron-down" : "chevron-right"}
+                  size={12}
+                  color={token("secondary-label")}
+                />
               </Button>
-              <Button
-                class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
-                accessibilityLabel={t("New bot")}
-                onPress={() => props.onOpenBots()}
-              >
-                <Icon name="plus" size={14} />
-              </Button>
-            </View>
-            {botsOpen()
-              ? props.bots.length
-                ? props.bots.map((bot) => renderBotRow(bot))
-                : (
-                    <Text class="px-2 py-1 text-xs text-muted-foreground">{t("No bots yet")}</Text>
+              {workingOpen()
+                ? buildSidebarBlocks(workingThreads()).map((b) =>
+                    b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
                   )
-              : []}
+                : null}
+            </View>
+          ) : null}
+
+          {/* Snoozed shelf (inline above its threads, only shown when non-empty) */}
+          {snoozedThreads().length > 0 ? (
+            <View class="pt-2 gap-1">
+              <Button
+                class="h-8 w-full flex-row items-center gap-2 px-2 rounded-md hover:bg-sidebar-row-hover"
+                accessibilityLabel={t("Snoozed")}
+                onPress={() => snoozedOpen.set(!snoozedOpen())}
+              >
+                <Text class="text-xs font-medium text-muted-foreground">{t("Snoozed")}</Text>
+                <View class="flex-1" />
+                <Text class="text-xs tabular-nums text-muted-foreground">
+                  {snoozedThreads().length}
+                </Text>
+                <Icon
+                  name={snoozedOpen() ? "chevron-down" : "chevron-right"}
+                  size={12}
+                  color={token("secondary-label")}
+                />
+              </Button>
+              {snoozedOpen()
+                ? buildSidebarBlocks(snoozedThreads()).map((b) =>
+                    b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+                  )
+                : null}
+            </View>
+          ) : null}
+
+          {/* Settled shelf (inline above its threads, matching Sidebar.tsx:4351-4369) */}
+          <View class="pt-2 gap-1">
+            <Button
+              class="h-8 w-full flex-row items-center gap-2 px-2 rounded-md hover:bg-sidebar-row-hover"
+              accessibilityLabel={t("Settled")}
+              onPress={() => settledOpen.set(!settledOpen())}
+            >
+              <Text class="text-xs font-medium text-muted-foreground">{t("Settled")}</Text>
+              <View class="flex-1" />
+              <Text class="text-xs tabular-nums text-muted-foreground">
+                {settledThreads().length}
+              </Text>
+              <Icon
+                name={settledOpen() ? "chevron-down" : "chevron-right"}
+                size={12}
+                color={token("secondary-label")}
+              />
+            </Button>
+            {settledOpen()
+              ? buildSidebarBlocks(settledThreads()).map((b) =>
+                  b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
+                )
+              : null}
           </View>
-          {props.workingShelfEnabled && workingOpen()
-            ? buildSidebarBlocks(workingThreads()).map((b) =>
-                b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
-              )
-            : []}
-          {snoozedOpen()
-            ? buildSidebarBlocks(snoozedThreads()).map((b) =>
-                b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
-              )
-            : []}
-          {settledOpen()
-            ? buildSidebarBlocks(settledThreads()).map((b) =>
-              b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
-            )
-            : []}
         </View>
       </Scroll>
+
       {props.agentNote ? (
         <View class="px-3 pb-1">
           <Text class="text-[11px] text-muted-foreground">
@@ -827,45 +1176,7 @@ export function Sidebar(props: {
           </Text>
         </View>
       ) : null}
-      {props.workingShelfEnabled ? (
-        <Button
-          class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
-          accessibilityLabel={t("Working")}
-          onPress={() => workingOpen.set(!workingOpen())}
-        >
-          <Text class="text-xs font-medium text-muted-foreground">{t("Working")}</Text>
-          <View class="flex-1" />
-          <Text class="text-xs tabular-nums text-muted-foreground">
-            {props.threads.filter((t) => t.status === "running" || t.status === "waiting").length}
-          </Text>
-          <Icon name={workingOpen() ? "chevron-down" : "chevron-right"} size={12} />
-        </Button>
-      ) : null}
-      <Button
-        class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
-        accessibilityLabel={t("Snoozed")}
-        onPress={() => snoozedOpen.set(!snoozedOpen())}
-      >
-        <Text class="text-xs font-medium text-muted-foreground">{t("Snoozed")}</Text>
-        <View class="flex-1" />
-        <Text class="text-xs tabular-nums text-muted-foreground">
-          {props.threads.filter((t) => isThreadSnoozed(t, Date.now())).length}
-        </Text>
-        <Icon name={snoozedOpen() ? "chevron-down" : "chevron-right"} size={12} />
-      </Button>
-      <Button
-        class="h-8 w-full flex-row items-center gap-2 px-[10px] hover:bg-sidebar-row-hover"
-        accessibilityLabel={t("Settled")}
-        onPress={() => settledOpen.set(!settledOpen())}
-      >
-        <Text class="text-xs font-medium text-muted-foreground">{t("Settled")}</Text>
-        <View class="flex-1" />
-        <Text class="text-xs tabular-nums text-muted-foreground">
-          {props.threads.filter((t) => t.settled).length}
-        </Text>
-        <Icon name={settledOpen() ? "chevron-down" : "chevron-right"} size={12} />
-      </Button>
-      <View class="flex-row items-center gap-1 px-2 pt-1 pb-2">
+      <View class="flex-row items-center gap-1 border-t border-sidebar-border/50 px-2 py-1.5">
         <IconButton icon="settings" label={t("Settings")} onPress={props.onOpenSettings} />
         <IconButton icon="bot" label={t("Bots")} onPress={props.onOpenBots} />
         {props.navigationEntries.pullRequests ? (

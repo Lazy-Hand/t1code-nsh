@@ -6,8 +6,10 @@ import {
   GENERAL_STORAGE_KEY,
   MODEL_PREFS_KEY,
   parseGeneralSettings,
+  parseProjectSettings,
   parseProviderInstances,
   PROVIDER_INSTANCES_KEY,
+  USAGE_SOURCES_KEY,
   deriveInstanceId,
   deriveAvailableInstanceId,
   validateInstanceId,
@@ -26,6 +28,7 @@ import {
   BROWSER_SETTINGS_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
+import { parseT3ProjectScripts } from "./src/workspace";
 import {
   toolRunAt,
   toolRunSummaryParts,
@@ -62,11 +65,11 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   expect(replied === true || app.texts().some((t) => t.includes("Demo reply"))).toBe(true);
 
   // Header buttons: PanelBottom toggles the terminal drawer,
-  // SquareMenu toggles the details popover, PanelRight the third column.
+  // SquareMenu toggles the resident details card, PanelRight the third
+  // column. The card is visible by default in the wide state.
   await app.press("Toggle terminal drawer");
   await app.waitFor("label:Terminal");
   await app.press("Toggle terminal drawer");
-  await app.press("Toggle thread details");
   await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
     timeout: 15000,
   });
@@ -77,8 +80,10 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
       app.texts().some((t) => t.includes("Demo patch")),
     { timeout: 15000 },
   );
+  await app.press("label:New panel tab");
   await app.press("text:Terminal");
   await app.waitFor("label:Terminal");
+  await app.press("label:New panel tab");
   await app.press("text:Files");
   // Real listing (project path note) or demo fallback — either proves the
   // panel loaded; which one depends on host fs/process availability.
@@ -132,14 +137,64 @@ test("appearance settings: open, switch scheme/accent/width, close", async () =>
   });
   await app.press("Dark");
   await app.press("Grove");
-  await app.press("Blue-orange");
+  // Diff colors lives on the Diffs page in the original.
+  await app.press("Diffs & pull requests");
+  await app.press("label:Diff colors");
+  await app.press("Blue & orange");
+  await app.press("Appearance");
+  await app.press("label:Chat width");
   await app.press("Wide >> nth=0");
+  await app.press("label:Effort display");
   await app.press("Bars");
   await app.press("Close settings");
   await app.waitUntil(
     () => app.texts().some((t) => t.includes("Worked for")),
     { timeout: 15000 },
   );
+});
+
+test("built-in themes have full palettes and persist all 6 themeIds", async () => {
+  const {
+    APPEARANCE_STORAGE_KEY,
+    BUILT_IN_THEME_PALETTES,
+    DEFAULT_APPEARANCE,
+    loadAppearance,
+    saveAppearance,
+  } = await import("./src/theme");
+  expect(BUILT_IN_THEME_PALETTES.map((x) => x.id)).toEqual([
+    "default",
+    "t3-chat",
+    "grove",
+    "ocean",
+    "ember",
+    "iris",
+  ]);
+  for (const theme of BUILT_IN_THEME_PALETTES) {
+    for (const key of ["background", "foreground", "sidebar", "message", "border", "primary"]) {
+      expect(typeof theme.light[key]).toBe("string");
+      expect(typeof theme.dark[key]).toBe("string");
+    }
+    await saveAppearance({ ...DEFAULT_APPEARANCE, themeId: theme.id, accent: theme.accent, mode: "dark" });
+    const loaded = await loadAppearance();
+    expect(loaded.themeId).toBe(theme.id);
+    expect(loaded.accent).toBe(theme.accent);
+    expect(loaded.mode).toBe("dark");
+  }
+  const { Storage } = await import("nsh");
+  await Storage.removeItem(APPEARANCE_STORAGE_KEY);
+});
+
+test("projectMonogram derives t1-code style initials and 14%-tinted palette", async () => {
+  const { projectMonogram, projectMonogramStyle } = await import("./src/data");
+  expect(projectMonogram("t1-code")).toBe("T1");
+  expect(projectMonogram("t1code-nsh")).toBe("T1");
+  expect(projectMonogram("my app")).toBe("MA");
+  expect(projectMonogram("我的项目")).toBe("我");
+  const light = projectMonogramStyle("t1code-nsh", "light");
+  const dark = projectMonogramStyle("t1code-nsh", "dark");
+  expect(light.text).toBe("T1");
+  expect(light.bg).toContain("0.14)");
+  expect(light.fg).not.toBe(dark.fg);
 });
 
 test("parseStreamSnapshot extracts text/tools/completion", async () => {
@@ -539,6 +594,13 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     confirmThreadDelete: true,
     confirmThreadArchive: false,
     confirmThreadUnpin: false,
+    confirmTerminalClose: true,
+    sidebarRowLayout: {},
+    threadDetailsItems: {},
+    sideThreadOpenTarget: "panel",
+    toolCallVisibility: "showAll",
+    screenReaderAnnouncements: "status",
+    screenReaderWindowTitle: false,
     sidebarWorkingShelfEnabled: true,
     sidebarProjectSortOrder: "updated_at",
     navigationEntries: { pullRequests: true, issues: true, usage: true },
@@ -567,6 +629,13 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     confirmThreadDelete: true,
     confirmThreadArchive: false,
     confirmThreadUnpin: false,
+    confirmTerminalClose: true,
+    sidebarRowLayout: {},
+    threadDetailsItems: {},
+    sideThreadOpenTarget: "panel",
+    toolCallVisibility: "showAll",
+    screenReaderAnnouncements: "status",
+    screenReaderWindowTitle: false,
     sidebarWorkingShelfEnabled: true,
     sidebarProjectSortOrder: "updated_at",
     navigationEntries: { pullRequests: true, issues: true, usage: true },
@@ -840,7 +909,13 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
     app.texts().some((x) => x.includes("Worked for")),
   );
   // Copy must not throw (clipboard may be unavailable headless).
+  await app.press("Copy message >> nth=0");
   await app.press("Copy message");
+  // In-thread find bar searches messages and reports match count.
+  await app.press("Find in thread");
+  await app.type("id:thread-find-input", "refactor");
+  await app.waitUntil(() => app.texts().some((x) => x === "1/1"));
+  await app.press("Close");
   // Fork from the assistant reply.
   await app.press("Fork thread");
   await app.waitUntil(() => app.texts().some((x) => x.includes("(fork)")));
@@ -951,6 +1026,9 @@ test("terminal drawer drag resizes, panes split and close", async () => {
       (app.layout("id:terminal-pane >> nth=0")?.width ?? 9999) < fullW * 0.75,
   );
   await app.press("Close Terminal");
+  // Drawer pane close asks first (confirmTerminalClose, default on).
+  await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  await app.press("Close terminal");
   await app.waitUntil(
     () => (app.layout("id:terminal-pane >> nth=0")?.width ?? 0) > fullW * 0.9,
   );
@@ -1258,14 +1336,14 @@ test("provider instances parse defaults and validate", () => {
       { nope: true },
     ]),
   );
-  // Stored instances come first; legacy "claude" migrates to claudeAgent,
-  // and missing default instances are appended.
+  // A stored list is authoritative (deletions stick; no default
+  // resurrection); legacy "claude" migrates to claudeAgent.
   expect(parsed[0].id).toBe("claude-1");
   expect(parsed[0].driver).toBe("claudeAgent");
   expect(parsed[0].enabled).toBe(false);
   expect(parsed[0].env).toEqual([{ name: "A", value: "1" }]);
   expect(parsed[1].agentId).toBe("devin");
-  expect(parsed.map((d) => d.id)).toContain("opencode");
+  expect(parsed.map((d) => d.id)).toEqual(["claude-1", "reg-1"]);
   expect(parseProviderInstances("junk")[0].id).toBe("opencode");
 });
 
@@ -1278,7 +1356,7 @@ test("providers page: add instance persists", async () => {
   await app.waitUntil(() => app.texts().some((x) => x.includes("Identity")));
   // nth=1: the providers list behind also has a "Claude" row.
   await app.press("Claude >> nth=1");
-  await app.press("Next");
+  await app.press("Identity");
   await app.press("Next");
   await app.press("label:Add instance");
   await app.waitUntil(() =>
@@ -1736,6 +1814,7 @@ test("sidebar row operations: rename, regenerate, delete via context menu", asyn
   await app.waitUntil(() => storedThread("t-desktop-rewrite") === undefined);
   await app.press("Settled");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Settled")));
+  await app.press("Projects");
   await app.press("Add project");
   await app.waitUntil(() => app.texts().some((x) => x.includes("New threads")));
 });
@@ -1872,10 +1951,54 @@ test("git quick action resolution and parsers", async () => {
 
 test("details git section shows disabled hint headless", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
-  await app.press("Toggle thread details");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Git status is unavailable.") || x.includes("Detached HEAD")));
   await app.press("Git action options");
   await app.waitUntil(() => app.texts().includes("Commit"));
+});
+
+test("details card mode and visibility parsing follow the original", async () => {
+  const { resolveThreadDetailsCardMode } = await import("./src/RightPanel");
+  // Inline fits exactly at the original threshold (280 card + 12 gap + 32
+  // clearance + 48 lane padding + 640 min chat width = 1012) and height 184.
+  expect(resolveThreadDetailsCardMode(1344, 848)).toBe("inline");
+  expect(resolveThreadDetailsCardMode(1012, 848)).toBe("inline");
+  expect(resolveThreadDetailsCardMode(1011, 848)).toBe("popover");
+  expect(resolveThreadDetailsCardMode(1344, 184)).toBe("inline");
+  expect(resolveThreadDetailsCardMode(1344, 183)).toBe("popover");
+  expect(resolveThreadDetailsCardMode(0, 0)).toBe("popover");
+  const { parseThreadPanelVisibility } = await import("./src/persistence");
+  expect(parseThreadPanelVisibility(null)).toEqual({});
+  expect(parseThreadPanelVisibility("not json")).toEqual({});
+  // Persisted sanitization keeps only explicitly-closed-inline entries,
+  // normalized to popoverOpen:false (rightPanelStore.ts).
+  expect(
+    parseThreadPanelVisibility(
+      '{"a":{"inlineOpen":false,"popoverOpen":true},"b":{"inlineOpen":true,"popoverOpen":false},"c":{"x":1},"d":null}',
+    ),
+  ).toEqual({ a: { inlineOpen: false, popoverOpen: false } });
+});
+
+test("details card is resident by default and toggles per thread", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  // Resident inline card in the normal wide state, before any toggle press
+  // (original DEFAULT_THREAD_PANEL_VISIBILITY inlineOpen:true).
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+    timeout: 15000,
+  });
+  await app.press("Toggle thread details");
+  await app.waitUntil(() => !app.texts().some((t) => t.includes("Open in Zed")), {
+    timeout: 15000,
+  });
+  // Another thread has its own visibility (default visible); returning to
+  // the first thread restores its hidden state.
+  await app.press("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+    timeout: 15000,
+  });
+  await app.press("Rewrite t1-code desktop in nsh");
+  await app.waitUntil(() => !app.texts().some((t) => t.includes("Open in Zed")), {
+    timeout: 15000,
+  });
 });
 
 test("worktree naming and target path helpers", async () => {
@@ -2633,19 +2756,25 @@ test("gap sweep pure helpers: timestamp, usage, preview", async () => {
 
 test("files tab preview opens on file click", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
-  await app.press("Toggle thread details");
   await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")));
   await app.press("Changes");
   await app.waitUntil(() =>
     app.texts().some((t) => t.includes("git diff HEAD") || t.includes("Demo patch")),
   );
+  await app.press("label:New panel tab");
   await app.press("text:Files");
   await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
+  // Folders start collapsed by default (t1-code alignment): nested files aren't shown until expanded.
+  expect(app.texts().includes("Sidebar.tsx")).toBe(false);
+  await app.press("text:src");
+  await app.waitUntil(() => app.texts().includes("Sidebar.tsx"), { timeout: 15000 });
   await app.press("nsh.json");
   await app.waitUntil(
-    () => app.texts().filter((x) => x.includes("nsh.json")).length >= 2 || app.texts().some((x) => x.includes('"name": "t1code-nsh"')),
+    () => app.texts().includes("Back to files") || app.texts().some((x) => x.includes('"name": "t1code-nsh"')),
     { timeout: 15000 },
   );
+  await app.press("label:Back to files");
+  await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
 });
 
 test("read aloud button exists on assistant messages", async () => {
@@ -2659,14 +2788,285 @@ test("settings deep search navigates and timestamp format persists", async () =>
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
   await app.paste("label:Search settings", { text: "timestamp" });
-  await app.waitUntil(() => app.texts().includes("Timestamp format"));
-  await app.press("Timestamp format");
-  await app.waitUntil(() => app.texts().includes("Rich text composer"));
-  await app.press("label:Timestamp format >> nth=1");
+  await app.waitUntil(() => app.texts().includes("Time format"));
+  await app.press("Time format");
+  await app.waitUntil(() => app.texts().includes("In-app notifications"));
+  await app.press("label:Time format >> nth=1");
   await app.press("24-hour");
   await app.waitUntil(() =>
     (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"timestampFormat":"24-hour"'),
   );
+});
+
+test("general settings page: section/row order, navigation menu, resets, grouping memory", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ sidebarProjectGroupingMode: "repository_path" }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("General");
+  await app.waitUntil(() => app.texts().includes("In-app notifications"));
+  const idx = (s: string) => app.texts().findIndex((x) => x === s);
+  // Sidebar rows in original order: navigation, grouping, order, working.
+  expect(idx("Navigation entries")).toBeGreaterThan(-1);
+  expect(idx("Navigation entries")).toBeLessThan(idx("Project grouping"));
+  expect(idx("Project grouping")).toBeLessThan(idx("Project order"));
+  expect(idx("Project order")).toBeLessThan(idx("Working section"));
+  // Confirmations in original order: unpin, archive, delete, terminal close.
+  expect(idx("Unpin confirmation")).toBeLessThan(idx("Archive confirmation"));
+  expect(idx("Archive confirmation")).toBeLessThan(idx("Delete confirmation"));
+  expect(idx("Delete confirmation")).toBeLessThan(idx("Terminal close confirmation"));
+  // Display rows and the navigation count button.
+  expect(idx("Language")).toBeGreaterThan(-1);
+  expect(idx("Language")).toBeLessThan(idx("Time format"));
+  expect(app.texts()).toContain("3 of 3 on");
+  // Navigation menu toggles entries and keeps the count current.
+  await app.press("3 of 3 on");
+  await app.waitUntil(() => app.texts().includes("Usage"));
+  await app.press("Usage >> nth=1");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"usage":false'),
+  );
+  await app.waitUntil(() => app.texts().includes("2 of 3 on"));
+  await app.keyboard.press("Escape");
+  // Per-row reset restores the default (working shelf).
+  await app.press("Working section");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"sidebarWorkingShelfEnabled":false'),
+  );
+  await app.press("Reset working section to default");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"sidebarWorkingShelfEnabled":true'),
+  );
+  // Grouping toggle remembers repository_path across off/on (original
+  // last-enabled-mode storage), instead of resetting to repository.
+  await app.press("Project grouping");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"sidebarProjectGroupingMode":"separate"'),
+  );
+  await app.press("Project grouping");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes(
+      '"sidebarProjectGroupingMode":"repository_path"',
+    ),
+  );
+  // Time format lives on General > Display now.
+  await app.press("label:Time format");
+  await app.press("24-hour");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"timestampFormat":"24-hour"'),
+  );
+  await app.press("Reset time format to default");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"timestampFormat":"locale"'),
+  );
+});
+
+test("terminal close asks for confirmation by default, cancel keeps the pane", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.waitUntil(() => app.texts().includes("Open panel"));
+  await app.press("Terminal");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("PTY")));
+  // Pane toolbar close asks first; Cancel keeps the shell.
+  await app.press("Close terminal");
+  await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  await app.press("Cancel");
+  await app.waitUntil(() => !app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  // Closing the Terminal tab asks too; confirming closes it (picker returns).
+  await app.press("label:Close tab");
+  await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  await app.press("Close terminal >> nth=1");
+  await app.waitUntil(() => app.texts().includes("Open panel"));
+});
+
+test("appearance page: interface selects, advanced fold, typography modes and previews", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Color scheme")), {
+    timeout: 15000,
+  });
+  const idx = (s: string) => app.texts().findIndex((x) => x === s);
+  // Interface rows in original order (diff colors moved to Diffs page).
+  expect(idx("Contrast")).toBeGreaterThan(-1);
+  expect(idx("Contrast")).toBeLessThan(idx("Glass opacity"));
+  expect(idx("Glass opacity")).toBeLessThan(idx("Chat width"));
+  expect(idx("Chat width")).toBeLessThan(idx("HTML preview width"));
+  expect(idx("HTML preview width")).toBeLessThan(idx("Thread details"));
+  expect(idx("Thread details")).toBeLessThan(idx("Sidebar thread rows"));
+  expect(idx("Sidebar thread rows")).toBeLessThan(idx("Effort display"));
+  expect(idx("Effort display")).toBeLessThan(idx("Render math"));
+  expect(idx("Diff colors")).toBe(-1);
+  // Chat width is a Select with a (default) popup item; reset restores.
+  await app.press("label:Chat width");
+  await app.press("Wide");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.appearance.v1"] ?? "").includes('"chatWidth":"wide"'),
+  );
+  await app.press("Reset chat width to default");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.appearance.v1"] ?? "").includes('"chatWidth":"comfortable"'),
+  );
+  // Advanced fold holds panel animations (Interface fold is the first Advanced).
+  expect(app.texts().includes("Panel animations")).toBe(false);
+  await app.press("Advanced >> nth=0");
+  await app.waitUntil(() => app.texts().includes("Panel animations"));
+  await app.press("Advanced >> nth=0");
+  // Typography simple mode: interface + monospace rows with previews.
+  expect(app.texts().includes("Monospace font")).toBe(true);
+  expect(app.texts().includes("Prompt font")).toBe(false);
+  expect(app.texts().some((x) => x.includes("frontend-design"))).toBe(true);
+  expect(app.texts().some((x) => x.includes("85 passed"))).toBe(true);
+  // Separate fonts (in the Typography advanced fold) reveals prompt/code/terminal rows.
+  await app.press("Advanced >> nth=1");
+  await app.press("Separate fonts");
+  await app.waitUntil(() => app.texts().includes("Prompt font"));
+  expect(app.texts().includes("Terminal font")).toBe(true);
+  // Font size is a Select of px values.
+  await app.press("label:Code font size");
+  await app.press("18 px");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.appearance.v1"] ?? "").includes('"codeSize":18'),
+  );
+});
+
+test("thread details items toggle hides card sections and resets", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Thread details")), {
+    timeout: 15000,
+  });
+  expect(app.texts()).toContain("11 of 15 on");
+  await app.press("11 of 15 on");
+  await app.waitUntil(() => app.texts().includes("Environment and worktree"));
+  await app.press("Open in editor");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"openIn":false'),
+  );
+  await app.waitUntil(() => app.texts().includes("10 of 15 on"));
+  await app.press("Reset to default");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"threadDetailsItems":{}'),
+  );
+  await app.press("Close settings");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+    timeout: 15000,
+  });
+});
+
+test("sidebar row layout editor moves branch into the bottom line", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Sidebar thread rows")), {
+    timeout: 15000,
+  });
+  await app.press("Customize");
+  await app.waitUntil(() => app.texts().includes("Layout · drag items to move them"));
+  // Branch starts Hidden; its chip's up-arrow (3rd Move button) moves it to Bottom.
+  await app.press("Move Branch and worktree >> nth=2");
+  await app.waitUntil(() => {
+    try {
+      const raw = JSON.parse(app.storage()[GENERAL_STORAGE_KEY] ?? "{}");
+      return (raw.sidebarRowLayout?.bottom ?? []).includes("branch:wide");
+    } catch {
+      return false;
+    }
+  });
+  await app.press("Done");
+  await app.waitUntil(() => !app.texts().includes("Layout · drag items to move them"));
+});
+
+test("chat settings page: sections, advanced fold, tool visibility filter", async () => {
+  const { messageVisibleByToolVisibility } = await import("./src/ThreadView");
+  const tool = (toolStatus?: string) => ({
+    id: "t1",
+    role: "tool" as const,
+    text: "ls",
+    toolName: "bash",
+    toolStatus,
+    messages: [],
+  });
+  const asMsg = (m: unknown) => m as never;
+  // showAll keeps everything; hideSuccessful drops completed tools only.
+  expect(messageVisibleByToolVisibility(asMsg(tool("completed")), "showAll")).toBe(true);
+  expect(messageVisibleByToolVisibility(asMsg(tool("completed")), "hideSuccessful")).toBe(false);
+  expect(messageVisibleByToolVisibility(asMsg(tool("error")), "hideSuccessful")).toBe(true);
+  expect(messageVisibleByToolVisibility(asMsg(tool("running")), "hideSuccessful")).toBe(true);
+  expect(messageVisibleByToolVisibility(asMsg(tool("error")), "hideAll")).toBe(false);
+  // Zen hides tools and reasoning, keeps answers and approvals.
+  expect(messageVisibleByToolVisibility(asMsg(tool("error")), "zen")).toBe(false);
+  expect(
+    messageVisibleByToolVisibility(asMsg({ id: "r", role: "reasoning", text: "hmm", messages: [] }), "zen"),
+  ).toBe(false);
+  expect(
+    messageVisibleByToolVisibility(asMsg({ id: "a", role: "assistant", text: "hi", messages: [] }), "zen"),
+  ).toBe(true);
+  expect(
+    messageVisibleByToolVisibility(asMsg({ id: "p", role: "approval", text: "ok?", messages: [] }), "hideAll"),
+  ).toBe(true);
+
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Chat");
+  await app.waitUntil(() => app.texts().includes("Rich text composer"));
+  const idx = (s: string) => app.texts().findIndex((x) => x === s);
+  expect(idx("Composer")).toBeGreaterThan(-1);
+  expect(idx("Composer")).toBeLessThan(idx("Follow-ups"));
+  expect(idx("Follow-ups")).toBeLessThan(idx("Subagents and side chats"));
+  expect(idx("Subagents and side chats")).toBeLessThan(idx("Activity"));
+  expect(idx("Activity")).toBeLessThan(idx("Screen reader"));
+  // Skills row is folded under Advanced in the Composer card.
+  expect(app.texts().includes("Show skills in slash menu")).toBe(false);
+  await app.press("Advanced");
+  await app.waitUntil(() => app.texts().includes("Show skills in slash menu"));
+  // Tool visibility select persists.
+  await app.press("label:Tool calls in chat");
+  await app.press("Hide successful");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"toolCallVisibility":"hideSuccessful"'),
+  );
+});
+
+test("side thread open target: panel shows it in side chat, main selects it", async () => {
+  const storedSelected = (storage: Record<string, string>) => {
+    try {
+      return (JSON.parse(storage[STORAGE_KEY] ?? "{}") as { selectedId?: string }).selectedId;
+    } catch {
+      return undefined;
+    }
+  };
+  // Related threads are same-project: start from a t1-code thread so the
+  // approval thread appears under Related threads in the Linked tab.
+  // Default (panel): the click opens the side-chat tab on it, main stays put.
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Fix sidebar thread grouping");
+  await app.press("Toggle right panel");
+  await app.press("Linked items");
+  await app.waitUntil(() => app.texts().includes("Related threads"));
+  await app.press("Review approval flow");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Show me the permission modes again.")), {
+    timeout: 15000,
+  });
+  expect(storedSelected(app.storage())).not.toBe("t-approval");
+  // Main target: the same click selects the thread in the main view instead.
+  const app2 = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ sideThreadOpenTarget: "main" }),
+    },
+  });
+  await app2.press("Fix sidebar thread grouping");
+  await app2.press("Toggle right panel");
+  await app2.press("Linked items");
+  await app2.waitUntil(() => app2.texts().includes("Related threads"));
+  await app2.press("Review approval flow");
+  await app2.waitUntil(() => storedSelected(app2.storage()) === "t-approval", {
+    timeout: 15000,
+  });
 });
 
 test("thread delete gated by confirm setting", async () => {
@@ -2696,4 +3096,333 @@ test("thread delete gated by confirm setting", async () => {
   await app2.waitUntil(() => app2.texts().includes("Delete"));
   await app2.press("Delete");
   await app2.waitUntil(() => !app2.texts().includes("Fix sidebar thread grouping"));
+});
+
+
+test("model picker only shows added providers", async () => {
+  const { catalogProviderVisible } = await import("./src/agent");
+  const inst = (driver: string, extra: any = {}) => ({ driver, ...extra });
+  // No instance list passed: legacy unfiltered behavior.
+  expect(catalogProviderVisible("codex", undefined)).toBe(true);
+  // Empty list: nothing added -> nothing real shows (replay fallback only).
+  expect(catalogProviderVisible("codex", [])).toBe(false);
+  expect(catalogProviderVisible("anthropic", [])).toBe(false);
+  expect(catalogProviderVisible("replay", [])).toBe(true);
+  // OpenCode instance gates all OpenCode sub-providers.
+  const oc = [inst("opencode", { enabled: true })];
+  expect(catalogProviderVisible("anthropic", oc)).toBe(true);
+  expect(catalogProviderVisible("opencode", oc)).toBe(true);
+  expect(catalogProviderVisible("claudeAgent", oc)).toBe(false);
+  expect(catalogProviderVisible("codex", oc)).toBe(false);
+  // Disabled instances are hidden (original isProviderInstancePickerVisible).
+  expect(catalogProviderVisible("codex", [inst("codex", { enabled: false })])).toBe(false);
+  expect(catalogProviderVisible("codex", [inst("codex", { enabled: true })])).toBe(true);
+  // Claude driver alias + ACP agent matching.
+  expect(catalogProviderVisible("claudeAgent", [inst("claude")])).toBe(true);
+  expect(catalogProviderVisible("acp:omp", [inst("acpRegistry", { agentId: "omp" })])).toBe(true);
+  expect(catalogProviderVisible("acp:other", [inst("acpRegistry", { agentId: "omp" })])).toBe(false);
+  expect(catalogProviderVisible("custom", [inst("custom")])).toBe(true);
+});
+
+
+test("provider status summary mirrors original semantics", async () => {
+  const { summarizeProviderStatus, getProviderVersionLabel } = await import("./src/agent");
+  const inst = (driver: string, enabled = true) => ({ driver, enabled });
+  const probe = (extra: any = {}) => ({ path: "/usr/local/bin/x", version: null, authenticated: null, authDetail: null, ...extra });
+  expect(summarizeProviderStatus(inst("codex", false), probe()).headline).toBe("Disabled");
+  expect(summarizeProviderStatus(inst("codex", false), probe()).key).toBe("disabled");
+  expect(summarizeProviderStatus(inst("codex"), probe({ path: null })).headline).toBe("Not found");
+  expect(summarizeProviderStatus(inst("codex"), probe({ path: null })).key).toBe("error");
+  expect(summarizeProviderStatus(inst("claudeAgent"), probe({ authenticated: false, authDetail: "customEndpoint" })).headline).toBe("Not authenticated · Custom API endpoint");
+  expect(summarizeProviderStatus(inst("claudeAgent"), probe({ authenticated: true, authDetail: "customEndpoint" })).headline).toBe("Authenticated · Custom API endpoint");
+  expect(summarizeProviderStatus(inst("antigravity"), probe()).headline).toBe("Installed · Sign-in not checked");
+  expect(summarizeProviderStatus(inst("pi"), probe()).headline).toBe("Available");
+  expect(summarizeProviderStatus(inst("pi"), undefined).headline).toBe("Checking provider status");
+  expect(getProviderVersionLabel("1.2.3")).toBe("v1.2.3");
+  expect(getProviderVersionLabel("agy_acp_server_20251209_42")).toBe("2025-12-09");
+  expect(getProviderVersionLabel(null)).toBe(null);
+});
+
+
+test("provider binary candidates cover install dirs", async () => {
+  const { providerBinaryCandidates } = await import("./src/agent");
+  const withHome = providerBinaryCandidates("opencode", "/Users/x");
+  expect(withHome).toContain("/Users/x/.opencode/bin/opencode");
+  expect(withHome).toContain("/Users/x/.local/bin/opencode");
+  expect(withHome).toContain("/Users/x/.bun/bin/opencode");
+  expect(withHome).toContain("/opt/homebrew/bin/opencode");
+  expect(providerBinaryCandidates("claude", null)).toEqual([
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude",
+    "/usr/bin/claude",
+  ]);
+});
+
+
+test("provider instances parse custom/hidden models and probe cache", async () => {
+  const { parseProviderInstances, parseProviderProbes } = await import("./src/persistence");
+  const parsed = parseProviderInstances(
+    JSON.stringify([
+      {
+        id: "claude-1",
+        driver: "claude",
+        displayName: "C",
+        customModels: [{ slug: "my-model", name: "Mine" }, { slug: "  " }, { x: 1 }],
+        hiddenModels: ["sonnet", 42, "opus"],
+      },
+    ]),
+  );
+  expect(parsed.length).toBe(1);
+  expect(parsed[0].customModels).toEqual([{ slug: "my-model", name: "Mine" }]);
+  expect(parsed[0].hiddenModels).toEqual(["sonnet", "opus"]);
+  const probes = parseProviderProbes(
+    JSON.stringify({
+      a: { path: "/bin/x", version: "1.2.3", authenticated: true, authDetail: null, at: 123 },
+      b: { bad: true },
+    }),
+  );
+  expect(probes.a.path).toBe("/bin/x");
+  expect(probes.a.at).toBe(123);
+  expect(probes.b.at).toBe(0);
+  expect(parseProviderProbes(null)).toEqual({});
+});
+
+test("providers page: custom model add persists", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("Models"));
+  await app.press("Add custom model");
+  await app.paste("label:Custom model slug", { text: "my-custom-model" });
+  await app.press("label:Add");
+  await app.waitUntil(() =>
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes("my-custom-model"),
+  );
+});
+
+
+test("usage sources parse and add persists", async () => {
+  const { parseUsageSources } = await import("./src/persistence");
+  const parsed = parseUsageSources(
+    JSON.stringify([
+      { id: "r1", kind: "relay", name: "Relay A", url: "https://relay.example.com" },
+      { id: "h1", kind: "http", name: "HTTP B", url: "https://h.example.com" },
+      { nope: true },
+    ]),
+  );
+  expect(parsed.length).toBe(2);
+  expect(parsed[1].kind).toBe("http");
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("Usage data providers"));
+  await app.press("Add relay station");
+  await app.paste("label:Usage source name", { text: "Relay A" });
+  await app.paste("label:URL", { text: "https://relay.example.com" });
+  await app.press("Save");
+  await app.waitUntil(() =>
+    (app.storage()[USAGE_SOURCES_KEY] ?? "").includes("https://relay.example.com"),
+  );
+});
+
+test("browser preview: device toolbar, zoom clamping, and floating mini-player", async () => {
+  const { clampZoomFactor, PREVIEW_VIEWPORT_PRESETS, BROWSER_TABS_KEY } = await import(
+    "./src/BrowserPanel"
+  );
+  expect(clampZoomFactor(0.1)).toBe(0.25);
+  expect(clampZoomFactor(5)).toBe(3);
+  expect(clampZoomFactor(1.1)).toBe(1.1);
+  expect(PREVIEW_VIEWPORT_PRESETS.some((p) => p.id === "iphone-12-pro" && p.width === 390)).toBe(
+    true,
+  );
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [BROWSER_TABS_KEY]: JSON.stringify({
+        tabs: [{ id: "t1", url: "http://127.0.0.1:5173/", title: "Local App" }],
+        activeId: "t1",
+      }),
+    },
+  });
+  await app.press("Toggle right panel");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("Local App"));
+  await app.press("label:Show device toolbar");
+  await app.waitUntil(() => app.texts().includes("Responsive"));
+  await app.press("label:Floating browser preview");
+  await app.waitUntil(() => app.texts().includes("Expanded"));
+  await app.press("label:Open in panel");
+  await app.waitUntil(() => app.texts().includes("Local App"));
+});
+
+test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-chat work", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.waitUntil(() => app.texts().includes("Open panel"));
+  await app.press("PR");
+  await app.waitUntil(() => app.texts().includes("#8 feat(nsh): native desktop shell"));
+  await app.type("id:right-pr-input", "#108");
+  await app.press("label:Add");
+  await app.waitUntil(() => app.texts().includes("#108"));
+
+  await app.press("label:New panel tab");
+  await app.press("Linked items");
+  await app.waitUntil(() => app.texts().includes("#108"));
+
+  await app.press("label:New panel tab");
+  await app.press("Devices");
+  await app.waitUntil(() => app.texts().includes("Open Devices settings"));
+
+  await app.press("label:New panel tab");
+  await app.press("Side chat");
+  await app.type("id:side-chat-input", "side note alpha");
+  await app.press("label:Send to main composer");
+  await app.waitUntil(() => (app.value("id:composer-input") ?? "").includes("side note alpha"));
+
+  // Close the 4 opened tabs to return to the Open panel launcher.
+  for (let i = 0; i < 4; i++) {
+    await app.press("label:Close tab >> nth=0");
+  }
+  await app.waitUntil(() => app.texts().includes("Open panel"));
+
+  // Regression: opening Browser from empty state creates only 1 tab; opening a second tab
+  // and closing Browser once removes Browser immediately without needing a second click.
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("No preview yet"));
+  expect(app.texts().includes("Terminal")).toBe(false);
+  await app.press("label:New panel tab");
+  await app.press("Terminal");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("PTY")));
+  // Now openTabs is [Browser, Terminal]; closing tab 0 (Browser) once must remove Browser completely.
+  await app.press("label:Close tab >> nth=0");
+  await app.waitUntil(() => !app.texts().includes("Browser") && app.texts().some((x) => x.includes("PTY")));
+  await app.press("label:Close tab >> nth=0");
+  // Closing the Terminal tab asks first (confirmTerminalClose, default on).
+  await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  await app.press("Close terminal >> nth=1");
+  await app.waitUntil(() => app.texts().includes("Open panel"));
+});
+
+test("project actions persistence and t3.json script parsing", () => {
+  const parsed = parseProjectSettings(
+    JSON.stringify({
+      proj1: {
+        actions: [
+          {
+            id: "a1",
+            name: "Dev server",
+            command: "bun run dev",
+            icon: "build",
+            runOnWorktreeCreate: true,
+            waitForSetup: true,
+            runOnSettle: true,
+            stopOnSettle: false,
+            keybinding: "mod+shift+r",
+            previewUrl: "http://localhost:3000",
+            autoOpenPreview: true,
+          },
+          {
+            id: "a2",
+            name: "Lint",
+            command: "bun run lint",
+            icon: "invalid-icon",
+            runOnWorktreeCreate: false,
+            waitForSetup: true,
+            previewUrl: "   ",
+            autoOpenPreview: true,
+          },
+        ],
+      },
+    }),
+  );
+  expect(parsed.proj1.actions).toEqual([
+    {
+      id: "a1",
+      name: "Dev server",
+      command: "bun run dev",
+      icon: "build",
+      runOnWorktreeCreate: true,
+      waitForSetup: true,
+      runOnSettle: true,
+      keybinding: "mod+shift+r",
+      previewUrl: "http://localhost:3000",
+      autoOpenPreview: true,
+    },
+    {
+      id: "a2",
+      name: "Lint",
+      command: "bun run lint",
+      icon: "play",
+    },
+  ]);
+
+  const scripts = parseT3ProjectScripts(
+    JSON.stringify({
+      scripts: [
+        {
+          name: "Typecheck",
+          command: "nsh check",
+          icon: "lint",
+          runOnSettle: true,
+        },
+        { name: "", command: "echo skip" },
+        { name: "Missing cmd" },
+      ],
+    }),
+  );
+  expect(scripts).toEqual([
+    {
+      name: "Typecheck",
+      command: "nsh check",
+      icon: "lint",
+      runOnSettle: true,
+    },
+  ]);
+  expect(parseT3ProjectScripts("{bad json")).toEqual([]);
+});
+
+test("settings project actions form adds, displays badges, and persists", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Projects >> nth=1");
+  await app.waitUntil(
+    () =>
+      app.texts().includes("Choose a project to manage its name, icon, checkouts and actions.") &&
+      app.texts().includes("No actions configured."),
+  );
+  await app.press("id:settings-project-row-p-nsh");
+  await app.waitUntil(
+    () =>
+      app.texts().includes("New threads") &&
+      app.texts().includes("Project icon") &&
+      app.texts().includes("No actions configured."),
+  );
+  await app.press("label:Add action");
+  await app.waitUntil(() => app.texts().includes("Run on worktree create"));
+  await app.type("label:Name", "Dev server");
+  await app.type("label:Command", "bun run dev");
+  await app.press("label:Build");
+  await app.press("label:Run on worktree create");
+  await app.type("label:Preview URL", "http://localhost:3000");
+  await app.press("label:Save");
+  await app.waitUntil(
+    () =>
+      app.texts().includes("Dev server") &&
+      app.texts().includes("setup") &&
+      app.texts().includes("preview"),
+  );
+  await app.waitUntil(() => {
+    const raw = app.storage()[PROJECT_SETTINGS_KEY] ?? "";
+    return (
+      raw.includes('"name":"Dev server"') &&
+      raw.includes('"icon":"build"') &&
+      raw.includes('"runOnWorktreeCreate":true') &&
+      raw.includes('"previewUrl":"http://localhost:3000"')
+    );
+  });
+  await app.press("label:Back to all projects");
+  await app.waitUntil(() =>
+    app.texts().includes("Choose a project to manage its name, icon, checkouts and actions."),
+  );
 });

@@ -1,22 +1,35 @@
-import { effect, signal, Storage, Text, View, WebView, type WebViewNavigation, type WebViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
+import {
+  Clipboard,
+  effect,
+  openUrl,
+  Scroll,
+  signal,
+  Storage,
+  Text,
+  View,
+  WebView,
+  type WebViewNavigation,
+  type WebViewRef,
+} from "nsh";
+import { Button, Input, Menu, MenuItem, Select } from "nsh/base";
 import { homedir } from "os";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
 
-// Real preview browser for the right panel (original PreviewPanel /
-// PreviewView / PreviewEmptyState): chrome row (back/forward/reload or
-// stop, address field), tab strip, and an empty state with recently
-// used URLs and discovered local dev servers. NSH docs consulted:
-// elements/web-view.md (src/allowOrigin/onNavigationStateChange/ref
-// methods) and sandbox-and-capabilities.md (webview.hosts +
-// runtimeOrigin). Deviations from the original: local WebView only
-// (no Electron/server surfaces, agent browser control, find bar,
-// zoom/device toolbars, annotations, recording or mini-player);
-// only the active tab's web view is mounted (switching tabs reloads
-// the page); a custom worktreesDirectory-style path is not involved;
-// local-server discovery is a loopback port probe instead of the
-// server-side scanner + configured URLs.
+// Preview browser for the right panel & pop-out window (original
+// PreviewPanel / PreviewChromeRow / PreviewFindBar / PreviewMoreMenu /
+// BrowserDeviceToolbar / ZoomIndicator / PreviewEmptyState):
+// - Chrome row: Back / Forward / Reload-Stop / Address / Element Picker /
+//   Device Toolbar toggle / Floating Mini-Player / More Menu.
+// - In-page Find bar (PreviewFindBar) via WebView evaluate + window.find.
+// - Device viewport toolbar (BrowserDeviceToolbar + previewViewport.ts):
+//   Responsive + Chrome DevTools device presets, custom W×H, Rotate, Reset.
+// - Zoom (25%-300%, 10% steps) via CSS zoom + zoomable WebView + ZoomIndicator.
+// - Appearance override (System / Light / Dark) via injected color-scheme CSS.
+// - Element picker via injected overlay + window.nsh.postMessage -> onMessage.
+// - Pop-out into floating mini-player or native separate desktop Window.
+// Deviations from original: no Electron DevTools inspector, no server-side
+// browser surface or video recording compositor (NSH uses local WKWebView).
 
 export interface BrowserTab {
   id: string;
@@ -27,6 +40,33 @@ export interface BrowserTab {
 export interface BrowserHistoryEntry {
   url: string;
   title: string;
+}
+
+export interface BrowserViewportPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export const PREVIEW_VIEWPORT_MIN_DIMENSION = 160;
+export const PREVIEW_VIEWPORT_MAX_DIMENSION = 3840;
+
+// Chrome DevTools CSS viewport sizes (packages/shared/src/previewViewport.ts).
+export const PREVIEW_VIEWPORT_PRESETS: readonly BrowserViewportPreset[] = [
+  { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
+  { id: "iphone-xr", label: "iPhone XR", width: 414, height: 896 },
+  { id: "iphone-12-pro", label: "iPhone 12 Pro", width: 390, height: 844 },
+  { id: "iphone-14-pro-max", label: "iPhone 14 Pro Max", width: 430, height: 932 },
+  { id: "pixel-7", label: "Pixel 7", width: 412, height: 915 },
+  { id: "ipad-mini", label: "iPad Mini", width: 768, height: 1024 },
+  { id: "ipad-air", label: "iPad Air", width: 820, height: 1180 },
+  { id: "ipad-pro", label: "iPad Pro", width: 1024, height: 1366 },
+];
+
+export function clampZoomFactor(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.round(Math.min(3, Math.max(0.25, value)) * 100) / 100;
 }
 
 export const BROWSER_TABS_KEY = "t1code-nsh.browser-tabs.v1";
@@ -124,13 +164,13 @@ export function parseBrowserTabs(
 
 export function parseBrowserHistory(raw: string | null): BrowserHistoryEntry[] {
   try {
-    const data = raw ? (JSON.parse(raw) as unknown) : null;
-    if (!Array.isArray(data)) return [];
-    return data
+    const arr = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(arr)) return [];
+    return arr
       .map((x) => {
         const r = x as Record<string, unknown>;
         return typeof r?.url === "string" && r.url
-          ? { url: r.url, title: typeof r.title === "string" ? r.title : r.url }
+          ? { url: r.url, title: typeof r.title === "string" && r.title ? r.title : r.url }
           : null;
       })
       .filter((x): x is BrowserHistoryEntry => x !== null)
@@ -138,6 +178,83 @@ export function parseBrowserHistory(raw: string | null): BrowserHistoryEntry[] {
   } catch {
     return [];
   }
+}
+
+function buildZoomAndSchemeScript(zoom: number, scheme: "system" | "light" | "dark"): string {
+  const z = clampZoomFactor(zoom);
+  const cs = scheme === "system" ? "" : scheme;
+  return `(() => {
+    try {
+      document.documentElement.style.zoom = ${JSON.stringify(String(z))};
+      document.documentElement.style.colorScheme = ${JSON.stringify(cs)};
+    } catch {}
+  })();`;
+}
+
+function buildElementPickerScript(enable: boolean): string {
+  if (!enable) {
+    return `(() => {
+      if (window.__t1PickerCleanup) { window.__t1PickerCleanup(); window.__t1PickerCleanup = null; }
+    })();`;
+  }
+  return `(() => {
+    if (window.__t1PickerCleanup) window.__t1PickerCleanup();
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:3px;transition:all 60ms ease;';
+    document.documentElement.appendChild(box);
+    const cssPath = (el) => {
+      if (!el || el.nodeType !== 1) return '';
+      if (el.id) return '#' + CSS.escape(el.id);
+      const parts = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1 && parts.length < 4) {
+        let sel = cur.tagName.toLowerCase();
+        if (cur.classList && cur.classList.length) {
+          sel += '.' + Array.from(cur.classList).slice(0, 2).map((c) => CSS.escape(c)).join('.');
+        }
+        parts.unshift(sel);
+        if (cur.id) break;
+        cur = cur.parentElement;
+      }
+      return parts.join(' > ');
+    };
+    const onMove = (e) => {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      if (!el || el === box) return;
+      const r = el.getBoundingClientRect();
+      box.style.left = r.left + 'px';
+      box.style.top = r.top + 'px';
+      box.style.width = r.width + 'px';
+      box.style.height = r.height + 'px';
+    };
+    const onClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const el = e.target;
+      const payload = {
+        type: 't1-element-picked',
+        selector: cssPath(el),
+        tag: el && el.tagName ? el.tagName.toLowerCase() : '',
+        text: el && el.innerText ? String(el.innerText).trim().slice(0, 120) : '',
+      };
+      cleanup();
+      if (window.nsh && typeof window.nsh.postMessage === 'function') {
+        window.nsh.postMessage(JSON.stringify(payload));
+      }
+    };
+    const onKey = (e) => { if (e.key === 'Escape') cleanup(); };
+    const cleanup = () => {
+      document.removeEventListener('mousemove', onMove, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+      if (box.parentNode) box.parentNode.removeChild(box);
+      window.__t1PickerCleanup = null;
+    };
+    document.addEventListener('mousemove', onMove, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey, true);
+    window.__t1PickerCleanup = cleanup;
+  })();`;
 }
 
 let tabSeq = 0;
@@ -148,21 +265,127 @@ export function BrowserPanel(props: {
   homepage?: string;
   restoreTabs?: boolean;
   searchTemplate?: string;
+  defaultZoomFactor?: number;
+  initialUrl?: string;
+  requestedPreview?: { seq: number; url: string } | null;
+  hideMiniPlayerAction?: boolean;
+  onOpenMiniPlayer?: (payload: { url: string; title: string; zoom: number }) => void;
+  onPopoutWindow?: (payload: { url: string; title: string; zoom: number }) => void;
+  onElementPicked?: (summary: string) => void;
 }) {
-  const tabs = signal<BrowserTab[]>([{ id: "t1", url: "", title: "" }]);
+  const tabs = signal<BrowserTab[]>(
+    props.initialUrl
+      ? [{ id: "t1", url: props.initialUrl, title: "" }]
+      : [{ id: "t1", url: "", title: "" }],
+  );
   const activeId = signal("t1");
-  const urlDraft = signal("");
+  const urlDraft = signal(props.initialUrl ?? "");
   const nav = signal<WebViewNavigation | null>(null);
   const loadError = signal<string | null>(null);
   const history = signal<BrowserHistoryEntry[]>([]);
   const servers = signal<string[]>([]);
   const refs: Record<string, WebViewRef | undefined> = {};
-  let lastSyncedUrl = "";
+  let lastSyncedUrl = props.initialUrl ?? "";
+  let lastHandledPreviewSeq = 0;
+
+  // Advanced preview state
+  const zoom = signal(clampZoomFactor(props.defaultZoomFactor ?? 1));
+  const zoomIndicatorVisible = signal(false);
+  let zoomTimer: ReturnType<typeof setTimeout> | null = null;
+  const previewScheme = signal<"system" | "light" | "dark">("system");
+  const findOpen = signal(false);
+  const findQuery = signal("");
+  const findMatches = signal<{ active: number; total: number } | null>(null);
+  const deviceToolbarOpen = signal(false);
+  const viewportPreset = signal("responsive");
+  const viewportWidth = signal(390);
+  const viewportHeight = signal(844);
+  const widthDraft = signal("390");
+  const heightDraft = signal("844");
+  const pickActive = signal(false);
+  const statusNotice = signal<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flashNotice = (msg: string) => {
+    statusNotice.set(msg);
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => statusNotice.set(null), 2400);
+  };
+
+  const applyZoomAndScheme = (ref?: WebViewRef) => {
+    const target = ref ?? refs[activeId()];
+    if (!target) return;
+    target.injectJavaScript(buildZoomAndSchemeScript(zoom(), previewScheme()));
+  };
+
+  const setZoom = (next: number) => {
+    const clamped = clampZoomFactor(next);
+    zoom.set(clamped);
+    applyZoomAndScheme();
+    zoomIndicatorVisible.set(true);
+    if (zoomTimer) clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => zoomIndicatorVisible.set(false), 1500);
+  };
+
+  const setScheme = (next: "system" | "light" | "dark") => {
+    previewScheme.set(next);
+    applyZoomAndScheme();
+  };
+
+  const runFind = (query: string, forward: boolean, resetOrdinal = false) => {
+    const ref = refs[activeId()];
+    if (!ref || !query) {
+      findMatches.set(null);
+      return;
+    }
+    const qJson = JSON.stringify(query);
+    const script = `(() => {
+      try {
+        const q = ${qJson};
+        const text = (document.body && document.body.innerText) || '';
+        const lower = text.toLowerCase();
+        const ql = q.toLowerCase();
+        let total = 0, pos = 0;
+        while (ql && (pos = lower.indexOf(ql, pos)) !== -1) { total++; pos += ql.length; }
+        const found = typeof window.find === 'function' ? window.find(q, false, ${!forward}, true, false, false, false) : false;
+        return { total, found };
+      } catch { return { total: 0, found: false }; }
+    })()`;
+    void ref
+      .evaluate(script)
+      .then((res) => {
+        const val = (res?.value ?? {}) as { total?: number; found?: boolean };
+        const total = typeof val.total === "number" ? val.total : 0;
+        if (total === 0) {
+          findMatches.set({ active: 0, total: 0 });
+          return;
+        }
+        const prev = findMatches();
+        const nextActive = resetOrdinal || !prev || prev.total !== total
+          ? 1
+          : forward
+            ? (prev.active % total) + 1
+            : ((prev.active - 2 + total) % total) + 1;
+        findMatches.set({ active: nextActive, total });
+      })
+      .catch(() => {
+        ref.injectJavaScript(
+          `try { window.find(${qJson}, false, ${!forward}, true); } catch {}`,
+        );
+      });
+  };
+
+  const togglePicker = (next?: boolean) => {
+    const target = next ?? !pickActive();
+    pickActive.set(target);
+    refs[activeId()]?.injectJavaScript(buildElementPickerScript(target));
+  };
 
   const activeTab = (): BrowserTab =>
     tabs().find((x) => x.id === activeId()) ?? tabs()[0];
 
   const persistTabs = () => {
+    if (props.initialUrl) return;
     void Storage.setItem(
       BROWSER_TABS_KEY,
       JSON.stringify({ tabs: tabs(), activeId: activeId() }),
@@ -173,34 +396,35 @@ export function BrowserPanel(props: {
   };
 
   void (async () => {
-    try {
-      const restored =
-        props.restoreTabs === false
-          ? null
-          : parseBrowserTabs(await Storage.getItem(BROWSER_TABS_KEY));
-      if (!restored && props.homepage) {
-        const u = normalizeBrowserInput(
-          props.homepage,
-          expandCwd(props.cwd ?? ""),
-          props.searchTemplate,
-        );
-        if (u) {
-          tabs.set([{ id: "t1", url: u, title: "" }]);
-          urlDraft.set(u);
-          lastSyncedUrl = u;
+    if (!props.initialUrl && !lastHandledPreviewSeq) {
+      try {
+        const restored =
+          props.restoreTabs === false
+            ? null
+            : parseBrowserTabs(await Storage.getItem(BROWSER_TABS_KEY));
+        if (lastHandledPreviewSeq > 0) return;
+        if (!restored && props.homepage) {
+          const u = normalizeBrowserInput(
+            props.homepage,
+            expandCwd(props.cwd ?? ""),
+            props.searchTemplate,
+          );
+          if (u) {
+            tabs.set([{ id: "t1", url: u, title: "" }]);
+            urlDraft.set(u);
+            lastSyncedUrl = u;
+          }
+        } else if (restored) {
+          tabs.set(restored.tabs);
+          activeId.set(restored.activeId);
+          urlDraft.set(restored.tabs.find((x) => x.id === restored.activeId)?.url ?? "");
+          lastSyncedUrl = urlDraft();
         }
-      } else if (restored) {
-        tabs.set(restored.tabs);
-        activeId.set(restored.activeId);
-        urlDraft.set(restored.tabs.find((x) => x.id === restored.activeId)?.url ?? "");
-        lastSyncedUrl = urlDraft();
-      }
-    } catch {}
+      } catch {}
+    }
     try {
       history.set(parseBrowserHistory(await Storage.getItem(BROWSER_HISTORY_KEY)));
     } catch {}
-    // Local dev-server discovery by loopback port probe (original uses a
-    // server-side scanner + configured URLs; NSH probes common ports).
     const found: string[] = [];
     for (const port of DEV_PORTS) {
       try {
@@ -237,10 +461,18 @@ export function BrowserPanel(props: {
       return;
     }
     loadError.set(null);
+    pickActive.set(false);
     setTab(activeId(), { url });
     urlDraft.set(url);
     lastSyncedUrl = url;
   };
+  effect(() => {
+    const req = props.requestedPreview;
+    if (req && req.seq > lastHandledPreviewSeq && req.url.trim()) {
+      lastHandledPreviewSeq = req.seq;
+      navigate(req.url);
+    }
+  });
   const pushHistory = (url: string, title: string) => {
     if (!/^(https?|file):/.test(url)) return;
     const next = [
@@ -258,6 +490,8 @@ export function BrowserPanel(props: {
     lastSyncedUrl = "";
     nav.set(null);
     loadError.set(null);
+    pickActive.set(false);
+    findOpen.set(false);
     persistTabs();
   };
   const closeTab = (id: string) => {
@@ -270,17 +504,67 @@ export function BrowserPanel(props: {
       urlDraft.set(fallback.url);
       lastSyncedUrl = fallback.url;
       nav.set(null);
+      pickActive.set(false);
     }
     persistTabs();
   };
+
+  const applyViewportPreset = (id: string) => {
+    viewportPreset.set(id);
+    if (id === "responsive") return;
+    const preset = PREVIEW_VIEWPORT_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    viewportWidth.set(preset.width);
+    viewportHeight.set(preset.height);
+    widthDraft.set(String(preset.width));
+    heightDraft.set(String(preset.height));
+  };
+
+  const commitCustomDimensions = () => {
+    const w = parseInt(widthDraft(), 10);
+    const h = parseInt(heightDraft(), 10);
+    if (
+      Number.isInteger(w) &&
+      w >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
+      w <= PREVIEW_VIEWPORT_MAX_DIMENSION
+    ) {
+      viewportWidth.set(w);
+      viewportPreset.set("custom");
+    } else {
+      widthDraft.set(String(viewportWidth()));
+    }
+    if (
+      Number.isInteger(h) &&
+      h >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
+      h <= PREVIEW_VIEWPORT_MAX_DIMENSION
+    ) {
+      viewportHeight.set(h);
+      viewportPreset.set("custom");
+    } else {
+      heightDraft.set(String(viewportHeight()));
+    }
+  };
+
+  const rotateViewport = () => {
+    const nextW = viewportHeight();
+    const nextH = viewportWidth();
+    viewportWidth.set(nextW);
+    viewportHeight.set(nextH);
+    widthDraft.set(String(nextW));
+    heightDraft.set(String(nextH));
+    if (viewportPreset() === "responsive") viewportPreset.set("custom");
+  };
+
   const chromeBtn =
-    "size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40";
+    "size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40";
+  const isFixedViewport = () => deviceToolbarOpen() && viewportPreset() !== "responsive";
 
   return (
     <View
       class="w-full self-center flex-1 min-h-0"
       style={props.maxWidth ? { maxWidth: props.maxWidth } : undefined}
     >
+      {/* Tab strip */}
       <View class="flex-row items-center gap-1 px-2 pt-2">
         {tabs().map((tab) => (
           <View
@@ -293,6 +577,7 @@ export function BrowserPanel(props: {
               lastSyncedUrl = tab.url;
               nav.set(null);
               loadError.set(null);
+              pickActive.set(false);
               persistTabs();
             }}
           >
@@ -321,14 +606,16 @@ export function BrowserPanel(props: {
           <Icon name="plus" size={14} />
         </Button>
       </View>
-      <View class="flex-row items-center gap-1 px-2 py-1.5">
+
+      {/* Chrome row (PreviewChromeRow.tsx) */}
+      <View class="flex-row items-center gap-1 px-2 py-1.5 border-b border-border/60">
         <Button
           class={chromeBtn}
           accessibilityLabel={t("Back")}
           disabled={!nav()?.canGoBack}
           onPress={() => refs[activeId()]?.goBack()}
         >
-          <Icon name="chevron-left" size={16} />
+          <Icon name="chevron-left" size={15} />
         </Button>
         <Button
           class={chromeBtn}
@@ -336,7 +623,7 @@ export function BrowserPanel(props: {
           disabled={!nav()?.canGoForward}
           onPress={() => refs[activeId()]?.goForward()}
         >
-          <Icon name="chevron-right" size={16} />
+          <Icon name="chevron-right" size={15} />
         </Button>
         <Button
           class={chromeBtn}
@@ -347,7 +634,7 @@ export function BrowserPanel(props: {
             else ref?.reload();
           }}
         >
-          <Icon name={nav()?.loading ? "x" : "rotate-cw"} size={15} />
+          <Icon name={nav()?.loading ? "x" : "rotate-cw"} size={14} />
         </Button>
         <Input
           value={urlDraft()}
@@ -355,36 +642,438 @@ export function BrowserPanel(props: {
           onSubmit={() => navigate(urlDraft())}
           placeholder={t("Search or enter URL")}
           accessibilityLabel={t("Search or enter URL")}
-          class="flex-1 h-8 text-sm px-2 border border-border rounded-md bg-background"
+          class="flex-1 h-7 text-xs px-2 border border-border rounded-md bg-background"
         />
+        {/* Pick element */}
+        <Button
+          class={`${chromeBtn} ${pickActive() ? "bg-accent" : ""}`}
+          accessibilityLabel={t("Pick element")}
+          disabled={!activeTab().url}
+          onPress={() => togglePicker()}
+        >
+          <Icon name="mouse-pointer-click" size={14} />
+        </Button>
+        {/* Device viewport toolbar toggle */}
+        <Button
+          class={`${chromeBtn} ${deviceToolbarOpen() ? "bg-accent" : ""}`}
+          accessibilityLabel={
+            deviceToolbarOpen() ? t("Hide device toolbar") : t("Show device toolbar")
+          }
+          disabled={!activeTab().url}
+          onPress={() => deviceToolbarOpen.set(!deviceToolbarOpen())}
+        >
+          <Icon name="smartphone" size={14} />
+        </Button>
+        {/* Floating mini-player */}
+        {!props.hideMiniPlayerAction && props.onOpenMiniPlayer ? (
+          <Button
+            class={chromeBtn}
+            accessibilityLabel={t("Floating browser preview")}
+            disabled={!activeTab().url}
+            onPress={() =>
+              props.onOpenMiniPlayer?.({
+                url: activeTab().url,
+                title: browserTabLabel(activeTab()),
+                zoom: zoom(),
+              })
+            }
+          >
+            <Icon name="picture-in-picture-2" size={14} />
+          </Button>
+        ) : null}
+        {/* PreviewMoreMenu */}
+        <Menu
+          trigger={
+            <View class={chromeBtn} accessibilityLabel={t("Preview menu")}>
+              <Icon name="more-vertical" size={14} />
+            </View>
+          }
+          popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
+        >
+          <MenuItem
+            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              if (!activeTab().url) return;
+              findOpen.set(true);
+            }}
+          >
+            <Text>{t("Find on page")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              const ref = refs[activeId()];
+              if (!ref) return;
+              ref.injectJavaScript("location.reload(true);");
+            }}
+          >
+            <Text>{t("Hard reload")}</Text>
+          </MenuItem>
+          {props.onPopoutWindow ? (
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+              onSelect={() => {
+                if (!activeTab().url) return;
+                props.onPopoutWindow?.({
+                  url: activeTab().url,
+                  title: browserTabLabel(activeTab()),
+                  zoom: zoom(),
+                });
+              }}
+            >
+              <Text>{t("Open separate preview window")}</Text>
+            </MenuItem>
+          ) : null}
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => deviceToolbarOpen.set(!deviceToolbarOpen())}
+          >
+            <Text>
+              {deviceToolbarOpen() ? t("Hide device toolbar") : t("Show device toolbar")}
+            </Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(zoom() + 0.1)}
+          >
+            <Text>{`${t("Zoom in")} (${Math.round(zoom() * 100)}%)`}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(zoom() - 0.1)}
+          >
+            <Text>{t("Zoom out")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(1)}
+          >
+            <Text>{t("Reset zoom")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() =>
+              setScheme(
+                previewScheme() === "system"
+                  ? "light"
+                  : previewScheme() === "light"
+                    ? "dark"
+                    : "system",
+              )
+            }
+          >
+            <Text>{`${t("Appearance")}: ${previewScheme() === "system" ? t("System") : previewScheme() === "light" ? t("Light") : t("Dark")}`}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              if (!activeTab().url) return;
+              void Clipboard.writeText(activeTab().url).catch(() => {});
+            }}
+          >
+            <Text>{t("Copy URL")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              if (!activeTab().url) return;
+              void openUrl(activeTab().url).catch(() => {});
+            }}
+          >
+            <Text>{t("Open in external browser")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => {
+              refs[activeId()]?.injectJavaScript(
+                "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
+              );
+              history.set([]);
+              persistHistory([]);
+            }}
+          >
+            <Text>{t("Clear browsing data")}</Text>
+          </MenuItem>
+        </Menu>
       </View>
+
+      {/* Device Viewport Toolbar (BrowserDeviceToolbar.tsx) */}
+      {deviceToolbarOpen() && activeTab().url ? (
+        <View class="flex-row items-center gap-1.5 px-2 py-1 border-b border-border/60 bg-muted/30">
+          <View class="w-[156px]">
+            <Select
+              class="w-full"
+              placement="bottom"
+              align="start"
+              cover={false}
+              popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+              listClass="max-h-[280px]"
+              itemClass="h-7 px-2 rounded-md flex-row items-center text-xs text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+              trigger={
+                <View class="w-full h-7 flex-row items-center gap-1 rounded-md border border-border bg-background px-2">
+                  <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>
+                    {viewportPreset() === "responsive"
+                      ? t("Responsive")
+                      : (PREVIEW_VIEWPORT_PRESETS.find((p) => p.id === viewportPreset())?.label ??
+                        t("Responsive"))}
+                  </Text>
+                  <Icon name="chevron-down" size={12} />
+                </View>
+              }
+              value={viewportPreset()}
+              onChange={(e) => {
+                if (e.value != null) applyViewportPreset(e.value);
+              }}
+              items={[
+                { value: "responsive", title: t("Responsive") },
+                ...PREVIEW_VIEWPORT_PRESETS.map((p) => ({
+                  value: p.id,
+                  title: `${p.label} (${p.width}×${p.height})`,
+                })),
+              ]}
+              accessibilityLabel={t("Show device toolbar")}
+            />
+          </View>
+          <Input
+            value={widthDraft()}
+            onChange={(e) => widthDraft.set(e.value)}
+            onBlur={commitCustomDimensions}
+            onSubmit={commitCustomDimensions}
+            accessibilityLabel="Viewport width"
+            class="w-[54px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
+          />
+          <Text class="text-xs text-muted-foreground">×</Text>
+          <Input
+            value={heightDraft()}
+            onChange={(e) => heightDraft.set(e.value)}
+            onBlur={commitCustomDimensions}
+            onSubmit={commitCustomDimensions}
+            accessibilityLabel="Viewport height"
+            class="w-[54px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
+          />
+          <Button
+            class={chromeBtn}
+            accessibilityLabel={t("Rotate")}
+            onPress={rotateViewport}
+          >
+            <Icon name="rotate-cw" size={13} />
+          </Button>
+          <View class="flex-1" />
+          <View class="flex-row items-center gap-0.5">
+            <Button
+              class="size-6 items-center justify-center rounded hover:bg-accent"
+              accessibilityLabel={t("Zoom out")}
+              onPress={() => setZoom(zoom() - 0.1)}
+            >
+              <Icon name="minus" size={12} />
+            </Button>
+            <Button
+              class="h-6 px-1.5 items-center justify-center rounded hover:bg-accent"
+              accessibilityLabel={t("Reset zoom")}
+              onPress={() => setZoom(1)}
+            >
+              <Text class="text-[11px] font-mono text-muted-foreground">
+                {`${Math.round(zoom() * 100)}%`}
+              </Text>
+            </Button>
+            <Button
+              class="size-6 items-center justify-center rounded hover:bg-accent"
+              accessibilityLabel={t("Zoom in")}
+              onPress={() => setZoom(zoom() + 0.1)}
+            >
+              <Icon name="plus" size={12} />
+            </Button>
+          </View>
+          <Button
+            class={chromeBtn}
+            accessibilityLabel={t("Hide device toolbar")}
+            onPress={() => {
+              viewportPreset.set("responsive");
+              deviceToolbarOpen.set(false);
+            }}
+          >
+            <Icon name="x" size={13} />
+          </Button>
+        </View>
+      ) : null}
+
       {loadError() ? (
-        <Text class="px-2 pb-1 text-xs" style={{ color: "#dc2626" }}>
+        <Text class="px-2 py-1 text-xs" style={{ color: "#dc2626" }}>
           {loadError()}
         </Text>
       ) : null}
+      {statusNotice() ? (
+        <View class="px-3 py-1 bg-muted/60 border-b border-border/50 flex-row items-center justify-between">
+          <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>
+            {statusNotice()}
+          </Text>
+          <Button
+            class="size-5 items-center justify-center rounded hover:bg-accent"
+            accessibilityLabel={t("Close")}
+            onPress={() => statusNotice.set(null)}
+          >
+            <Icon name="x" size={11} />
+          </Button>
+        </View>
+      ) : null}
+
       {activeTab().url ? (
-        <WebView
-          ref={(r: WebViewRef) => {
-            refs[activeTab().id] = r;
-          }}
-          src={activeTab().url}
-          allowOrigin={originOf(activeTab().url)}
-          class="border-t border-border"
-          style={{ flex: 1 }}
-          accessibilityLabel={t("Browser")}
-          onNavigationStateChange={(e) => {
-            nav.set(e);
-            if (e.url && e.url !== activeTab().url) {
-              setTab(activeTab().id, { url: e.url, title: e.title || activeTab().title });
-            }
-          }}
-          onLoad={(e) => {
-            pushHistory(e.url, e.title);
-            if (e.title) setTab(activeTab().id, { title: e.title });
-          }}
-          onError={(e) => loadError.set(e.message)}
-        />
+        <View class="flex-1 min-h-0" style={{ position: "relative" }}>
+          {isFixedViewport() ? (
+            <Scroll class="flex-1 bg-muted/30">
+              <View class="items-center py-4 px-3">
+                <View
+                  class="rounded-lg border border-border bg-background overflow-hidden shadow-sm"
+                  style={{ width: viewportWidth(), height: viewportHeight() }}
+                >
+                  <WebView
+                    ref={(r: WebViewRef) => {
+                      refs[activeTab().id] = r;
+                    }}
+                    src={activeTab().url}
+                    allowOrigin={originOf(activeTab().url)}
+                    zoomable
+                    style={{ flex: 1 }}
+                    accessibilityLabel={t("Browser")}
+                    onNavigationStateChange={(e) => {
+                      nav.set(e);
+                      if (e.url && e.url !== activeTab().url) {
+                        setTab(activeTab().id, { url: e.url, title: e.title || activeTab().title });
+                      }
+                    }}
+                    onLoad={(e) => {
+                      pushHistory(e.url, e.title);
+                      if (e.title) setTab(activeTab().id, { title: e.title });
+                      applyZoomAndScheme();
+                    }}
+                    onMessage={(e) => {
+                      try {
+                        const msg = JSON.parse(e.data) as {
+                          type?: string;
+                          selector?: string;
+                          text?: string;
+                        };
+                        if (msg.type === "t1-element-picked" && msg.selector) {
+                          pickActive.set(false);
+                          const summary = msg.text
+                            ? `${msg.selector} ("${msg.text}")`
+                            : msg.selector;
+                          void Clipboard.writeText(msg.selector).catch(() => {});
+                          props.onElementPicked?.(summary);
+                          flashNotice(`${t("Copied element selector")}: ${msg.selector}`);
+                        }
+                      } catch {}
+                    }}
+                    onError={(e) => loadError.set(e.message)}
+                  />
+                </View>
+              </View>
+            </Scroll>
+          ) : (
+            <WebView
+              ref={(r: WebViewRef) => {
+                refs[activeTab().id] = r;
+              }}
+              src={activeTab().url}
+              allowOrigin={originOf(activeTab().url)}
+              zoomable
+              style={{ flex: 1 }}
+              accessibilityLabel={t("Browser")}
+              onNavigationStateChange={(e) => {
+                nav.set(e);
+                if (e.url && e.url !== activeTab().url) {
+                  setTab(activeTab().id, { url: e.url, title: e.title || activeTab().title });
+                }
+              }}
+              onLoad={(e) => {
+                pushHistory(e.url, e.title);
+                if (e.title) setTab(activeTab().id, { title: e.title });
+                applyZoomAndScheme();
+              }}
+              onMessage={(e) => {
+                try {
+                  const msg = JSON.parse(e.data) as {
+                    type?: string;
+                    selector?: string;
+                    text?: string;
+                  };
+                  if (msg.type === "t1-element-picked" && msg.selector) {
+                    pickActive.set(false);
+                    const summary = msg.text
+                      ? `${msg.selector} ("${msg.text}")`
+                      : msg.selector;
+                    void Clipboard.writeText(msg.selector).catch(() => {});
+                    props.onElementPicked?.(summary);
+                    flashNotice(`${t("Copied element selector")}: ${msg.selector}`);
+                  }
+                } catch {}
+              }}
+              onError={(e) => loadError.set(e.message)}
+            />
+          )}
+
+          {/* In-page Find bar (PreviewFindBar.tsx) */}
+          {findOpen() ? (
+            <View
+              class="flex-row items-center gap-1 rounded-lg border border-border bg-popover px-2 py-1 shadow-md"
+              style={{ position: "absolute", top: 10, right: 10, zIndex: 30, width: 300 }}
+            >
+              <Input
+                value={findQuery()}
+                onChange={(e) => {
+                  findQuery.set(e.value);
+                  runFind(e.value, true, true);
+                }}
+                onSubmit={() => runFind(findQuery(), true)}
+                placeholder={t("Find in page")}
+                accessibilityLabel={t("Find in page")}
+                class="flex-1 h-7 text-xs px-1.5 bg-background rounded border border-border"
+              />
+              {findMatches() ? (
+                <Text class="text-[11px] font-mono text-muted-foreground px-1">
+                  {`${findMatches()!.total === 0 ? 0 : findMatches()!.active}/${findMatches()!.total}`}
+                </Text>
+              ) : null}
+              <Button
+                class="size-6 items-center justify-center rounded hover:bg-accent"
+                accessibilityLabel={t("Previous match")}
+                onPress={() => runFind(findQuery(), false)}
+              >
+                <Icon name="chevron-up" size={13} />
+              </Button>
+              <Button
+                class="size-6 items-center justify-center rounded hover:bg-accent"
+                accessibilityLabel={t("Next match")}
+                onPress={() => runFind(findQuery(), true)}
+              >
+                <Icon name="chevron-down" size={13} />
+              </Button>
+              <Button
+                class="size-6 items-center justify-center rounded hover:bg-accent"
+                accessibilityLabel={t("Close find")}
+                onPress={() => {
+                  findOpen.set(false);
+                  findQuery.set("");
+                  findMatches.set(null);
+                }}
+              >
+                <Icon name="x" size={13} />
+              </Button>
+            </View>
+          ) : null}
+
+          {/* Transient ZoomIndicator pill (ZoomIndicator.tsx) */}
+          {zoomIndicatorVisible() && !findOpen() ? (
+            <View
+              class="rounded-full border border-border bg-popover px-2.5 py-1 shadow-sm"
+              style={{ position: "absolute", top: 10, right: 10, zIndex: 25 }}
+            >
+              <Text class="text-xs font-medium text-foreground">
+                {`${Math.round(zoom() * 100)}%`}
+              </Text>
+            </View>
+          ) : null}
+        </View>
       ) : (
         <View class="flex-1 min-h-0 px-5 py-8">
           <View class="w-full max-w-xl self-center gap-6">

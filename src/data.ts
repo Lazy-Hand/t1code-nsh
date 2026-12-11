@@ -84,6 +84,13 @@ export interface Thread {
   messages: Message[];
 }
 
+/** Pending permission approval on this thread (approval message not yet resolved). */
+export function threadPendingApproval(thread: Thread): boolean {
+  return thread.messages.some(
+    (m) => m.role === "approval" && (!m.approvalState || m.approvalState === "pending"),
+  );
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -112,6 +119,74 @@ export function deriveThreadTitle(text: string): string {
   const cut = clean.slice(0, 48);
   const lastSpace = cut.lastIndexOf(" ");
   return (lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+}
+
+/**
+ * Deterministic workspace monogram & 14%-tinted palette, ported verbatim
+ * from /Users/lazyhand/workspace/t1-code:
+ * - packages/shared/src/projectMonogram.ts
+ * - apps/web/src/projectIdentity.ts
+ * - apps/web/src/projectIconColors.ts
+ * - apps/web/src/components/ProjectMonogram.tsx
+ */
+const PROJECT_ICON_RGB: readonly {
+  readonly light: readonly [number, number, number];
+  readonly dark: readonly [number, number, number];
+}[] = [
+  { light: [75, 85, 99], dark: [156, 163, 175] }, // gray
+  { light: [220, 38, 38], dark: [248, 113, 113] }, // red
+  { light: [234, 88, 12], dark: [251, 146, 60] }, // orange
+  { light: [217, 119, 6], dark: [251, 191, 36] }, // amber
+  { light: [202, 138, 4], dark: [250, 204, 21] }, // yellow
+  { light: [101, 163, 13], dark: [163, 230, 53] }, // lime
+  { light: [22, 163, 74], dark: [74, 222, 128] }, // green
+  { light: [5, 150, 105], dark: [52, 211, 153] }, // emerald
+  { light: [13, 148, 136], dark: [45, 212, 191] }, // teal
+  { light: [8, 145, 178], dark: [34, 211, 238] }, // cyan
+  { light: [2, 132, 199], dark: [56, 189, 248] }, // sky
+  { light: [37, 99, 235], dark: [96, 165, 250] }, // blue
+  { light: [79, 70, 229], dark: [129, 140, 248] }, // indigo
+  { light: [124, 58, 237], dark: [167, 139, 250] }, // violet
+  { light: [147, 51, 234], dark: [192, 132, 252] }, // purple
+  { light: [192, 38, 211], dark: [232, 121, 249] }, // fuchsia
+  { light: [219, 39, 119], dark: [244, 114, 182] }, // pink
+  { light: [225, 29, 72], dark: [251, 113, 133] }, // rose
+];
+
+const SINGLE_GLYPH_SCRIPT = /^[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u;
+
+/** Derive 1–2 char workspace monogram text (mirrors projectMonogram.ts). */
+export function projectMonogram(projectName: string): string {
+  const words = projectName.normalize("NFKC").trim().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const firstWord = words[0];
+  if (!firstWord) return "PR";
+  const glyphs = Array.from(firstWord);
+  const first = glyphs[0] ?? "P";
+  if (SINGLE_GLYPH_SCRIPT.test(first)) return first;
+  const second =
+    glyphs.slice(1).find((g) => /\p{N}/u.test(g)) ??
+    (words.length > 1 ? Array.from(words[words.length - 1] ?? "")[0] : glyphs[glyphs.length - 1]) ??
+    first;
+  return `${first.toUpperCase()}${second.toUpperCase()}`;
+}
+
+/** Deterministic monogram text, foreground color, and 14%-opacity tinted background. */
+export function projectMonogramStyle(
+  projectName: string,
+  scheme: "light" | "dark",
+): { text: string; fg: string; bg: string } {
+  const seed = projectName.normalize("NFKC").trim().toLocaleLowerCase("en-US") || "project";
+  let index = 0;
+  for (const glyph of seed) {
+    index = (index * 31 + (glyph.codePointAt(0) ?? 0)) % PROJECT_ICON_RGB.length;
+  }
+  const entry = PROJECT_ICON_RGB[index] ?? PROJECT_ICON_RGB[11];
+  const [r, g, b] = scheme === "dark" ? entry.dark : entry.light;
+  return {
+    text: projectMonogram(projectName),
+    fg: `rgb(${r}, ${g}, ${b})`,
+    bg: `rgba(${r}, ${g}, ${b}, 0.14)`,
+  };
 }
 
 export const projects: Project[] = [
