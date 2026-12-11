@@ -26,6 +26,7 @@ import {
   LABS_SETTINGS_KEY,
   SNAP_SHOT_SETTINGS_KEY,
   BROWSER_SETTINGS_KEY,
+  MCP_SERVERS_STORAGE_KEY,
 } from "./src/persistence";
 import { deriveThreadTitle, type Message } from "./src/data";
 import { parseT3ProjectScripts } from "./src/workspace";
@@ -2175,15 +2176,128 @@ test("mcp config parsers and editors", async () => {
   expect(splitCommandArgs("-y @scope/pkg --flag 'two words' \"three words\"")).toEqual(["-y", "@scope/pkg", "--flag", "two words", "three words"]);
 });
 
-test("tools page renders discovery state and add form", async () => {
+test("tools page renders both sections and the add form", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
   await app.press("Tools");
   // Discovery outcome depends on the host machine's real agent configs
-  // (entries, empty state, or read errors) — the section title always renders.
+  // (entries, empty state, or read errors) — both section titles always render.
   await app.waitUntil(() => app.texts().includes("Found in your agents"));
+  expect(app.texts()).toContain("MCP servers");
   await app.press("Add server");
-  await app.waitUntil(() => app.texts().includes("Server name"));
+  await app.waitUntil(() => app.texts().includes("Add an MCP server"));
+});
+
+test("mcp servers logic: grouping, notes, import detection, form validation", async () => {
+  const {
+    gatewayLikeOf,
+    groupMcpServers,
+    mcpServerNote,
+    isAgentMcpServerInT3,
+    suggestMcpServerName,
+  } = await import("./src/mcpServers");
+  const { draftOf, draftProblem, configOf } = await import("./src/mcpServerForm");
+  const stdio = (command: string, env: never[] = []) => ({
+    enabled: true,
+    transport: { type: "stdio" as const, command, args: [] as string[], env },
+  });
+  const http = (url: string, headers: never[] = []) => ({
+    enabled: true,
+    transport: { type: "http" as const, url, headers },
+  });
+  const local = gatewayLikeOf("a", stdio("npx") as never, true);
+  expect(local.signIn).toBe("no-sign-in");
+  expect(mcpServerNote(local, local.config)?.kind).toBe("local");
+  const remote = gatewayLikeOf("b", http("https://localhost:8080/mcp") as never, true);
+  expect(mcpServerNote(remote, remote.config)).toBeNull();
+  const grouped = groupMcpServers([local, remote]);
+  expect(grouped.showGroupHeaders).toBe(true);
+  expect(grouped.groups.map((g) => g.group)).toEqual(["needs-sign-in", "other"]);
+  const insecure = gatewayLikeOf("c", http("https://203.0.113.9/mcp") as never, true);
+  expect(mcpServerNote(insecure, insecure.config)?.kind).toBe("insecure");
+  const off = gatewayLikeOf("d", { ...stdio("npx"), enabled: false } as never, true);
+  expect(mcpServerNote(off, off.config)?.kind).toBe("turned-off");
+  expect(suggestMcpServerName("My Server!", new Set())).toBe("my-server");
+  expect(suggestMcpServerName("My Server!", new Set(["my-server"]))).toBe("my-server-2");
+  const found = {
+    name: "dbx",
+    transport: { type: "stdio", command: "dbx-mcp", args: ["-x"], env: [{ name: "K", value: "V" }] },
+    sources: [{ driver: "codex", agent: "Codex", file: "~/.codex/config.toml" }],
+  };
+  const saved = {
+    dbx: {
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "dbx-mcp",
+        args: ["-x"],
+        env: [{ name: "K", value: "V", sensitive: false }],
+      },
+    },
+  };
+  expect(isAgentMcpServerInT3(found as never, saved as never)).toBe(true);
+  expect(
+    isAgentMcpServerInT3(
+      { ...found, transport: { ...found.transport, command: "other" } } as never,
+      saved as never,
+    ),
+  ).toBe(false);
+  // Form validation + config round-trip.
+  expect(draftProblem(draftOf(""), new Set())?.field).toBe("name");
+  expect(draftProblem(draftOf("Bad Name"), new Set())?.field).toBe("name");
+  expect(draftProblem(draftOf("srv", http("https://example.com/mcp").transport), new Set(["srv"]))?.reason).toBe("taken");
+  expect(draftProblem(draftOf("srv", http("https://example.com/mcp").transport), new Set())).toBeUndefined();
+  const roundTrip = configOf(draftOf("srv", stdio("npx").transport));
+  expect(roundTrip.transport).toEqual(stdio("npx").transport);
+});
+
+test("tools page: add server validates then saves to the registry", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().includes("MCP servers"));
+  await app.press("Add server");
+  await app.waitUntil(() => app.texts().includes("Add an MCP server"));
+  // Empty submit surfaces the name problem (original attempted-state validation).
+  await app.press("Add server >> nth=1");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("starting with a letter")),
+  );
+  await app.type("label:Name", "myserver");
+  await app.type("label:Command", "npx");
+  await app.press("Add server >> nth=1");
+  await app.waitUntil(() =>
+    (app.storage()[MCP_SERVERS_STORAGE_KEY] ?? "").includes('"myserver"'),
+  );
+  await app.waitUntil(() => app.texts().includes("myserver"));
+});
+
+test("tools page: edit and remove a stored server", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MCP_SERVERS_STORAGE_KEY]: JSON.stringify({
+        srv: {
+          enabled: true,
+          transport: { type: "stdio", command: "srv", args: [], env: [] },
+        },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().includes("srv"));
+  await app.press("More for srv");
+  await app.press("Edit");
+  await app.waitUntil(() => app.texts().includes("Edit srv"));
+  await app.press("Cancel");
+  await app.waitUntil(() => !app.texts().includes("Edit srv"));
+  await app.press("More for srv");
+  await app.press("Remove");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Remove srv?")));
+  await app.press("Remove");
+  await app.waitUntil(() => !(app.storage()[MCP_SERVERS_STORAGE_KEY] ?? "").includes('"srv"'));
 });
 
 test("sidebar blocks group members adjacently", async () => {

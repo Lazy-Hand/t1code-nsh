@@ -1,24 +1,21 @@
 import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
-import { AlertDialog, Button, DiffView, Input, Menu, MenuItem, MenuSeparator, Select, Slider, Switch } from "nsh/base";
+import { AlertDialog, Button, Checkbox, DiffView, Input, Menu, MenuItem, MenuSeparator, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
 import {
   CATALOG_STORAGE_KEY,
   PERMISSION_MODE_LABELS,
-  deleteMcpServer,
   describeSchedule,
   discoverMcpServers,
   errorText,
   listMcpSources,
-  probeMcpServer,
   fetchAcpRegistry,
   type AcpRegistryAgent,
   probeProviderBinary,
   updateProviderCli,
   type LocalSimulatorProbe,
   type SshProbeResult,
-  saveMcpServer,
   splitCommandArgs,
   type McpServerEntry,
   type ModelCatalog,
@@ -64,6 +61,33 @@ import {
 } from "./threadDetailsItems";
 import { SidebarRowLines } from "./Sidebar";
 import {
+  aggregateAgentMcpServers,
+  formatAgentSourcesCompact,
+  formatAgentSourcesDetail,
+  gatewayLikeOf,
+  gatewayOffImpact,
+  groupMcpServers,
+  isAgentMcpServerInT3,
+  mcpServerNote,
+  mcpServerTransportSummary,
+  sortAgentMcpServers,
+  suggestMcpServerName,
+  type AgentMcpServerLike,
+  type McpGatewayLike,
+  type McpServerGroup,
+  type McpServerNoteKind,
+} from "./mcpServers";
+import {
+  configOf,
+  draftOf,
+  draftProblem,
+  keepsSavedValue,
+  newVariableDraft,
+  type McpServerDraft,
+  type McpServerDraftProblem,
+  type McpVariableDraft,
+} from "./mcpServerForm";
+import {
   nativeLanguageName,
   SUPPORTED_LOCALES,
   SYSTEM_LANGUAGE,
@@ -71,6 +95,7 @@ import {
   type TranslationKey,
 } from "./i18n";
 import type {
+  McpServerConfig,
   GeneralSettings,
   NotificationMode,
   ProjectAction,
@@ -102,6 +127,8 @@ import {
   BROWSER_SETTINGS_KEY,
   DEFAULT_BROWSER_SETTINGS,
   GENERAL_STORAGE_KEY,
+  loadMcpServers,
+  saveMcpServers,
   LABS_SETTINGS_KEY,
   MODEL_PREFS_KEY,
   PROJECT_SETTINGS_KEY,
@@ -1210,6 +1237,413 @@ function FontRow(props: {
         </View>
       </View>
     </SettingRow>
+  );
+}
+
+
+type McpDialogMode =
+  | { kind: "add" }
+  | { kind: "edit"; name: string; config: McpServerConfig }
+  | { kind: "import"; name: string; server: AgentMcpServerLike };
+
+function mcpServerNoteCopy(kind: McpServerNoteKind): { label: string; detail: string } {
+  switch (kind) {
+    case "signed-in-turned-off":
+      return {
+        label: t("Turned off"),
+        detail: t("Turned off in settings. T3 Code still holds its sign-in."),
+      };
+    case "signed-in-local":
+      return {
+        label: t("Local"),
+        detail: t("Runs on this machine. T3 Code still holds its sign-in."),
+      };
+    case "signed-in-insecure":
+      return {
+        label: t("Plain HTTP"),
+        detail: t("Plain HTTP to another machine; T3 Code won't send it a sign-in. T3 Code still holds its sign-in."),
+      };
+    case "unreachable":
+      return {
+        label: t("Unreachable"),
+        detail: t("Couldn't reach it to check for a sign-in."),
+      };
+    case "headers":
+      return {
+        label: t("Uses headers"),
+        detail: t("Uses the headers set here. Every agent gets it."),
+      };
+    case "no-sign-in":
+      return {
+        label: t("No sign-in"),
+        detail: t("Needs no sign-in. Every agent gets it."),
+      };
+    case "local":
+      return {
+        label: t("Local"),
+        detail: t("Runs on this machine; agents start it themselves."),
+      };
+    case "insecure":
+      return {
+        label: t("Plain HTTP"),
+        detail: t("Plain HTTP to another machine; T3 Code won't send it a sign-in."),
+      };
+    case "turned-off":
+      return { label: t("Turned off"), detail: t("Turned off in settings.") };
+  }
+}
+
+function mcpProblemText(problem: McpServerDraftProblem): string {
+  switch (problem.field) {
+    case "name":
+      return problem.reason === "taken"
+        ? t("T3 Code already has a server with this name.")
+        : t("Use lowercase letters, digits, - and _, starting with a letter.");
+    case "command":
+      return t("Enter the command that starts the server.");
+    case "url":
+      return problem.reason === "missing"
+        ? t("Enter the server's URL.")
+        : t("Enter an http:// or https:// URL.");
+    case "clientId":
+      return t("Enter the client ID you registered.");
+    case "issuer":
+    case "tokenEndpoint":
+      return t("Enter an http:// or https:// URL.");
+    case "variable":
+      return problem.reason === "name"
+        ? t("Give it a name without spaces.")
+        : problem.reason === "duplicate"
+          ? t("This name is already used above.")
+          : t("Enter a value, or remove it.");
+  }
+}
+
+function McpField(props: {
+  label: string;
+  problem?: McpServerDraftProblem;
+  children?: JSX.Element;
+}) {
+  return (
+    <View class="gap-1.5">
+      <Text class="text-sm font-medium text-foreground">{props.label}</Text>
+      {props.children}
+      {props.problem ? (
+        <Text class="text-xs" style={{ color: "#dc2626" }}>
+          {mcpProblemText(props.problem)}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const MCP_INPUT_CLASS =
+  "w-full h-8 text-sm px-2.5 border border-border rounded-md bg-background text-foreground";
+
+function McpVariableRow(props: {
+  variable: McpVariableDraft;
+  http: boolean;
+  problem?: McpServerDraftProblem;
+  onChange: (patch: Partial<McpVariableDraft>) => void;
+  onRemove: () => void;
+}) {
+  const saved = keepsSavedValue(props.variable);
+  return (
+    <View class="gap-1">
+      <View class="flex-row items-center gap-2">
+        <View style={{ width: 176 }} class="shrink-0">
+          <Input
+            value={props.variable.name}
+            onChange={(e) => props.onChange({ name: e.value })}
+            placeholder={props.http ? "Authorization" : "API_KEY"}
+            accessibilityLabel={props.http ? t("Header name") : t("Variable name")}
+            class={MCP_INPUT_CLASS}
+          />
+        </View>
+        <Input
+          value={props.variable.value}
+          masked={props.variable.sensitive}
+          onChange={(e) => props.onChange({ value: e.value })}
+          placeholder={saved ? t("Saved. Type to replace it.") : t("Value")}
+          accessibilityLabel={
+            props.http
+              ? t("Value of header %{name}", { name: props.variable.name })
+              : t("Value of %{name}", { name: props.variable.name })
+          }
+          class="flex-1 min-w-0 h-8 text-sm px-2.5 border border-border rounded-md bg-background text-foreground"
+        />
+        <Checkbox
+          checked={props.variable.sensitive}
+          disabled={saved}
+          onChange={(e) => props.onChange({ sensitive: e.checked })}
+          accessibilityLabel={t("Secret")}
+          class="flex-row items-center gap-2 shrink-0"
+          indicatorClass="size-4 rounded border border-border items-center justify-center checked:bg-primary opacity-100"
+          indicator={<Icon name="check" size={11} />}
+        >
+          <Text class="text-sm text-foreground">{t("Secret")}</Text>
+        </Checkbox>
+        <Button
+          class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+          accessibilityLabel={props.http ? t("Remove header") : t("Remove variable")}
+          onPress={props.onRemove}
+        >
+          <Icon name="x" size={14} color="#dc2626" />
+        </Button>
+      </View>
+      {props.problem ? (
+        <Text class="text-xs" style={{ color: "#dc2626" }}>
+          {mcpProblemText(props.problem)}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function McpServerDialogView(props: {
+  mode: McpDialogMode;
+  takenNames: ReadonlySet<string>;
+  onClose: () => void;
+  onSave: (name: string, config: McpServerConfig) => void;
+}) {
+  const mode = props.mode;
+  const initialDraft: McpServerDraft =
+    mode.kind === "add"
+      ? draftOf("")
+      : mode.kind === "edit"
+        ? draftOf(mode.name, mode.config.transport)
+        : draftOf(mode.name, mode.server.transport);
+  const draft = signal<McpServerDraft>(initialDraft);
+  const attempted = signal(false);
+  const problem = () => (attempted() ? draftProblem(draft(), props.takenNames) : undefined);
+  const update = (patch: Partial<McpServerDraft>) => draft.set({ ...draft(), ...patch });
+  const updateVariable = (id: number, patch: Partial<McpVariableDraft>) =>
+    update({
+      variables: draft().variables.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+    });
+  const submit = () => {
+    attempted.set(true);
+    if (draftProblem(draft(), props.takenNames) !== undefined) return;
+    const name = draft().name.trim();
+    props.onSave(name, configOf(draft(), mode.kind === "edit" ? mode.config : undefined));
+  };
+  const http = draft().kind === "http";
+  const title =
+    mode.kind === "add"
+      ? t("Add an MCP server")
+      : mode.kind === "edit"
+        ? t("Edit %{server}", { server: mode.name })
+        : t("Add %{server} to T3 Code", { server: mode.server.name });
+  const description =
+    mode.kind === "import"
+      ? t("Every agent gets it from T3 Code. The agent's own config stays as it is.")
+      : t("Every agent in this environment gets it.");
+  return (
+    <SettingsModalDialog
+      testID="mcp-server-dialog"
+      title={title}
+      description={description}
+      width={576}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Button
+            class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Cancel")}
+            onPress={props.onClose}
+          >
+            <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+          </Button>
+          <Button
+            class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+            accessibilityLabel={mode.kind === "edit" ? t("Save") : t("Add server")}
+            onPress={submit}
+          >
+            <Text class="text-sm font-medium text-primary-foreground">
+              {mode.kind === "edit" ? t("Save") : t("Add server")}
+            </Text>
+          </Button>
+        </>
+      }
+    >
+      <View class="gap-4">
+        <McpField label={t("Name")} problem={problem()?.field === "name" ? problem() : undefined}>
+          <Input
+            value={draft().name}
+            disabled={mode.kind === "edit"}
+            onChange={(e) => update({ name: e.value })}
+            accessibilityLabel={t("Name")}
+            class={MCP_INPUT_CLASS}
+          />
+        </McpField>
+        {mode.kind === "add" ? (
+          <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5" style={{ width: 220 }}>
+            <SegmentedOption
+              label={t("Command")}
+              small
+              selected={draft().kind === "stdio"}
+              onPress={() => update({ kind: "stdio" })}
+            />
+            <SegmentedOption
+              label={t("URL")}
+              small
+              selected={draft().kind === "http"}
+              onPress={() => update({ kind: "http" })}
+            />
+          </View>
+        ) : null}
+        {http ? (
+          <McpField label={t("URL")} problem={problem()?.field === "url" ? problem() : undefined}>
+            <Input
+              value={draft().url}
+              onChange={(e) => update({ url: e.value })}
+              placeholder="https://"
+              accessibilityLabel={t("URL")}
+              class={MCP_INPUT_CLASS}
+            />
+          </McpField>
+        ) : (
+          <>
+            <McpField
+              label={t("Command")}
+              problem={problem()?.field === "command" ? problem() : undefined}
+            >
+              <Input
+                value={draft().command}
+                onChange={(e) => update({ command: e.value })}
+                placeholder="npx"
+                accessibilityLabel={t("Command")}
+                class={MCP_INPUT_CLASS}
+              />
+            </McpField>
+            <McpField label={t("Arguments, one per line")}>
+              <Input
+                multiline
+                value={draft().args}
+                onChange={(e) => update({ args: e.value })}
+                accessibilityLabel={t("Arguments, one per line")}
+                class="w-full h-[76px] text-sm px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+              />
+            </McpField>
+          </>
+        )}
+        <View class="gap-2">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-sm font-medium text-foreground">
+              {http ? t("Headers") : t("Environment variables")}
+            </Text>
+            <Button
+              class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
+              accessibilityLabel={http ? t("Add header") : t("Add variable")}
+              onPress={() =>
+                update({ variables: [...draft().variables, newVariableDraft()] })
+              }
+            >
+              <Icon name="plus" size={13} />
+              <Text class="text-sm text-foreground">{http ? t("Add header") : t("Add variable")}</Text>
+            </Button>
+          </View>
+          {draft().variables.map((variable) => {
+            const prob = problem();
+            return (
+            <McpVariableRow
+              variable={variable}
+              http={http}
+              problem={prob?.field === "variable" && prob.id === variable.id ? prob : undefined}
+              onChange={(patch) => updateVariable(variable.id, patch)}
+              onRemove={() =>
+                update({ variables: draft().variables.filter((v) => v.id !== variable.id) })
+              }
+            />
+            );
+          })}
+          <Text class="text-xs text-muted-foreground">
+            {t("Write %{name} to read a value from the environment's variables instead of saving it here.", {
+              name: "${NAME}",
+            })}
+          </Text>
+        </View>
+        {http ? (
+          <View class="gap-3">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-sm font-medium text-foreground">{t("Client registration")}</Text>
+              <View class="flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5" style={{ width: 220 }}>
+                <SegmentedOption
+                  label={t("Automatic")}
+                  small
+                  selected={!draft().oauth.manual}
+                  onPress={() => update({ oauth: { ...draft().oauth, manual: false } })}
+                />
+                <SegmentedOption
+                  label={t("Manual")}
+                  small
+                  selected={draft().oauth.manual}
+                  onPress={() => update({ oauth: { ...draft().oauth, manual: true } })}
+                />
+              </View>
+            </View>
+            <Text class="text-xs text-muted-foreground">
+              {draft().oauth.manual
+                ? t("Use a client you registered with the server, for servers such as Google's that don't let T3 Code register one.")
+                : t("T3 Code registers a client itself when the server signs in with OAuth and allows it.")}
+            </Text>
+            {draft().oauth.manual ? (
+              <>
+                <McpField
+                  label={t("Client ID")}
+                  problem={problem()?.field === "clientId" ? problem() : undefined}
+                >
+                  <Input
+                    value={draft().oauth.clientId}
+                    onChange={(e) => update({ oauth: { ...draft().oauth, clientId: e.value } })}
+                    accessibilityLabel={t("Client ID")}
+                    class={MCP_INPUT_CLASS}
+                  />
+                </McpField>
+                <McpField label={t("Client secret")}>
+                  <Input
+                    value={draft().oauth.clientSecret}
+                    masked
+                    onChange={(e) => update({ oauth: { ...draft().oauth, clientSecret: e.value } })}
+                    placeholder={
+                      draft().oauth.secretSaved
+                        ? t("Saved. Type to replace it.")
+                        : t("Only if the client has one")
+                    }
+                    accessibilityLabel={t("Client secret")}
+                    class={MCP_INPUT_CLASS}
+                  />
+                </McpField>
+                <McpField
+                  label={t("Issuer, if not the server's own")}
+                  problem={problem()?.field === "issuer" ? problem() : undefined}
+                >
+                  <Input
+                    value={draft().oauth.issuer}
+                    onChange={(e) => update({ oauth: { ...draft().oauth, issuer: e.value } })}
+                    placeholder="https://"
+                    accessibilityLabel={t("Issuer, if not the server's own")}
+                    class={MCP_INPUT_CLASS}
+                  />
+                </McpField>
+                <McpField
+                  label={t("Token endpoint, if not on the issuer's address")}
+                  problem={problem()?.field === "tokenEndpoint" ? problem() : undefined}
+                >
+                  <Input
+                    value={draft().oauth.tokenEndpoint}
+                    onChange={(e) => update({ oauth: { ...draft().oauth, tokenEndpoint: e.value } })}
+                    placeholder="https://"
+                    accessibilityLabel={t("Token endpoint, if not on the issuer's address")}
+                    class={MCP_INPUT_CLASS}
+                  />
+                </McpField>
+              </>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </SettingsModalDialog>
   );
 }
 
@@ -3637,21 +4071,18 @@ const mcpEntries = signal<McpServerEntry[]>([]);
 const mcpLoaded = signal(false);
 const mcpErrors = signal<string[]>([]);
 const mcpFilter = signal("all");
-const mcpTestResults = signal<Record<string, { ok: boolean; detail: string }>>({});
-const mcpArmedDelete = signal<string | null>(null);
-const mcpFormOpen = signal(false);
-const mcpEditingKey = signal<string | null>(null);
-const mcpFormSource = signal("opencode");
-const mcpFormName = signal("");
-const mcpFormTransport = signal<"stdio" | "http">("stdio");
-const mcpFormCommand = signal("");
-const mcpFormArgs = signal("");
-const mcpFormUrl = signal("");
-const mcpFormEnv = signal<{ name: string; value: string }[]>([]);
-const mcpFormHeaders = signal<{ name: string; value: string }[]>([]);
-const mcpFormEnabled = signal(true);
-const mcpFormError = signal("");
-const mcpKey = (e: McpServerEntry) => `${e.sourceId}|${e.name}|${e.project ?? ""}`;
+const mcpServers = signal<Record<string, McpServerConfig>>({});
+const mcpServersReady = signal(false);
+effect(() => {
+  void loadMcpServers().then((servers) => {
+    mcpServers.set(servers);
+    mcpServersReady.set(true);
+  });
+});
+const saveMcpServersLocal = (next: Record<string, McpServerConfig>) => {
+  mcpServers.set(next);
+  void saveMcpServers(next);
+};
 const loadMcp = async () => {
   try {
     const r = await discoverMcpServers();
@@ -3665,344 +4096,340 @@ const loadMcp = async () => {
 effect(() => {
   if (section() === "tools" && !mcpLoaded()) void loadMcp();
 });
-const openMcpFormForNew = () => {
-  mcpEditingKey.set(null);
-  mcpFormSource.set(listMcpSources()[0]?.id ?? "opencode");
-  mcpFormName.set("");
-  mcpFormTransport.set("stdio");
-  mcpFormCommand.set("");
-  mcpFormArgs.set("");
-  mcpFormUrl.set("");
-  mcpFormEnv.set([]);
-  mcpFormHeaders.set([]);
-  mcpFormEnabled.set(true);
-  mcpFormError.set("");
-  mcpFormOpen.set(true);
-};
-const openMcpFormForEdit = (entry: McpServerEntry) => {
-  mcpEditingKey.set(mcpKey(entry));
-  mcpFormSource.set(entry.sourceId);
-  mcpFormName.set(entry.name);
-  mcpFormEnabled.set(!entry.disabled);
-  mcpFormError.set("");
-  if (entry.transport.type === "stdio") {
-    mcpFormTransport.set("stdio");
-    mcpFormCommand.set(entry.transport.command);
-    mcpFormArgs.set(entry.transport.args.join(" "));
-    mcpFormEnv.set(entry.transport.env.map((e) => ({ ...e })));
-    mcpFormHeaders.set([]);
-  } else if (entry.transport.type === "http") {
-    mcpFormTransport.set("http");
-    mcpFormUrl.set(entry.transport.url);
-    mcpFormHeaders.set(entry.transport.headers.map((h) => ({ ...h })));
-    mcpFormEnv.set([]);
-  }
-  mcpFormOpen.set(true);
-};
-const saveMcpForm = async () => {
-  const name = mcpFormName().trim();
-  if (!name) {
-    mcpFormError.set(t("Server name is required."));
-    return;
-  }
-  const sourceId = mcpFormSource();
-  const sourceLabel =
-    listMcpSources().find((d) => d.id === sourceId)?.label ?? sourceId;
-  let transport: McpServerEntry["transport"];
-  if (mcpFormTransport() === "stdio") {
-    const command = mcpFormCommand().trim();
-    if (!command) {
-      mcpFormError.set(t("Command is required."));
-      return;
-    }
-    transport = {
-      type: "stdio",
-      command,
-      args: splitCommandArgs(mcpFormArgs()),
-      env: mcpFormEnv().filter((e) => e.name.trim()),
-    };
-  } else {
-    const url = mcpFormUrl().trim();
-    if (!url) {
-      mcpFormError.set(t("URL is required."));
-      return;
-    }
-    transport = {
-      type: "http",
-      url,
-      headers: mcpFormHeaders().filter((h) => h.name.trim()),
-    };
-  }
-  try {
-    await saveMcpServer({
-      sourceId,
-      sourceLabel,
-      name,
-      disabled: !mcpFormEnabled(),
-      transport,
-    });
-    mcpFormOpen.set(false);
-    mcpEditingKey.set(null);
-    await loadMcp();
-  } catch (e) {
-    mcpFormError.set(errorText(e));
-  }
-};
-const kvRows = (
-  rows: { name: string; value: string }[],
-  setRows: (rows: { name: string; value: string }[]) => void,
-  label: string,
-) => (
-  <View class="gap-2">
-    {rows.map((row, idx) => (
-      <View class="flex-row items-center gap-2">
-        <Input
-          value={row.name}
-          onChange={(e) =>
-            setRows(rows.map((r, i) => (i === idx ? { ...r, name: e.value } : r)))
-          }
-          placeholder="NAME"
-          accessibilityLabel={label}
-          class="w-[140px] text-sm px-2 py-1.5 border border-border rounded-md"
-        />
-        <Input
-          value={row.value}
-          onChange={(e) =>
-            setRows(rows.map((r, i) => (i === idx ? { ...r, value: e.value } : r)))
-          }
-          accessibilityLabel={label}
-          class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-        />
-        <Button
-          class="size-7 items-center justify-center rounded-md hover:bg-accent"
-          accessibilityLabel={t("Delete")}
-          onPress={() => setRows(rows.filter((_, i) => i !== idx))}
-        >
-          <Icon name="x" size={13} />
-        </Button>
-      </View>
-    ))}
-    <Button
-      class="flex-row items-center gap-1.5 self-start rounded-md px-2 py-1 hover:bg-accent"
-      accessibilityLabel={t("Add variable")}
-      onPress={() => setRows([...rows, { name: "", value: "" }])}
-    >
-      <Icon name="plus" size={13} />
-      <Text class="text-sm text-foreground">{t("Add variable")}</Text>
-    </Button>
-  </View>
-);
+const mcpDialog = signal<McpDialogMode | null>(null);
+const mcpRemoveTarget = signal<string | null>(null);
 const renderTools = () => {
-  const entries = mcpEntries();
-  const sources = listMcpSources();
-  const presentIds = sources.map((d) => d.id).filter((id) => entries.some((e) => e.sourceId === id));
-  const shown =
-    mcpFilter() !== "all" && presentIds.includes(mcpFilter()) ? mcpFilter() : "all";
+  const configs = mcpServers();
+  const gatewayEnabled = props.labsSettings.mcpGatewayEnabled;
+  const gatewayServers = Object.entries(configs).map(([name, config]) =>
+    gatewayLikeOf(name, config, gatewayEnabled),
+  );
+  const { groups, showGroupHeaders } = groupMcpServers(gatewayServers);
+  const offImpact = gatewayOffImpact(gatewayEnabled, gatewayServers);
+  const anyNote = gatewayServers.some((s) => mcpServerNote(s, s.config) !== null);
+  const agentServers = aggregateAgentMcpServers(mcpEntries(), listMcpSources());
+  const agents = [
+    ...new Map(agentServers.flatMap((s) => s.sources).map((src) => [src.driver, src])).values(),
+  ];
+  const shownFilter = agents.some((a) => a.driver === mcpFilter()) ? mcpFilter() : "all";
+  const shownAgentServers = sortAgentMcpServers(
+    agentServers.filter(
+      (s) => shownFilter === "all" || s.sources.some((src) => src.driver === shownFilter),
+    ),
+    configs,
+  );
+  const noteBadge = (server: McpGatewayLike) => {
+    const note = mcpServerNote(server, server.config);
+    if (note === null) return null;
+    const { label, detail } = mcpServerNoteCopy(note.kind);
+    const toneClass =
+      note.tone === "warning"
+        ? "bg-warning"
+        : note.tone === "error"
+          ? "bg-destructive"
+          : note.tone === "muted"
+            ? "bg-muted-foreground/30"
+            : "bg-muted-foreground/45";
+    return (
+      <View class="flex-row items-center gap-1.5 min-w-0" tooltip={detail}>
+        <View class={`size-2 shrink-0 rounded-full ${toneClass}`} />
+        <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+          {label}
+        </Text>
+      </View>
+    );
+  };
+  const serverRow = (server: McpGatewayLike, divided: boolean) => (
+    <View
+      class={`flex-row items-center gap-4 px-4 py-2 min-h-[42px] hover:bg-muted/25 ${
+        divided ? "border-t border-border/50" : ""
+      }`}
+    >
+      <View class="w-[208px] shrink-0 flex-row items-center gap-2">
+        <View style={server.unavailable === "turned-off" ? { opacity: 0.55 } : undefined}>
+          <Icon
+            name={server.config.transport.type === "stdio" ? "terminal" : "globe"}
+            size={16}
+            color={mutedFg()}
+          />
+        </View>
+        <Text
+          class="flex-1 text-sm font-medium text-foreground"
+          style={{ numberOfLines: 1 }}
+        >
+          {server.name}
+        </Text>
+      </View>
+      <View class="flex-1 min-w-0">
+        <Text
+          class="font-mono text-xs text-muted-foreground"
+          style={{ numberOfLines: 1 }}
+          tooltip={server.summary}
+        >
+          {server.summary}
+        </Text>
+      </View>
+      {anyNote ? (
+        <View class="w-[170px] shrink-0">{noteBadge(server)}</View>
+      ) : null}
+      <View class="shrink-0">
+        <Menu
+          trigger={
+            <View
+              class="size-7 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={`More for ${server.name}`}
+            >
+              <Icon name="ellipsis" size={15} />
+            </View>
+          }
+          popupClass="min-w-36 rounded-lg bg-popover border border-border p-1 shadow-md"
+        >
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+            accessibilityLabel={t("Edit")}
+            onSelect={() => mcpDialog.set({ kind: "edit", name: server.name, config: server.config })}
+          >
+            <Text class="text-sm text-foreground">{t("Edit")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-red-600 hover:bg-accent focus:bg-accent"
+            destructive
+            accessibilityLabel={t("Remove")}
+            onSelect={() => mcpRemoveTarget.set(server.name)}
+          >
+            <Text class="text-sm text-red-600">{t("Remove")}</Text>
+          </MenuItem>
+        </Menu>
+      </View>
+    </View>
+  );
+  const groupLabel = (group: McpServerGroup) =>
+    group === "signed-in" ? t("Signed in") : group === "needs-sign-in" ? t("Needs sign-in") : t("Other servers");
   return (
-    <View class="gap-6">
-      <View class="gap-3">
-        <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-base font-semibold text-foreground">
-            {t("Found in your agents")}
-          </Text>
-          {presentIds.length > 1 ? (
-            <View class="w-44 shrink-0">
+    <View class="gap-8">
+      <View class="gap-2.5">
+        <View class="flex-row items-center gap-3 px-4">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("MCP servers")}</Text>
+          <Button
+            class="flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5 h-8 hover:bg-accent"
+            accessibilityLabel={t("Add server")}
+            onPress={() => mcpDialog.set({ kind: "add" })}
+          >
+            <Icon name="plus" size={13} />
+            <Text class="text-sm text-foreground">{t("Add server")}</Text>
+          </Button>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
+          {!mcpServersReady() ? (
+            <View class="px-4 py-3">
+              <Text class="text-sm text-muted-foreground">{t("Checking your MCP servers…")}</Text>
+            </View>
+          ) : gatewayServers.length === 0 ? (
+            <View class="px-4 py-3">
+              <Text class="text-sm font-medium text-foreground">{t("No MCP servers")}</Text>
+              <Text class="text-xs text-muted-foreground pt-1">
+                {t("Add one here, or from the servers your agents use below.")}
+              </Text>
+            </View>
+          ) : (
+            <>
+              {offImpact !== null ? (
+                <View class="flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5">
+                  <Text class="flex-1 min-w-0 text-xs text-muted-foreground">
+                    {offImpact === "sign-in-and-use"
+                      ? t("The MCP gateway is off. Turn it on in Labs to use sign-ins here.")
+                      : offImpact === "sign-in"
+                        ? t("The MCP gateway is off, so you can't sign in here.")
+                        : t("The MCP gateway is off, so agents don't use these sign-ins.")}
+                  </Text>
+                  <Button
+                    class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
+                    accessibilityLabel={t("Open Labs")}
+                    onPress={() => props.onOpenSection("labs")}
+                  >
+                    <Text class="text-sm text-foreground">{t("Open Labs")}</Text>
+                  </Button>
+                </View>
+              ) : null}
+              <View class="flex-row items-center gap-4 px-4 py-2 border-b border-border/50">
+                <Text class="w-[208px] shrink-0 text-xs text-muted-foreground/75">{t("Server")}</Text>
+                <Text class="flex-1 text-xs text-muted-foreground/75">{t("Address or command")}</Text>
+                {anyNote ? <View class="w-[170px] shrink-0" /> : null}
+                <View class="w-[100px] shrink-0" />
+              </View>
+              {groups.flatMap(({ group, servers }, groupIndex) => [
+                ...(showGroupHeaders
+                  ? [
+                      <Text
+                        class={`px-4 pt-2.5 pb-1 text-xs font-medium text-muted-foreground ${
+                          groupIndex > 0 ? "border-t border-border/50" : ""
+                        }`}
+                      >
+                        {groupLabel(group)}
+                      </Text>,
+                    ]
+                  : []),
+                ...servers.map((server, rowIndex) =>
+                  serverRow(
+                    server,
+                    rowIndex > 0 || (!showGroupHeaders && groupIndex > 0),
+                  ),
+                ),
+              ])}
+            </>
+          )}
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="flex-row items-center gap-3 px-4">
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Found in your agents")}</Text>
+          {agents.length > 1 ? (
+            <View style={{ width: 160 }} class="shrink-0">
               <MiniSelect
-                value={shown}
+                value={shownFilter}
                 options={[
                   { value: "all", label: t("All agents") },
-                  ...presentIds.map((id) => ({
-                    value: id,
-                    label: sources.find((d) => d.id === id)?.label ?? id,
-                  })),
+                  ...agents.map((a) => ({ value: a.driver, label: a.agent })),
                 ]}
                 accessibilityLabel={t("Show servers from")}
                 onChange={(v) => mcpFilter.set(v)}
               />
             </View>
           ) : null}
-          <Button
-            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Refresh")}
-            onPress={() => {
-              mcpLoaded.set(false);
-              void loadMcp();
-            }}
-          >
-            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
-          </Button>
-          <Button
-            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Add server")}
-            onPress={openMcpFormForNew}
-          >
-            <Icon name="plus" size={13} />
-            <Text class="text-sm text-foreground">{t("Add server")}</Text>
-          </Button>
         </View>
-        <Text class="text-xs text-muted-foreground">
-          {t(
-            "Servers from your agents' own configs. Changes take effect on next session start.",
-          )}
+        <Text class="px-4 text-xs text-muted-foreground">
+          {t("Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.")}
         </Text>
-        {!mcpLoaded() ? (
-          <View class="border border-border rounded-lg px-4 py-3">
-            <Text class="text-sm text-muted-foreground">
-              {t("Reading your agents' configs…")}
-            </Text>
-          </View>
-        ) : entries.length === 0 ? (
-          <View class="border border-border rounded-lg px-4 py-3 gap-2">
-            <Text class="text-sm font-medium text-foreground">
-              {mcpErrors().length
-                ? t("Couldn't read your agents' configs")
-                : t("No MCP servers found")}
-            </Text>
-            <Text class="text-xs text-muted-foreground">
-              {mcpErrors().length
-                ? mcpErrors()[0]
-                : t(
-                    "None of Claude, Codex, Grok Build, Kiro, Antigravity, fx or OpenCode names one in its config.",
-                  )}
-            </Text>
-          </View>
-        ) : (
-          sources
-            .filter((d) => shown === "all" || d.id === shown)
-            .map((def) => {
-              const list = entries.filter((e) => e.sourceId === def.id);
-              if (!list.length) return null;
-              return (
-                <View class="gap-2">
-                  <Text class="text-sm font-medium text-muted-foreground">
-                    {def.label} · {list.length}
-                  </Text>
-                  <View class="border border-border rounded-lg px-4">
-                    {list.map((entry, idx) => {
-                      const key = mcpKey(entry);
-                      const test = mcpTestResults()[key];
-                      const readOnly = !!entry.project;
-                      const summary =
-                        entry.transport.type === "stdio"
-                          ? [entry.transport.command, ...entry.transport.args].join(" ")
-                          : entry.transport.type === "http"
-                            ? entry.transport.url
-                            : entry.transport.kind;
-                      return (
-                        <View
-                          class={`flex-row items-center gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
+          {!mcpLoaded() ? (
+            <View class="px-4 py-3">
+              <Text class="text-sm text-muted-foreground">{t("Reading your agents' configs…")}</Text>
+            </View>
+          ) : agentServers.length === 0 && mcpErrors().length ? (
+            <View class="px-4 py-3 flex-row items-center gap-4">
+              <View class="flex-1 gap-1 min-w-0">
+                <Text class="text-sm font-medium text-foreground">{t("Couldn't read your agents' configs")}</Text>
+                <Text class="text-xs text-muted-foreground">{mcpErrors()[0]}</Text>
+              </View>
+              <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent shrink-0"
+                accessibilityLabel={t("Try again")}
+                onPress={() => {
+                  mcpLoaded.set(false);
+                  void loadMcp();
+                }}
+              >
+                <Text class="text-sm text-foreground">{t("Try again")}</Text>
+              </Button>
+            </View>
+          ) : shownAgentServers.length === 0 ? (
+            <View class="px-4 py-3">
+              <Text class="text-sm font-medium text-foreground">{t("No MCP servers found")}</Text>
+              <Text class="text-xs text-muted-foreground pt-1">
+                {t("None of Claude, Codex, Grok Build, Kiro, Antigravity, fx or OpenCode names one in its config.")}
+              </Text>
+            </View>
+          ) : (
+            <>
+              <View class="flex-row items-center gap-4 px-4 py-2 border-b border-border/50">
+                <Text class="w-[208px] shrink-0 text-xs text-muted-foreground/75">{t("Server")}</Text>
+                <Text class="flex-1 text-xs text-muted-foreground/75">{t("Address or command")}</Text>
+                <Text class="w-[184px] shrink-0 text-xs text-muted-foreground/75">{t("From")}</Text>
+                <View class="w-[110px] shrink-0" />
+              </View>
+              {shownAgentServers.map((server, index) => {
+                const added = isAgentMcpServerInT3(server, configs);
+                const unsupported = server.transport === undefined;
+                const quiet = added || unsupported;
+                const compactSources = formatAgentSourcesCompact(server.sources);
+                const detailSources = formatAgentSourcesDetail(server.sources);
+                return (
+                  <View
+                    class={`flex-row items-center gap-4 px-4 py-2 min-h-[42px] hover:bg-muted/25 ${
+                      index > 0 ? "border-t border-border/50" : ""
+                    }`}
+                  >
+                    <View class="w-[208px] shrink-0 flex-row items-center gap-2">
+                      <View style={quiet ? { opacity: 0.55 } : undefined}>
+                        <Icon
+                          name={server.transport?.type === "stdio" ? "terminal" : "globe"}
+                          size={16}
+                          color={mutedFg()}
+                        />
+                      </View>
+                      <Text
+                        class={`flex-1 text-sm font-medium ${
+                          quiet ? "text-muted-foreground" : "text-foreground"
+                        }`}
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {server.name}
+                      </Text>
+                    </View>
+                    <View class="flex-1 min-w-0">
+                      {server.transport ? (
+                        <Text
+                          class="font-mono text-xs text-muted-foreground"
+                          style={{ numberOfLines: 1 }}
+                          tooltip={mcpServerTransportSummary(server.transport)}
                         >
-                          <View class="flex-1 gap-0.5 min-w-0">
-                            <Text class="text-sm font-medium text-foreground">
-                              {entry.name}
-                              {entry.disabled ? ` · ${t("Disabled")}` : ""}
-                            </Text>
-                            <Text class="text-xs text-muted-foreground">{summary}</Text>
-                            {entry.project ? (
-                              <Text class="text-xs text-muted-foreground">
-                                {entry.project}
-                              </Text>
-                            ) : null}
-                            {test ? (
-                              <Text
-                                class="text-xs"
-                                style={{ color: test.ok ? "#047857" : "#dc2626" }}
-                              >
-                                {test.detail}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <Button
-                            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                            accessibilityLabel={t("Test")}
-                            onPress={async () => {
-                              mcpTestResults.set({
-                                ...mcpTestResults(),
-                                [key]: { ok: true, detail: t("Testing…") },
-                              });
-                              const r = await probeMcpServer(entry);
-                              mcpTestResults.set({
-                                ...mcpTestResults(),
-                                [key]: r,
-                              });
-                            }}
-                          >
-                            <Text class="text-sm text-foreground">{t("Test")}</Text>
-                          </Button>
-                          {!readOnly ? (
-                            <Button
-                              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                              accessibilityLabel={t("Edit")}
-                              onPress={() => openMcpFormForEdit(entry)}
-                            >
-                              <Text class="text-sm text-foreground">{t("Edit")}</Text>
-                            </Button>
-                          ) : null}
-                          {!readOnly ? (
-                            <SettingsSwitch
-                              checked={!entry.disabled}
-                              label={entry.name}
-                              onChange={async (v) => {
-                                try {
-                                  await saveMcpServer({ ...entry, disabled: !v });
-                                  mcpEntries.set(
-                                    mcpEntries().map((x) =>
-                                      mcpKey(x) === key ? { ...x, disabled: !v } : x,
-                                    ),
-                                  );
-                                } catch (e) {
-                                  mcpTestResults.set({
-                                    ...mcpTestResults(),
-                                    [key]: { ok: false, detail: errorText(e) },
-                                  });
-                                }
-                              }}
-                            />
-                          ) : null}
-                          {!readOnly ? (
-                            <Button
-                              class="size-8 items-center justify-center rounded-md hover:bg-accent"
-                              accessibilityLabel={t("Delete")}
-                              onPress={async () => {
-                                if (mcpArmedDelete() === key) {
-                                  mcpArmedDelete.set(null);
-                                  try {
-                                    await deleteMcpServer(entry.sourceId, entry.name);
-                                    mcpEntries.set(
-                                      mcpEntries().filter((x) => mcpKey(x) !== key),
-                                    );
-                                  } catch (e) {
-                                    mcpTestResults.set({
-                                      ...mcpTestResults(),
-                                      [key]: { ok: false, detail: errorText(e) },
-                                    });
-                                  }
-                                } else {
-                                  mcpArmedDelete.set(key);
-                                }
-                              }}
-                            >
-                              <Icon
-                                name="trash-2"
-                                size={14}
-                                color={mcpArmedDelete() === key ? "#dc2626" : undefined}
-                              />
-                            </Button>
-                          ) : null}
+                          {mcpServerTransportSummary(server.transport)}
+                        </Text>
+                      ) : server.unsupported === "sse" ? (
+                        <Text class="text-xs text-muted-foreground">{t("SSE transport")}</Text>
+                      ) : null}
+                    </View>
+                    <View class="w-[184px] shrink-0 flex-row items-center gap-1.5 min-w-0" tooltip={detailSources}>
+                      <View class="flex-row items-center gap-1 shrink-0" style={quiet ? { opacity: 0.6 } : undefined}>
+                        {[...new Map(server.sources.map((s) => [s.driver, s])).values()].map((src) => (
+                          <Icon
+                            name={brandIconName(src.driver) ?? "bot"}
+                            size={14}
+                            scheme={resolvedSchemeOf(props.settings.mode)}
+                          />
+                        ))}
+                      </View>
+                      <Text class="flex-1 min-w-0 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                        {compactSources}
+                      </Text>
+                    </View>
+                    <View class="w-[110px] shrink-0 items-end">
+                      {added ? (
+                        <View class="flex-row items-center gap-1" tooltip={t("Already in T3 Code.")}>
+                          <Icon name="check" size={14} color={mutedFg()} />
+                          <Text class="text-xs text-muted-foreground">{t("Added")}</Text>
                         </View>
-                      );
-                    })}
+                      ) : unsupported ? (
+                        <View class="flex-row items-center gap-1.5" tooltip={t("Uses SSE, which T3 Code doesn't support.")}>
+                          <View class="size-2 shrink-0 rounded-full bg-warning" />
+                          <Text class="text-xs text-muted-foreground">{t("Unsupported")}</Text>
+                        </View>
+                      ) : (
+                        <Button
+                          class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
+                          accessibilityLabel={t("Add %{server} to T3 Code", { server: server.name })}
+                          onPress={() =>
+                            mcpDialog.set({
+                              kind: "import",
+                              server,
+                              name: suggestMcpServerName(
+                                server.name,
+                                new Set(Object.keys(configs)),
+                              ),
+                            })
+                          }
+                        >
+                          <Text class="text-sm text-foreground">{t("Add")}</Text>
+                        </Button>
+                      )}
+                    </View>
                   </View>
-                </View>
-              );
-            })
-        )}
+                );
+              })}
+            </>
+          )}
+        </View>
       </View>
-      <Text class="text-xs text-muted-foreground">
-        {t(
-          "T3-managed MCP gateway servers are not part of NSH; managing the agent config files above is the equivalent surface.",
-        )}
-      </Text>
     </View>
   );
 };
@@ -9871,124 +10298,59 @@ const renderProjects = () => {
           </>
         </SettingsModalDialog>
       ) : null}
-      {mcpFormOpen() ? (
-        <SettingsModalDialog
-          testID="mcp-editor-dialog"
-          title={mcpEditingKey() ? t("Edit server") : t("Add server")}
-          width={560}
-          onClose={() => {
-            mcpFormOpen.set(false);
-            mcpEditingKey.set(null);
+      {mcpDialog() ? (
+        <McpServerDialogView
+          mode={mcpDialog()!}
+          takenNames={
+            new Set(
+              Object.keys(mcpServers()).filter(
+                (n) =>
+                  mcpDialog()!.kind !== "edit" ||
+                  n !== (mcpDialog() as Extract<McpDialogMode, { kind: "edit" }>).name,
+              ),
+            )
+          }
+          onClose={() => mcpDialog.set(null)}
+          onSave={(name, config) => {
+            saveMcpServersLocal({ ...mcpServers(), [name]: config });
+            mcpDialog.set(null);
           }}
+        />
+      ) : null}
+      {mcpRemoveTarget() ? (
+        <SettingsModalDialog
+          testID="mcp-remove-dialog"
+          title={t("Remove %{server}?", { server: mcpRemoveTarget()! })}
+          width={440}
+          onClose={() => mcpRemoveTarget.set(null)}
           footer={
             <>
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
                 accessibilityLabel={t("Cancel")}
-                onPress={() => {
-                  mcpFormOpen.set(false);
-                  mcpEditingKey.set(null);
-                }}
+                onPress={() => mcpRemoveTarget.set(null)}
               >
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={t("Save")}
-                onPress={() => void saveMcpForm()}
+                class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                accessibilityLabel={t("Remove")}
+                onPress={() => {
+                  const name = mcpRemoveTarget();
+                  mcpRemoveTarget.set(null);
+                  if (name) {
+                    const next = { ...mcpServers() };
+                    delete next[name];
+                    saveMcpServersLocal(next);
+                  }
+                }}
               >
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+                <Text class="text-sm font-medium text-white">{t("Remove")}</Text>
               </Button>
             </>
           }
         >
-          <>
-            {!mcpEditingKey() ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Agent")}</Text>
-                <MiniSelect
-                  value={mcpFormSource()}
-                  options={listMcpSources().map((d) => ({ value: d.id, label: d.label }))}
-                  accessibilityLabel={t("Agent")}
-                  onChange={(v) => mcpFormSource.set(v)}
-                />
-              </View>
-            ) : null}
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Server name")}</Text>
-              <Input
-                value={mcpFormName()}
-                onChange={(e) => mcpFormName.set(e.value)}
-                accessibilityLabel={t("Server name")}
-                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Transport")}</Text>
-              <MiniSelect
-                value={mcpFormTransport()}
-                options={[
-                  { value: "stdio", label: t("Stdio") },
-                  { value: "http", label: t("HTTP") },
-                ]}
-                accessibilityLabel={t("Transport")}
-                onChange={(v) => mcpFormTransport.set(v === "http" ? "http" : "stdio")}
-              />
-            </View>
-            {mcpFormTransport() === "stdio" ? (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Command")}</Text>
-                  <Input
-                    value={mcpFormCommand()}
-                    onChange={(e) => mcpFormCommand.set(e.value)}
-                    accessibilityLabel={t("Command")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Arguments")}</Text>
-                  <Input
-                    value={mcpFormArgs()}
-                    onChange={(e) => mcpFormArgs.set(e.value)}
-                    placeholder="-y @upstash/context7-mcp"
-                    accessibilityLabel={t("Arguments")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <Text class="text-xs text-muted-foreground">{t("Environment variables")}</Text>
-                {kvRows(mcpFormEnv(), mcpFormEnv.set, t("Environment variables"))}
-              </View>
-            ) : (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("URL")}</Text>
-                  <Input
-                    value={mcpFormUrl()}
-                    onChange={(e) => mcpFormUrl.set(e.value)}
-                    placeholder="https://example.com/mcp"
-                    accessibilityLabel={t("URL")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <Text class="text-xs text-muted-foreground">{t("Headers")}</Text>
-                {kvRows(mcpFormHeaders(), mcpFormHeaders.set, t("Headers"))}
-              </View>
-            )}
-            <View class="flex-row items-center gap-2">
-              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
-              <SettingsSwitch
-                checked={mcpFormEnabled()}
-                label={t("Enabled")}
-                onChange={(v) => mcpFormEnabled.set(v)}
-              />
-            </View>
-            {mcpFormError() ? (
-              <Text class="text-xs" style={{ color: "#dc2626" }}>
-                {mcpFormError()}
-              </Text>
-            ) : null}
-          </>
+          <Text class="text-sm text-muted-foreground">{t("Agents stop getting it from T3 Code.")}</Text>
         </SettingsModalDialog>
       ) : null}
       {secretPanelOpen() ? (

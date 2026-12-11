@@ -104,7 +104,7 @@
         "${homeDir}/workspace/project/t1code-nsh",
         "${homeDir}/workspace/t1-code",
         "${homeDir}/.config/opencode",
-        "${homeDir}/.claude.json",
+        "${homeDir}",
         "${homeDir}/.codex",
         "${homeDir}/.cursor",
         "${homeDir}/.kiro",

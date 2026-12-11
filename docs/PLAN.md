@@ -1860,3 +1860,42 @@ streaming verified by the user via nsh run.
   screenshots at 1600x900 (1280 wide, 40px insets) and 1600x1300
   (960px height cap, vertically centered) via a temporary shot
   test (removed).
+- Follow-up (Tools page aligned): ToolsSettingsPanel +
+  toolsSettings.logic + McpServerDialog/mcpServerForm.logic as
+  sources. The old NSH model (editing agent config files in place)
+  is replaced by the original registry model: a persisted
+  mcpServers record (persistence.ts McpServerConfig incl. oauth
+  manual registration, redacted secrets) shown as the "MCP servers"
+  table (group headers signed-in/needs-sign-in/other derived from
+  config alone, note badges local/headers/no-sign-in/insecure/
+  turned-off, gateway-off banner from the Labs flag with Open Labs,
+  ellipsis Edit/Remove with confirm dialog), and "Found in your
+  agents" aggregating the existing agent.ts discoveries by
+  name+address with sources, agent filter, Added/Unsupported/Add
+  states and import into the registry via the ported dialog
+  (validation from mcpServerForm.logic). Deviations: no MCP
+  gateway in NSH, so no OAuth sign-in/sign-out/check-again controls
+  (http servers group as needs-sign-in; the banner derives from
+  the Labs flag + http presence); stored servers are not yet
+  injected into agent sessions (agent config files remain the
+  runtime source, importable from Found-in-agents; the old
+  file-writing helpers in agent.ts are now unused by the UI);
+  import dropped-settings note omitted (NSH parsers don't track
+  dropped keys; bearerEnvVar is dropped on import); managed-policy
+  locks and permission gating don't exist in NSH (single device,
+  always editable). Verified: nsh check green; new tests (page
+  renders both sections, add-form validation + registry save,
+  edit/remove flow, pure grouping/note/import/form logic); macOS
+  screenshots (tools page with seeded servers + gateway-off
+  banner, add dialog) via a temporary shot test (removed).
+  Discovery follow-up: Claude entries initially failed with
+  ENOTDIR — NSH fs cannot read an exact-file grant
+  (${homeDir}/.claude.json); the read grant is now ${homeDir}
+  (read-only; write grants unchanged), after which discovery
+  finds the same servers as the original (Claude/Grok/OpenCode
+  configs; spawn-based fallback was not needed and test hosts
+  cannot spawn anyway). Partial per-source failures no longer
+  hide other sources' entries (error row only when nothing was
+  found). Aggregation key now includes variable name/value pairs
+  (original sameServerKey), so same-name servers with different
+  env stay separate rows.

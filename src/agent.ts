@@ -4044,6 +4044,8 @@ export async function discoverMcpServers(): Promise<{
   for (const def of mcpSourceDefs(home)) {
     let text: string;
     try {
+      // ~/.claude.json needs the ${homeDir} read grant: an exact-file
+      // grant fails ENOTDIR in NSH fs (see nsh.json capabilities).
       text = await readFile(def.path, "utf8");
     } catch (e) {
       const code = (e as { code?: string }).code;

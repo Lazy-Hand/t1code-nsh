@@ -424,6 +424,145 @@ export async function saveGeneralSettings(s: GeneralSettings): Promise<void> {
   }
 }
 
+// T3-managed MCP servers (original contracts McpServerConfig): stored
+// in NSH settings and shown on the Tools page; agents runtime injection
+// is not wired yet (see docs/PLAN.md deviation). Variables whose value
+// lives in the secret store come back redacted (valueRedacted).
+export interface McpVariableConfig {
+  name: string;
+  value: string;
+  sensitive: boolean;
+  valueRedacted?: boolean;
+  storedAs?: { server: string; variable: string };
+}
+
+export interface McpOAuthConfig {
+  clientId: string;
+  issuer?: string;
+  tokenEndpoint?: string;
+  clientSecret?: { value: string; sensitive: boolean; valueRedacted?: boolean };
+}
+
+export type McpTransportConfig =
+  | { type: "stdio"; command: string; args: string[]; env: McpVariableConfig[] }
+  | { type: "http"; url: string; headers: McpVariableConfig[]; oauth?: McpOAuthConfig };
+
+export interface McpServerConfig {
+  enabled: boolean;
+  transport: McpTransportConfig;
+}
+
+export const MCP_SERVERS_STORAGE_KEY = "t1code-nsh.mcp-servers.v1";
+
+function parseMcpVariables(raw: unknown): McpVariableConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: McpVariableConfig[] = [];
+  for (const v of raw) {
+    if (typeof v !== "object" || v === null) continue;
+    const r = v as Record<string, unknown>;
+    if (typeof r.name !== "string" || !r.name) continue;
+    out.push({
+      name: r.name,
+      value: typeof r.value === "string" ? r.value : "",
+      sensitive: r.sensitive === true,
+      ...(r.valueRedacted === true ? { valueRedacted: true } : {}),
+      ...(typeof r.storedAs === "object" && r.storedAs !== null
+        ? {
+            storedAs: {
+              server: String((r.storedAs as Record<string, unknown>).server ?? ""),
+              variable: String((r.storedAs as Record<string, unknown>).variable ?? ""),
+            },
+          }
+        : {}),
+    });
+  }
+  return out;
+}
+
+export function parseMcpServers(raw: string | null): Record<string, McpServerConfig> {
+  if (!raw) return {};
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof data !== "object" || data === null) return {};
+    const out: Record<string, McpServerConfig> = {};
+    for (const [name, value] of Object.entries(data)) {
+      if (typeof value !== "object" || value === null) continue;
+      const cfg = value as Record<string, unknown>;
+      const t = cfg.transport as Record<string, unknown> | undefined;
+      if (!t || typeof t !== "object") continue;
+      if (t.type === "stdio" && typeof t.command === "string" && t.command) {
+        out[name] = {
+          enabled: cfg.enabled !== false,
+          transport: {
+            type: "stdio",
+            command: t.command,
+            args: Array.isArray(t.args)
+              ? t.args.filter((a): a is string => typeof a === "string")
+              : [],
+            env: parseMcpVariables(t.env),
+          },
+        };
+      } else if (t.type === "http" && typeof t.url === "string" && t.url) {
+        const oauthRaw = t.oauth as Record<string, unknown> | undefined;
+        const oauth =
+          oauthRaw && typeof oauthRaw === "object" && typeof oauthRaw.clientId === "string"
+            ? {
+                clientId: oauthRaw.clientId,
+                ...(typeof oauthRaw.issuer === "string" && oauthRaw.issuer
+                  ? { issuer: oauthRaw.issuer }
+                  : {}),
+                ...(typeof oauthRaw.tokenEndpoint === "string" && oauthRaw.tokenEndpoint
+                  ? { tokenEndpoint: oauthRaw.tokenEndpoint }
+                  : {}),
+                ...(typeof oauthRaw.clientSecret === "object" && oauthRaw.clientSecret !== null
+                  ? {
+                      clientSecret: {
+                        value: String(
+                          (oauthRaw.clientSecret as Record<string, unknown>).value ?? "",
+                        ),
+                        sensitive: true,
+                        ...((oauthRaw.clientSecret as Record<string, unknown>)
+                          .valueRedacted === true
+                          ? { valueRedacted: true }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              }
+            : undefined;
+        out[name] = {
+          enabled: cfg.enabled !== false,
+          transport: {
+            type: "http",
+            url: t.url,
+            headers: parseMcpVariables(t.headers),
+            ...(oauth ? { oauth } : {}),
+          },
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadMcpServers(): Promise<Record<string, McpServerConfig>> {
+  try {
+    return parseMcpServers(await Storage.getItem(MCP_SERVERS_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveMcpServers(servers: Record<string, McpServerConfig>): Promise<void> {
+  try {
+    await Storage.setItem(MCP_SERVERS_STORAGE_KEY, JSON.stringify(servers));
+  } catch {
+    // best-effort
+  }
+}
+
 // Projects / Worktrees / Source control settings. Sources: original
 // ProjectDefaultsSettings.tsx (New threads + Repositories sections),
 // WorktreesSettings.tsx + StorageSettings.tsx cleanup rows,
