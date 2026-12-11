@@ -2864,7 +2864,7 @@ function App() {
                 modelSelection={modelPrefs().models[selected().id] ?? null}
                 favorites={modelPrefs().favorites}
                 permissionMode={
-                  modelPrefs().modes[selected().id] ?? "supervised"
+                  modelPrefs().modes[selected().id] ?? threadDefaults().permissionMode
                 }
                 onSelectModel={(sel) =>
                   modelPrefs.set({

@@ -1748,6 +1748,42 @@ test("thread defaults parse", async () => {
   );
   expect(off.sidebarAutoSettleAfterDays).toBeNull();
   expect(off.responseStreamingMode).toBe("paragraph");
+  // Missing permission mode falls back to the original default ("full-access").
+  expect(off.permissionMode).toBe("full");
+  expect(parseThreadDefaults(JSON.stringify({ permissionMode: "nope" })).permissionMode).toBe("full");
+  expect(parseThreadDefaults(JSON.stringify({ permissionMode: "supervised" })).permissionMode).toBe("supervised");
+});
+
+test("threads page: original section order, defaults and per-row resets", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [THREAD_DEFAULTS_KEY]: JSON.stringify({
+        ghqCloneLayout: true,
+        permissionMode: "supervised",
+        autoResumeLimitedThreads: true,
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().includes("Clone into host folders"));
+  // Sections follow the original Threads panel order; Updates and Background
+  // activity live on the Maintenance page, not here.
+  expect(app.texts()).not.toContain("Check provider versions");
+  expect(app.texts()).not.toContain("Keep awake while agents work");
+  // Dirty rows show their reset (original resetAction); pressing it restores
+  // the contract default and persists.
+  await app.press("Reset clone into host folders to default");
+  await app.waitUntil(
+    () =>
+      (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"ghqCloneLayout":false'),
+  );
+  await app.press("Reset default permissions to default");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"permissionMode":"full"'),
+  );
 });
 
 test("archive thread from details, restore from Archived page", async () => {
@@ -2595,8 +2631,9 @@ test("custom snooze dialog and presets editor persist", async () => {
   await app.waitUntil(() => (storedThread(targetId)?.snoozedUntil ?? 0) > Date.now() + 4 * 60000);
   await app.press("Settings");
   await app.press("Threads");
-  await app.waitUntil(() => app.texts().includes("Snooze presets"));
-  await app.press("Add preset");
+  await app.waitUntil(() => app.texts().includes("Snooze options"));
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Menu now:")));
+  await app.press("Add option");
   await app.waitUntil(() => {
     const raw = app.storage()[THREAD_DEFAULTS_KEY] ?? "";
     return raw.includes('"minutes":30');

@@ -1899,3 +1899,47 @@ streaming verified by the user via nsh run.
   found). Aggregation key now includes variable name/value pairs
   (original sameServerKey), so same-name servers with different
   env stay separate rows.
+- Follow-up (Threads/会话 settings page aligned):
+  SettingsPanels.tsx ThreadsSettingsPanel + CompactIdleThreadsRow
+  (Providers page — not this page), ProjectDefaultsSettings.tsx
+  (general category: Model/Fallback/Permissions/Workspace),
+  SnoozePresetsSettings.tsx (+logic), ThreadTitleInstructionsSettings,
+  runtimeModeConfig.ts and contracts DEFAULT_* values as sources.
+  NSH renderThreads rewritten to the original: section order New
+  projects → New threads → Snooze → Usage limits → Auto-settle →
+  Text generation (Chrome/Chat card classes), per-row reset buttons
+  with the original reset labels/defaults (usage-limit and
+  days/keep-PR rows have none, as in the original), searchable
+  titles as visible labels ("Add project starts in", "Permissions",
+  "Snooze options"), snooze editor with per-row wake previews
+  (Passed/Duplicate/Same-time states), "Menu now:" line, Add option
+  + up-to-8 note, kind-switch memory and order-insensitive reset,
+  title instructions as a full-width multiline field inside the
+  Advanced fold with response streaming, and the duplicated
+  Updates/Background-activity sections removed (they already live
+  on the Maintenance page, their original home). ThreadDefaults
+  permissionMode is now a concrete mode defaulting to "full"
+  (original DEFAULT_RUNTIME_MODE full-access; the invented
+  null/"App default" option is gone, and null/invalid stored
+  values migrate to "full"; the composer fallback follows the
+  same default). Deviations: the original 4th "Auto" runtime mode
+  (provider-approved actions) has no NSH runtime mapping yet, so
+  the row lists NSH's 3 modes label-only (no rich two-line popup
+  items or trigger icon — NSH Select items are single-line);
+  Model/Fallback/Text-generation rows keep the plain ModelSelect
+  (no TraitsPicker effort editor, no automatic-model presentation,
+  no server-scope Mixed/connect-an-environment states — single
+  device); snooze rows keep stored order instead of sorting on
+  blur (previews still show wake times) and the duration unit is
+  derived from the value rather than sticky per row; days input
+  commits live number-only (no NumberField steppers/blur commit);
+  "Keep threads with a PR" shows whenever inactivity settle is on
+  (original also requires the server threadAutoSettlementScope
+  capability, which NSH has no counterpart for); usage-limit rows
+  remain stored-only as before. Verified: nsh check green (no
+  unknown-class warnings); full headless suite 86/89 with the
+  same 3 pre-existing failures; new/updated tests (defaults
+  parse migration, section order + no Updates duplication,
+  reset flows persisting contract defaults, snooze editor with
+  Menu-now line); macOS screenshots (page top, snooze editor,
+  advanced fold) via a temporary shot test (removed)."

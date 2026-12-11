@@ -943,7 +943,7 @@ export interface ThreadDefaults {
   snoozePresets: SnoozePresetSetting[];
   model: ModelSelection | null;
   fallbackModel: ModelSelection | null;
-  permissionMode: PermissionMode | null;
+  permissionMode: PermissionMode;
   envMode: "local" | "worktree";
   addProjectBaseDirectory: string;
   ghqCloneLayout: boolean;
@@ -964,7 +964,8 @@ export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
   snoozePresets: DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p })),
   model: null,
   fallbackModel: null,
-  permissionMode: null,
+  // Original DEFAULT_RUNTIME_MODE = "full-access" (providerPolicy.ts).
+  permissionMode: "full",
   envMode: "local",
   addProjectBaseDirectory: "",
   ghqCloneLayout: false,
@@ -1034,7 +1035,7 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
         r.permissionMode === "auto-edits" ||
         r.permissionMode === "full"
           ? r.permissionMode
-          : null,
+          : "full",
       envMode: r.envMode === "worktree" ? "worktree" : "local",
       addProjectBaseDirectory:
         typeof r.addProjectBaseDirectory === "string" ? r.addProjectBaseDirectory : "",

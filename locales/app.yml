@@ -2369,6 +2369,96 @@ _version: 2
 "days":
   en: "days"
   zh: "天"
+"minute":
+  en: "minute"
+  zh: "分钟"
+"hour":
+  en: "hour"
+  zh: "小时"
+"day":
+  en: "day"
+  zh: "天"
+"Add project starts in":
+  en: "Add project starts in"
+  zh: "添加项目的起始目录"
+"Snooze options":
+  en: "Snooze options"
+  zh: "稍后处理选项"
+"Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.":
+  en: "Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."
+  zh: "所有稍后处理菜单的选项，按时间从近到远排列。星期表示今天之后的下一个对应日期。"
+"Reset snooze options to default":
+  en: "Reset snooze options to default"
+  zh: "重置稍后处理选项为默认值"
+"Add option":
+  en: "Add option"
+  zh: "添加选项"
+"Up to %{n} options":
+  en: "Up to %{n} options"
+  zh: "最多 %{n} 个选项"
+"Remove snooze option %{number}":
+  en: "Remove snooze option %{number}"
+  zh: "移除第 %{number} 个稍后处理选项"
+"Passed for today":
+  en: "Passed for today"
+  zh: "今天已过此时间"
+"Duplicate of an option above":
+  en: "Duplicate of an option above"
+  zh: "与上方选项重复"
+"Same time as an option above":
+  en: "Same time as an option above"
+  zh: "与上方选项时间相同"
+"Menus offer only Custom\u2026":
+  en: "Menus offer only Custom\u2026"
+  zh: "菜单仅提供\u201c自定义\u2026\u201d选项"
+"Menu now: %{options}":
+  en: "Menu now: %{options}"
+  zh: "菜单当前选项：%{options}"
+"Permissions":
+  en: "Permissions"
+  zh: "权限"
+"When":
+  en: "When"
+  zh: "何时"
+"Unit":
+  en: "Unit"
+  zh: "单位"
+"at":
+  en: "at"
+  zh: "在"
+"Reset add project base directory to default":
+  en: "Reset add project base directory to default"
+  zh: "重置添加项目基础目录为默认值"
+"Reset clone into host folders to default":
+  en: "Reset clone into host folders to default"
+  zh: "重置克隆到主机文件夹为默认值"
+"Reset default model to default":
+  en: "Reset default model to default"
+  zh: "重置默认模型为默认值"
+"Reset fallback model to default":
+  en: "Reset fallback model to default"
+  zh: "重置备用模型为默认值"
+"Reset default permissions to default":
+  en: "Reset default permissions to default"
+  zh: "重置默认权限为默认值"
+"Reset default workspace to default":
+  en: "Reset default workspace to default"
+  zh: "重置默认工作区为默认值"
+"Reset auto-settle on merge to default":
+  en: "Reset auto-settle on merge to default"
+  zh: "重置合并时自动搞定为默认值"
+"Reset auto-settle to default":
+  en: "Reset auto-settle to default"
+  zh: "重置自动搞定为默认值"
+"Reset text generation model to default":
+  en: "Reset text generation model to default"
+  zh: "重置文本生成模型为默认值"
+"Reset thread title instructions to default":
+  en: "Reset thread title instructions to default"
+  zh: "重置会话标题说明为默认值"
+"Reset response streaming to default":
+  en: "Reset response streaming to default"
+  zh: "重置响应流式传输为默认值"
 "Wake-up options in the thread menu Snooze submenu.":
   en: "Wake-up options in the thread menu Snooze submenu."
   zh: "线程菜单休眠子菜单中的唤醒选项。"

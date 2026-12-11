@@ -7,6 +7,8 @@ import {
   CATALOG_STORAGE_KEY,
   PERMISSION_MODE_LABELS,
   describeSchedule,
+  resolveSnoozePreset,
+  resolveSnoozePresets,
   discoverMcpServers,
   errorText,
   listMcpSources,
@@ -869,6 +871,42 @@ function DraftInput(props: {
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
       class={props.class ?? "w-full text-sm px-2 py-1.5 border border-border rounded-md"}
+    />
+  );
+}
+
+/** Multiline sibling of DraftInput (local-draft pattern, fixed height). */
+function DraftMultilineInput(props: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder?: string;
+  accessibilityLabel: string;
+  class?: string;
+}) {
+  const draft = signal(props.value);
+  let lastSent = props.value;
+  effect(() => {
+    const v = props.value;
+    if (v !== lastSent) {
+      lastSent = v;
+      draft.set(v);
+    }
+  });
+  return (
+    <Input
+      multiline
+      value={draft()}
+      onChange={(e) => {
+        draft.set(e.value);
+        lastSent = e.value;
+        props.onChange(e.value);
+      }}
+      placeholder={props.placeholder}
+      accessibilityLabel={props.accessibilityLabel}
+      class={
+        props.class ??
+        "w-full h-[104px] text-sm px-2.5 py-1.5 border border-border rounded-md bg-background text-foreground"
+      }
     />
   );
 }
@@ -1782,14 +1820,21 @@ export function SettingsView(props: {
     { section: "bots", label: "Default model" },
     { section: "bots", label: "Persona & memory" },
     { section: "bots", label: "Home chat" },
-    { section: "threads", label: "Model" },
-    { section: "threads", label: "Fallback model" },
-    { section: "threads", label: "Default permissions" },
-    { section: "threads", label: "Workspace" },
-    { section: "threads", label: "Snooze presets", keywords: "snooze wake" },
-    { section: "threads", label: "Resume after usage limits" },
-    { section: "threads", label: "Snooze until limits reset" },
-    { section: "threads", label: "Auto-settle merged threads" },
+    { section: "threads", label: "Add project starts in", keywords: "base directory folder browser path home" },
+    { section: "threads", label: "Clone into host folders", keywords: "ghq clone destination host owner repository root layout" },
+    { section: "threads", label: "Default model", keywords: "model new thread project provider reasoning effort" },
+    { section: "threads", label: "Fallback model", keywords: "fallback agent provider out of usage new threads" },
+    { section: "threads", label: "Permissions", keywords: "default permissions new thread default runtime mode supervised approvals auto accept edits full access" },
+    { section: "threads", label: "New threads", keywords: "workspace default mode draft local worktree" },
+    { section: "threads", label: "Snooze options", keywords: "snooze presets times later tonight tomorrow next week remind wake" },
+    { section: "threads", label: "Resume after usage limits", keywords: "usage quota rate limit reset recover continue" },
+    { section: "threads", label: "Snooze until limits reset", keywords: "usage quota rate limit reset wake recover continue" },
+    { section: "threads", label: "Auto-settle merged threads", keywords: "pull request merge closed automatically sidebar" },
+    { section: "threads", label: "Auto-settle inactive threads", keywords: "sidebar inactivity days no activity automatically" },
+    { section: "threads", label: "Days of inactivity before auto-settle", keywords: "thread timeout activity sidebar" },
+    { section: "threads", label: "Text generation model", keywords: "generated thread titles source control content default provider" },
+    { section: "threads", label: "Thread title instructions", keywords: "generated thread titles prompt custom style naming rename regenerate" },
+    { section: "threads", label: "Response streaming", keywords: "output token paragraph buffered wait turn legacy" },
     { section: "projects", label: "Add project base directory" },
     { section: "projects", label: "Clone into host folders" },
     { section: "worktrees", label: "Automatic worktree cleanup" },
@@ -5385,6 +5430,7 @@ const renderBots = () => {
     </View>
   );
 };
+const snoozeKindMemory = signal<Record<number, { minutes: number; time: string }>>({});
 const renderThreads = () => {
   const td = (): ThreadDefaults => props.threadDefaults;
   const setTd = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
@@ -5413,27 +5459,126 @@ const renderThreads = () => {
   };
   const removeSnoozePreset = (idx: number) =>
     setTd({ snoozePresets: td().snoozePresets.filter((_, i) => i !== idx) });
+  // Switching between a duration and a set time keeps the other kind's last
+  // value, so a misclick on "When" can be undone without retyping it.
+  const withWhen = (
+    idx: number,
+    preset: SnoozePresetSetting,
+    when: string,
+  ): SnoozePresetSetting | null => {
+    const memory = snoozeKindMemory()[idx] ?? { minutes: 60, time: "09:00" };
+    let next: SnoozePresetSetting | null = null;
+    if (when === "after") {
+      next = preset.kind === "after" ? preset : { kind: "after", minutes: memory.minutes };
+    } else if (
+      ["today", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].includes(when)
+    ) {
+      next = {
+        kind: "at",
+        day: when,
+        time: preset.kind === "at" ? preset.time : memory.time,
+      };
+    }
+    if (next && next.kind !== preset.kind) {
+      snoozeKindMemory.set({
+        ...snoozeKindMemory(),
+        [idx]:
+          preset.kind === "after"
+            ? { minutes: preset.minutes, time: memory.time }
+            : { minutes: memory.minutes, time: preset.time },
+      });
+    }
+    return next;
+  };
+  const snoozeNow = Date.now();
+  const weekdayLabel = (day: string) => {
+    const base: Record<string, number> = {
+      monday: 1,
+      tuesday: 2,
+      wednesday: 3,
+      thursday: 4,
+      friday: 5,
+      saturday: 6,
+      sunday: 7,
+    };
+    const name = new Date(Date.UTC(2024, 0, base[day] ?? 1)).toLocaleDateString(undefined, {
+      weekday: "long",
+      timeZone: "UTC",
+    });
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  };
   const snoozeWhenOptions = [
     { value: "after", label: t("In") },
     { value: "today", label: t("Today") },
     { value: "tomorrow", label: t("Tomorrow") },
-    { value: "monday", label: t("Monday") },
-    { value: "tuesday", label: t("Tuesday") },
-    { value: "wednesday", label: t("Wednesday") },
-    { value: "thursday", label: t("Thursday") },
-    { value: "friday", label: t("Friday") },
-    { value: "saturday", label: t("Saturday") },
-    { value: "sunday", label: t("Sunday") },
+    ...["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map(
+      (day) => ({ value: day, label: weekdayLabel(day) }),
+    ),
   ];
+  const unitLabel = (unit: number, amount: number) =>
+    unit === 1440
+      ? amount === 1
+        ? t("day")
+        : t("days")
+      : unit === 60
+        ? amount === 1
+          ? t("hour")
+          : t("hours")
+        : amount === 1
+          ? t("minute")
+          : t("minutes");
+  const seenSnoozeIds = new Set<string>();
+  const seenSnoozeWakes = new Set<number>();
+  const snoozePreviews: (
+    | { tone: "menu"; label: string; when: string }
+    | { tone: "muted"; text: string }
+  )[] = td().snoozePresets.map((preset) => {
+    const resolved = resolveSnoozePreset(preset, snoozeNow);
+    if (!resolved) return { tone: "muted", text: t("Passed for today") };
+    if (seenSnoozeIds.has(resolved.id))
+      return { tone: "muted", text: t("Duplicate of an option above") };
+    const wakeMinute = Math.floor(resolved.snoozedUntil / 60000);
+    if (seenSnoozeWakes.has(wakeMinute))
+      return { tone: "muted", text: t("Same time as an option above") };
+    seenSnoozeIds.add(resolved.id);
+    seenSnoozeWakes.add(wakeMinute);
+    return { tone: "menu", label: resolved.label, when: resolved.whenLabel };
+  });
+  const snoozeMenuList = resolveSnoozePresets(td().snoozePresets, snoozeNow).filter(
+    (p) => p.id !== "indefinite",
+  );
+  const repeatedSnoozeLabels = new Set(
+    snoozeMenuList
+      .map((p) => p.label)
+      .filter((label, index, labels) => labels.indexOf(label) !== index),
+  );
+  const snoozeMenuOrder = snoozeMenuList.map((p) =>
+    repeatedSnoozeLabels.has(p.label) ? p.label + " " + p.whenLabel : p.label,
+  );
+  const sameSnoozePresets = (list: SnoozePresetSetting[]) => {
+    const ids = (xs: SnoozePresetSetting[]) => xs.map(snoozePresetId).sort();
+    const a = ids(list);
+    const b = ids(DEFAULT_SNOOZE_PRESETS);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  };
   return (
-    <View class="gap-6">
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("New projects")}</Text>
-        <View class="border border-border rounded-lg px-4">
+    <View class="gap-8">
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("New projects")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
           <SettingRow
             first
-            label={t("Add project base directory")}
+            label={t("Add project starts in")}
             description={t("Leave empty to use \"~/\" when the Add Project browser opens.")}
+            controlWidth={288}
+            onReset={
+              td().addProjectBaseDirectory !== ""
+                ? () => setTd({ addProjectBaseDirectory: "" })
+                : undefined
+            }
+            resetLabel={t("Reset add project base directory to default")}
           >
             <DraftInput
               value={td().addProjectBaseDirectory}
@@ -5445,6 +5590,10 @@ const renderThreads = () => {
           <SettingRow
             label={t("Clone into host folders")}
             description={t("Clones go to github.com/owner/repo under the folder above, like ghq.")}
+            onReset={
+              td().ghqCloneLayout ? () => setTd({ ghqCloneLayout: false }) : undefined
+            }
+            resetLabel={t("Reset clone into host folders to default")}
           >
             <SettingsSwitch
               checked={td().ghqCloneLayout}
@@ -5454,13 +5603,19 @@ const renderThreads = () => {
           </SettingRow>
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
-        <View class="border border-border rounded-lg px-4">
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
           <SettingRow
             first
             label={t("Model")}
             description={t("Default model for new threads. Projects can override it.")}
+            onReset={
+              td().model !== null ? () => setTd({ model: null }) : undefined
+            }
+            resetLabel={t("Reset default model to default")}
           >
             <ModelSelect
               catalog={props.catalog}
@@ -5475,6 +5630,10 @@ const renderThreads = () => {
             description={t(
               "Used for new threads when the default model's provider is out of usage.",
             )}
+            onReset={
+              td().fallbackModel !== null ? () => setTd({ fallbackModel: null }) : undefined
+            }
+            resetLabel={t("Reset fallback model to default")}
           >
             <ModelSelect
               catalog={props.catalog}
@@ -5485,22 +5644,22 @@ const renderThreads = () => {
             />
           </SettingRow>
           <SettingRow
-            label={t("Default permissions")}
+            label={t("Permissions")}
             description={t("Default permissions for new threads. Projects can override them.")}
+            controlWidth={160}
+            onReset={
+              td().permissionMode !== "full" ? () => setTd({ permissionMode: "full" }) : undefined
+            }
+            resetLabel={t("Reset default permissions to default")}
           >
             <MiniSelect
-              value={td().permissionMode ?? "__none"}
-              options={[
-                { value: "__none", label: t("App default") },
-                ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
-                  value: m,
-                  label: t(PERMISSION_MODE_LABELS[m]),
-                })),
-              ]}
+              value={td().permissionMode}
+              options={(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+                value: m,
+                label: t(PERMISSION_MODE_LABELS[m]),
+              }))}
               accessibilityLabel={t("Default permissions")}
-              onChange={(v) =>
-                setTd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
-              }
+              onChange={(v) => setTd({ permissionMode: v as PermissionMode })}
             />
           </SettingRow>
           <SettingRow
@@ -5508,6 +5667,11 @@ const renderThreads = () => {
             description={t(
               "Where new threads start. Projects and their t3.json can override it.",
             )}
+            controlWidth={160}
+            onReset={
+              td().envMode !== "local" ? () => setTd({ envMode: "local" }) : undefined
+            }
+            resetLabel={t("Reset default workspace to default")}
           >
             <MiniSelect
               value={td().envMode}
@@ -5521,9 +5685,157 @@ const renderThreads = () => {
           </SettingRow>
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Usage limits")}</Text>
-        <View class="border border-border rounded-lg px-4">
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("Snooze")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+          <SettingRow
+            first
+            label={t("Snooze options")}
+            description={t(
+              "Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.",
+            )}
+            onReset={
+              !sameSnoozePresets(td().snoozePresets)
+                ? () =>
+                    setTd({
+                      snoozePresets: DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p })),
+                    })
+                : undefined
+            }
+            resetLabel={t("Reset snooze options to default")}
+            preview={
+              <View class="gap-1.5 pt-3 pb-2">
+                {td().snoozePresets.map((preset, idx) => {
+                  const unitFactor =
+                    preset.kind === "after"
+                      ? preset.minutes % 1440 === 0
+                        ? 1440
+                        : preset.minutes % 60 === 0
+                          ? 60
+                          : 1
+                      : 1;
+                  const amount = preset.kind === "after" ? preset.minutes / unitFactor : 1;
+                  const preview = snoozePreviews[idx]!;
+                  return (
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <View style={{ width: 128 }}>
+                        <MiniSelect
+                          value={preset.kind === "after" ? "after" : preset.day}
+                          options={snoozeWhenOptions}
+                          accessibilityLabel={t("When")}
+                          onChange={(v) => {
+                            const next = withWhen(idx, preset, v);
+                            if (next) setSnoozePreset(idx, next);
+                          }}
+                        />
+                      </View>
+                      {preset.kind === "after" ? (
+                        <>
+                          <View style={{ width: 128 }}>
+                            <DraftInput
+                              value={String(amount)}
+                              onChange={(v) => {
+                                const n = Number(v);
+                                if (Number.isInteger(n) && n >= 1) {
+                                  setSnoozePreset(idx, {
+                                    kind: "after",
+                                    minutes: Math.min(n * unitFactor, 43200),
+                                  });
+                                }
+                              }}
+                              accessibilityLabel={t("Minutes")}
+                            />
+                          </View>
+                          <View style={{ width: 112 }}>
+                            <MiniSelect
+                              value={String(unitFactor)}
+                              options={[1, 60, 1440].map((u) => ({
+                                value: String(u),
+                                label: unitLabel(u, amount),
+                              }))}
+                              accessibilityLabel={t("Unit")}
+                              onChange={(v) =>
+                                setSnoozePreset(idx, {
+                                  kind: "after",
+                                  minutes: Math.min(amount * Number(v), 43200),
+                                })
+                              }
+                            />
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <Text class="text-xs text-muted-foreground">{t("at")}</Text>
+                          <View style={{ width: 128 }}>
+                            <DraftInput
+                              value={preset.time}
+                              onChange={(v) => {
+                                if (/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
+                                  setSnoozePreset(idx, { kind: "at", day: preset.day, time: v });
+                                }
+                              }}
+                              placeholder="09:00"
+                              accessibilityLabel={t("Time")}
+                            />
+                          </View>
+                        </>
+                      )}
+                      <View class="flex-1" />
+                      {preview.tone === "menu" ? (
+                        <View class="flex-row items-center gap-2">
+                          <Text class="text-xs text-foreground">{preview.label}</Text>
+                          <Text class="text-xs tabular-nums text-muted-foreground">
+                            {preview.when}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Text class="text-xs text-muted-foreground">{preview.text}</Text>
+                      )}
+                      <Button
+                        class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Remove snooze option %{number}", {
+                          number: String(idx + 1),
+                        })}
+                        onPress={() => removeSnoozePreset(idx)}
+                      >
+                        <Icon name="x" size={14} />
+                      </Button>
+                    </View>
+                  );
+                })}
+                <Text class="text-xs text-muted-foreground">
+                  {snoozeMenuOrder.length === 0
+                    ? t("Menus offer only Custom\u2026")
+                    : t("Menu now: %{options}", { options: snoozeMenuOrder.join(" \u00b7 ") })}
+                </Text>
+                <View class="flex-row items-center">
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md hover:bg-accent self-start"
+                    disabled={td().snoozePresets.length >= 8}
+                    accessibilityLabel={t("Add option")}
+                    onPress={() => addSnoozePreset()}
+                  >
+                    <Icon name="plus" size={14} />
+                    <Text class="text-sm text-foreground">{t("Add option")}</Text>
+                  </Button>
+                  {td().snoozePresets.length >= 8 ? (
+                    <Text class="text-xs text-muted-foreground ml-2">
+                      {t("Up to %{n} options", { n: "8" })}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            }
+          />
+        </View>
+      </View>
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("Usage limits")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
           <SettingRow
             first
             label={t("Resume after usage limits")}
@@ -5551,15 +5863,23 @@ const renderThreads = () => {
           </SettingRow>
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Auto-settle")}</Text>
-        <View class="border border-border rounded-lg px-4">
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("Auto-settle")}</Text>
+        </View>
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
           <SettingRow
             first
             label={t("Auto-settle merged threads")}
             description={t(
               "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
             )}
+            onReset={
+              !td().sidebarAutoSettleOnMerge
+                ? () => setTd({ sidebarAutoSettleOnMerge: true })
+                : undefined
+            }
+            resetLabel={t("Reset auto-settle on merge to default")}
           >
             <SettingsSwitch
               checked={td().sidebarAutoSettleOnMerge}
@@ -5570,6 +5890,12 @@ const renderThreads = () => {
           <SettingRow
             label={t("Auto-settle inactive threads")}
             description={t("Sidebar threads with no activity for this long settle automatically.")}
+            onReset={
+              td().sidebarAutoSettleAfterDays !== 7
+                ? () => setTd({ sidebarAutoSettleAfterDays: 7 })
+                : undefined
+            }
+            resetLabel={t("Reset auto-settle to default")}
           >
             <SettingsSwitch
               checked={td().sidebarAutoSettleAfterDays !== null}
@@ -5581,12 +5907,17 @@ const renderThreads = () => {
             <SettingRow
               label={t("Days of inactivity before auto-settle")}
               description={t("Any new activity un-settles a thread automatically.")}
+              controlWidth={96}
             >
-              <RetentionInput
-                label={t("Days of inactivity before auto-settle")}
-                value={td().sidebarAutoSettleAfterDays}
-                min={1}
-                onChange={(n) => setTd({ sidebarAutoSettleAfterDays: n })}
+              <DraftInput
+                value={String(td().sidebarAutoSettleAfterDays)}
+                onChange={(v) => {
+                  const n = Number(v);
+                  if (Number.isInteger(n) && n >= 1 && n <= 90) {
+                    setTd({ sidebarAutoSettleAfterDays: n });
+                  }
+                }}
+                accessibilityLabel={t("Days of inactivity before auto-settle")}
               />
             </SettingRow>
           ) : null}
@@ -5606,124 +5937,23 @@ const renderThreads = () => {
           ) : null}
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Snooze")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Snooze presets")}
-            description={t("Wake-up options in the thread menu Snooze submenu.")}
-          >
-            <View class="gap-2 w-[460px]">
-              {td().snoozePresets.map((preset, idx) => {
-                const unitFactor =
-                  preset.kind === "after"
-                    ? preset.minutes % 1440 === 0
-                      ? 1440
-                      : preset.minutes % 60 === 0
-                        ? 60
-                        : 1
-                    : 1;
-                const amount = preset.kind === "after" ? preset.minutes / unitFactor : 1;
-                return (
-                  <View class="flex-row items-center gap-2">
-                    <View class="flex-1">
-                      <MiniSelect
-                        value={preset.kind === "after" ? "after" : preset.day}
-                        options={snoozeWhenOptions}
-                        accessibilityLabel={t("Snooze presets")}
-                        onChange={(v) =>
-                          setSnoozePreset(
-                            idx,
-                            v === "after"
-                              ? { kind: "after", minutes: preset.kind === "after" ? preset.minutes : 60 }
-                              : { kind: "at", day: v, time: preset.kind === "at" ? preset.time : "09:00" },
-                          )
-                        }
-                      />
-                    </View>
-                    {preset.kind === "after" ? (
-                      <>
-                        <View class="w-[76px]">
-                          <DraftInput
-                            value={String(amount)}
-                            onChange={(v) => {
-                              const n = Number(v);
-                              if (Number.isInteger(n) && n >= 1) {
-                                setSnoozePreset(idx, {
-                                  kind: "after",
-                                  minutes: Math.min(n * unitFactor, 43200),
-                                });
-                              }
-                            }}
-                            accessibilityLabel={t("Minutes")}
-                          />
-                        </View>
-                        <View class="w-[110px]">
-                          <MiniSelect
-                            value={String(unitFactor)}
-                            options={[
-                              { value: "1", label: t("minutes") },
-                              { value: "60", label: t("hours") },
-                              { value: "1440", label: t("days") },
-                            ]}
-                            accessibilityLabel={t("Snooze presets")}
-                            onChange={(v) =>
-                              setSnoozePreset(idx, {
-                                kind: "after",
-                                minutes: Math.min(amount * Number(v), 43200),
-                              })
-                            }
-                          />
-                        </View>
-                      </>
-                    ) : (
-                      <View class="w-[110px]">
-                        <DraftInput
-                          value={preset.time}
-                          onChange={(v) => {
-                            if (/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) {
-                              setSnoozePreset(idx, { kind: "at", day: preset.day, time: v });
-                            }
-                          }}
-                          placeholder="09:00"
-                          accessibilityLabel={t("Snooze presets")}
-                        />
-                      </View>
-                    )}
-                    <Button
-                      class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-                      accessibilityLabel={t("Remove preset")}
-                      onPress={() => removeSnoozePreset(idx)}
-                    >
-                      <Icon name="x" size={14} />
-                    </Button>
-                  </View>
-                );
-              })}
-              {td().snoozePresets.length < 8 ? (
-                <Button
-                  class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent self-start"
-                  accessibilityLabel={t("Add preset")}
-                  onPress={() => addSnoozePreset()}
-                >
-                  <Icon name="plus" size={14} />
-                  <Text class="text-sm text-foreground">{t("Add preset")}</Text>
-                </Button>
-              ) : null}
-            </View>
-          </SettingRow>
+      <View class="gap-2.5">
+        <View class="px-4">
+          <Text class="text-base font-semibold text-foreground">{t("Text generation")}</Text>
         </View>
-      </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Text generation")}</Text>
-        <View class="border border-border rounded-lg px-4">
+        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
           <SettingRow
             first
             label={t("Text generation model")}
             description={t(
               "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",
             )}
+            onReset={
+              td().textGenerationModel !== null
+                ? () => setTd({ textGenerationModel: null })
+                : undefined
+            }
+            resetLabel={t("Reset text generation model to default")}
           >
             <ModelSelect
               catalog={props.catalog}
@@ -5733,97 +5963,59 @@ const renderThreads = () => {
               onChange={(sel) => setTd({ textGenerationModel: sel })}
             />
           </SettingRow>
-          <SettingRow
-            label={t("Thread title instructions")}
-            description={t("Appended to the prompt for new and regenerated thread titles.")}
-          >
-            <DraftInput
-              value={td().titleInstructions}
-              onChange={(v) => setTd({ titleInstructions: v })}
-              placeholder={t("Keep titles to a few words. Lead with the main subject.")}
-              accessibilityLabel={t("Thread title instructions")}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Response streaming")}
-            description={t(
-              td().responseStreamingMode === "turn"
-                ? "Text appears once the agent finishes its turn."
-                : "Each paragraph or code block appears as soon as it is complete.",
-            )}
-          >
-            <MiniSelect
-              value={td().responseStreamingMode}
-              options={[
-                { value: "turn", label: t("Wait for the full response") },
-                { value: "paragraph", label: t("Show finished paragraphs") },
-              ]}
-              accessibilityLabel={t("Response streaming")}
-              onChange={(v) =>
-                setTd({ responseStreamingMode: v === "turn" ? "turn" : "paragraph" })
+          <AdvancedSettings>
+            <SettingRow
+              label={t("Thread title instructions")}
+              description={t("Appended to the prompt for new and regenerated thread titles.")}
+              onReset={
+                td().titleInstructions !== "" ? () => setTd({ titleInstructions: "" }) : undefined
+              }
+              resetLabel={t("Reset thread title instructions to default")}
+              preview={
+                <View class="mt-3 pb-3.5" style={{ maxWidth: 672 }}>
+                  <DraftMultilineInput
+                    value={td().titleInstructions}
+                    onChange={(v) => setTd({ titleInstructions: v })}
+                    placeholder={t("Keep titles to a few words. Lead with the main subject.")}
+                    accessibilityLabel={t("Thread title instructions")}
+                  />
+                </View>
               }
             />
-          </SettingRow>
+            <SettingRow
+              label={t("Response streaming")}
+              description={t(
+                td().responseStreamingMode === "turn"
+                  ? "Text appears once the agent finishes its turn."
+                  : "Each paragraph or code block appears as soon as it is complete.",
+              )}
+              controlWidth={224}
+              onReset={
+                td().responseStreamingMode !== "paragraph"
+                  ? () => setTd({ responseStreamingMode: "paragraph" })
+                  : undefined
+              }
+              resetLabel={t("Reset response streaming to default")}
+            >
+              <MiniSelect
+                value={td().responseStreamingMode}
+                options={[
+                  { value: "turn", label: t("Wait for the full response") },
+                  { value: "paragraph", label: t("Show finished paragraphs") },
+                ]}
+                accessibilityLabel={t("Response streaming")}
+                onChange={(v) =>
+                  setTd({ responseStreamingMode: v === "turn" ? "turn" : "paragraph" })
+                }
+              />
+            </SettingRow>
+          </AdvancedSettings>
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Updates")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Check provider versions")}
-            description={t(
-              "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
-            )}
-          >
-            <SettingsSwitch
-              checked={td().checkProviderUpdates}
-              label={t("Check provider versions")}
-              onChange={(v) => setTd({ checkProviderUpdates: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Continue threads after restarts")}
-            description={t(
-              "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
-            )}
-          >
-            <SettingsSwitch
-              checked={td().continueAfterRestarts}
-              label={t("Continue threads after restarts")}
-              onChange={(v) => setTd({ continueAfterRestarts: v })}
-            />
-          </SettingRow>
-        </View>
-      </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">
-          {t("Background activity")}
-        </Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Keep awake while agents work")}
-            description={t(
-              "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
-            )}
-          >
-            <SettingsSwitch
-              checked={td().keepAwake}
-              label={t("Keep awake while agents work")}
-              onChange={(v) => setTd({ keepAwake: v })}
-            />
-          </SettingRow>
-        </View>
-      </View>
-      <Text class="text-xs text-muted-foreground">
-        {t(
-          "Usage limits, auto-settle, updates and background settings are stored for now — NSH has no server-side counterparts yet. The fallback model is not enforced when a provider is out of usage.",
-        )}
-      </Text>
     </View>
   );
 };
+
 const renderArchived = () => {
   const archived = props.threads.filter((x) => x.archived);
   const groups: { projectId: string; name: string; threads: Thread[] }[] = [];
