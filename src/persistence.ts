@@ -283,6 +283,11 @@ export interface GeneralSettings {
   diffIgnoreWhitespace: boolean;
   diffFilesCollapsed: boolean;
   voiceShortcutMode: VoiceShortcutMode;
+  /** Provider health-refresh interval in seconds (original
+   * providerHealthRefreshInterval, default 5min; 0 disables). */
+  providerHealthRefreshIntervalSec: number;
+  /** Global idle-session compaction mode (original idleCompaction). */
+  idleCompaction: "onReturn" | "beforeCacheExpires" | "off";
   loadBalancingEnabled: boolean;
   loadBalancingWeights: Record<string, number>;
   pullRequestRouting: Record<string, PullRequestRoutingPermission>;
@@ -316,6 +321,8 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   diffIgnoreWhitespace: true,
   diffFilesCollapsed: true,
   voiceShortcutMode: "auto",
+  providerHealthRefreshIntervalSec: 300,
+  idleCompaction: "onReturn",
   loadBalancingEnabled: false,
   loadBalancingWeights: {},
   pullRequestRouting: {},
@@ -417,6 +424,16 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.voiceShortcutMode === "toggle"
           ? data.voiceShortcutMode
           : "auto",
+      providerHealthRefreshIntervalSec:
+        typeof data?.providerHealthRefreshIntervalSec === "number" &&
+        Number.isFinite(data.providerHealthRefreshIntervalSec) &&
+        data.providerHealthRefreshIntervalSec >= 0
+          ? Math.floor(data.providerHealthRefreshIntervalSec)
+          : 300,
+      idleCompaction:
+        data?.idleCompaction === "beforeCacheExpires" || data?.idleCompaction === "off"
+          ? data.idleCompaction
+          : "onReturn",
       loadBalancingEnabled: data?.loadBalancingEnabled === true,
       loadBalancingWeights: parseLoadBalancingWeights(data?.loadBalancingWeights),
       pullRequestRouting: parsePullRequestRouting(data?.pullRequestRouting),
@@ -1521,6 +1538,31 @@ export interface ProviderEnvVar {
   value: string;
 }
 
+/** Stored option choices of a custom-model descriptor (original
+ * ProviderOptionDescriptor.options, customModelEditor.logic). */
+export interface CustomModelOption {
+  id: string;
+  label: string;
+  isDefault?: boolean;
+}
+
+/** One composer option on a custom model; picker effort axis consumes the
+ * first select descriptor (generic multi-option composer not ported). */
+export interface CustomModelDescriptor {
+  id: string;
+  label: string;
+  type: "select" | "boolean";
+  options?: CustomModelOption[];
+  currentValue?: string;
+  currentBooleanValue?: boolean;
+}
+
+export interface CustomModelDefinition {
+  slug: string;
+  name?: string;
+  descriptors?: CustomModelDescriptor[];
+}
+
 export interface ProviderInstance {
   id: string;
   driver: ProviderDriverKind;
@@ -1529,8 +1571,10 @@ export interface ProviderInstance {
   enabled: boolean;
   usageAccess: "allowed" | "denied" | null;
   env: ProviderEnvVar[];
-  customModels?: { slug: string; name?: string }[];
+  customModels?: CustomModelDefinition[];
   hiddenModels?: string[];
+  /** Model display order keys (providerId/slug), original modelOrder. */
+  modelOrder?: string[];
   accentColor?: string;
   launchArgs?: string;
   /** OpenCode remote/existing server URL (OpenCodeSettings.serverUrl). */
@@ -1640,12 +1684,72 @@ function parseProviderInstance(value: unknown): ProviderInstance | null {
             const slug = typeof r.slug === "string" ? r.slug.trim() : "";
             if (!slug) return [];
             const name = typeof r.name === "string" ? r.name.trim() : "";
-            return [{ slug, ...(name ? { name } : {}) }];
+            const descriptors: CustomModelDescriptor[] = [];
+            if (Array.isArray(r.descriptors)) {
+              const seenDesc = new Set<string>();
+              for (const d of r.descriptors) {
+                const dr =
+                  typeof d === "object" && d !== null ? (d as Record<string, unknown>) : {};
+                const id = typeof dr.id === "string" ? dr.id.trim() : "";
+                if (!id || seenDesc.has(id)) continue;
+                seenDesc.add(id);
+                const label =
+                  typeof dr.label === "string" && dr.label.trim() ? dr.label.trim() : id;
+                const type: CustomModelDescriptor["type"] =
+                  dr.type === "boolean" ? "boolean" : "select";
+                const options: CustomModelOption[] = [];
+                if (type === "select" && Array.isArray(dr.options)) {
+                  const seenOpt = new Set<string>();
+                  for (const o of dr.options) {
+                    const orc =
+                      typeof o === "object" && o !== null
+                        ? (o as Record<string, unknown>)
+                        : ({} as Record<string, unknown>);
+                    const oid = typeof orc.id === "string" ? orc.id.trim() : "";
+                    if (!oid || seenOpt.has(oid)) continue;
+                    seenOpt.add(oid);
+                    const olabel =
+                      typeof orc.label === "string" && orc.label.trim()
+                        ? orc.label.trim()
+                        : oid;
+                    options.push({
+                      id: oid,
+                      label: olabel,
+                      ...(orc.isDefault === true ? { isDefault: true } : {}),
+                    });
+                  }
+                }
+                descriptors.push({
+                  id,
+                  label,
+                  type,
+                  ...(type === "select" && options.length ? { options } : {}),
+                  ...(type === "select" &&
+                  typeof dr.currentValue === "string" &&
+                  dr.currentValue
+                    ? { currentValue: dr.currentValue }
+                    : {}),
+                  ...(type === "boolean" && typeof dr.currentBooleanValue === "boolean"
+                    ? { currentBooleanValue: dr.currentBooleanValue }
+                    : {}),
+                });
+              }
+            }
+            return [
+              {
+                slug,
+                ...(name ? { name } : {}),
+                ...(descriptors.length ? { descriptors } : {}),
+              },
+            ];
           }),
         }
       : {}),
     ...(Array.isArray(v.hiddenModels) && v.hiddenModels.length
       ? { hiddenModels: v.hiddenModels.filter((x): x is string => typeof x === "string" && x.length > 0) }
+      : {}),
+    ...(Array.isArray(v.modelOrder) && v.modelOrder.length
+      ? { modelOrder: v.modelOrder.filter((x): x is string => typeof x === "string" && x.length > 0) }
       : {}),
   };
 }
@@ -1746,6 +1850,59 @@ export async function saveProviderInstances(
   }
 }
 
+// --- Text generators (original TextGeneratorsSettings entries) --------
+// Model API endpoints for short generated text; entries only in NSH
+// (selection/runtime wiring recorded as a deviation in PLAN).
+
+export interface TextGeneratorEntry {
+  kind: "openaiCompatible" | "anthropic";
+  label?: string;
+  baseUrl: string;
+  apiKey: string;
+  enabled: boolean;
+}
+
+export const TEXT_GENERATORS_KEY = "t1code-nsh.text-generators.v1";
+
+export function parseTextGenerators(raw: string | null): Record<string, TextGeneratorEntry> {
+  try {
+    const data = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+    const out: Record<string, TextGeneratorEntry> = {};
+    for (const [id, value] of Object.entries(data as Record<string, unknown>)) {
+      if (!id) continue;
+      const r = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+      const baseUrl = typeof r.baseUrl === "string" ? r.baseUrl.trim() : "";
+      if (!baseUrl) continue;
+      const label = typeof r.label === "string" ? r.label.trim() : "";
+      out[id] = {
+        kind: r.kind === "anthropic" ? "anthropic" : "openaiCompatible",
+        ...(label ? { label } : {}),
+        baseUrl,
+        apiKey: typeof r.apiKey === "string" ? r.apiKey : "",
+        enabled: r.enabled !== false,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadTextGenerators(): Promise<Record<string, TextGeneratorEntry>> {
+  try {
+    return parseTextGenerators(await Storage.getItem(TEXT_GENERATORS_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveTextGenerators(map: Record<string, TextGeneratorEntry>): Promise<void> {
+  try {
+    await Storage.setItem(TEXT_GENERATORS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
 // --- Provider probe cache (Settings > Providers status snapshots) --------
 // The original reads status from server snapshots maintained continuously;
 // NSH probes via spawned CLIs, so results are cached (memory + Storage)
@@ -1756,6 +1913,8 @@ export interface CachedProviderProbe {
   version: string | null;
   authenticated: boolean | null;
   authDetail: string | null;
+  /** Latest published version when the 4-driver advisory lookup ran. */
+  latestVersion?: string | null;
   at: number;
 }
 
@@ -1820,6 +1979,7 @@ export function parseProviderProbes(raw: string | null): Record<string, CachedPr
         authenticated:
           r.authenticated === true ? true : r.authenticated === false ? false : null,
         authDetail: typeof r.authDetail === "string" ? r.authDetail : null,
+        latestVersion: typeof r.latestVersion === "string" ? r.latestVersion : null,
         at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
       };
     }
@@ -2310,6 +2470,7 @@ export interface EnvironmentSettingsRecord {
   providerInstances?: ProviderInstance[];
   mcpServers?: Record<string, McpServerConfig>;
   usageSources?: UsageSource[];
+  textGenerators?: Record<string, TextGeneratorEntry>;
   secretProviders?: SecretProviderEntry[];
   deviceHosts?: DeviceHostsState;
 }
@@ -2422,6 +2583,9 @@ export function parseEnvironmentSettings(raw: string | null): EnvironmentSetting
       }
       if (Array.isArray(rec.usageSources)) {
         parsed.usageSources = parseUsageSources(JSON.stringify(rec.usageSources));
+      }
+      if (typeof rec.textGenerators === "object" && rec.textGenerators !== null) {
+        parsed.textGenerators = parseTextGenerators(JSON.stringify(rec.textGenerators));
       }
       if (Array.isArray(rec.secretProviders)) {
         parsed.secretProviders = parseSecretProviders(JSON.stringify(rec.secretProviders));

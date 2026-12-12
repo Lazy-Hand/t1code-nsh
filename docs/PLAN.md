@@ -2554,3 +2554,105 @@ list with per-source linked sections) via a temporary shot test
   Settings -> Projects -> Add project dialog (sidebar scope-menu Add
   project opens the settings page, whose button opens the dialog).
   Full suite 113/113.
+- Fix (providers page alignment pass): scope sentence connector now
+  uses the forced single-environment value (was: "across" + "This
+  machine" mismatch on single-env pages); local environment label is
+  the probed computer name (scutil --get ComputerName, hostname
+  fallback; machineName signal in agent.ts, started in App) in the
+  scope menu and sidebar environment rows instead of the username /
+  "This machine"; env trigger icon follows machine kind. Checked-at
+  text mirrors ProviderLastChecked (Checked just now / Checked
+  {value} ago with localized units). Status row drops the invented
+  model-count suffix (headline + server detail only). Models section
+  (ProviderModelsSection): favorites/visible/hidden grouping with
+  Favorites/All/Hidden-from-picker headers, count text with
+  favorite/hidden suffixes, No-reasoning capability label when other
+  models expose reasoning controls, custom badge, h-7 rows, and
+  up/down reorder persisted as instance modelOrder (parse preserved).
+  Deviations: per-instance update icons/advisories and Antigravity
+  Google sign-in state have no NSH data source (probes are
+  version/auth-CLI based); custom-model pencil editor not ported
+  (delete only); instance delete is tap-to-arm instead of the
+  original confirm dialog; scope project trigger always shows the
+  folder-tree icon. Verified: new grouped/reorder providers test,
+  providers/scope suites green, macOS screenshot (probe removed).
+  Full suite after this round: see test log.
+- Fix (providers three-items round): (1) Instance delete and
+  reset-to-default now use platform AlertDialog confirms with the
+  original copy ("Remove the {provider} provider instance?" /
+  "Reset the {provider} provider to its defaults?" + "Its saved
+  settings, including any custom binary path, will be removed.",
+  destructive action) replacing tap-to-arm deleteArmed.
+  (2) Custom-model pencil editor ported (CustomModelEditor +
+  customModelEditor.logic): display name, option descriptors
+  (select/boolean, choices with default switch, per-driver presets
+  for codex/claudeAgent/cursor/pi/opencode, copy-from-built-in from
+  catalog efforts minus the pseudo "default"), validation messages,
+  persisted as instance customModels[].descriptors
+  (CustomModelDescriptor, parse-preserved). Picker effort axis
+  consumes the effort-like select descriptor (effortDefault =
+  currentValue/default choice). Deviations: generic multi-option
+  composer controls beyond the effort axis are not rendered (only
+  the effort-like descriptor is consumed); editor Esc/Enter
+  keyboard handling not ported; copy-from labels are effort ids
+  (NSH catalog carries no descriptor labels).
+  (3) Version advisory: original enriches only opencode/pi/fx/muse;
+  NSH probes latest versions for those four (npm registry by
+  generation package for opencode, @earendil-works/pi-coding-agent,
+  releases.fx.sh for fx, muse channel manifest for muse) via the
+  granted zsh spawn (app fetch is loopback-only), cached as probe
+  latestVersion; circle-arrow-up icon + Popover (title "Update
+  available", manual-update detail with install path) in the list
+  row and detail header, semver/muse-revision compare ported.
+  Deviations: no install-method detection, so no run-update action
+  or update command (manual message only); compatibility advisories
+  skipped (original lookup defaults to noCompatibilityPolicy in the
+  OSS server). Also added muse to probe binary names.
+  Correction to the previous round's note: Antigravity status is
+  NOT a divergence — original getProviderSummary shows the same
+  "Installed · Sign-in not checked" for unknown oauth sign-in
+  (providerStatus.ts), which NSH already mirrors; the remaining
+  gap is the in-app sign-in flow (ProviderAuthenticationSection
+  ACP authenticate interactions), while NSH's ACP transport already
+  auto-authenticates with the first method at session start.
+  AlertDialog confirms are not drivable in the headless harness
+  (fake auto-answer), so the delete/reset paths have no UI test;
+  advisory popover, editor save, and descriptor/probe parsing are
+  covered. Verified: nsh check clean, new tests green, macOS
+  screenshot sane (probe removed). Full suite after this round:
+  see test log.
+- Fix (providers lower sections + copy/grant fixes): added the
+  Text generators section (TextGeneratorsSettings) below Usage data
+  providers — rows with brand icon/display name/host description,
+  overflow menu (Edit / Show models / Remove via AlertDialog with
+  the original copy), enable switch; inline add/edit form with the
+  four service presets (openai/openrouter/anthropic/custom),
+  conditional Base URL, API key and optional name; Connect checks
+  by listing models through the granted zsh spawn (curl
+  {baseUrl}/models, key via env) and saves to
+  t1code-nsh.text-generators.v1 with per-environment scoping like
+  usage sources; Show models inline panel with search/refresh.
+  Deviations: wizard is an inline form (NSH usage-source precedent),
+  no modal/second step — NSH has no text-generation model selection
+  settings for the "Use it" task pickers, so generators are not yet
+  wired as selectable text-generation targets; API keys stored
+  inline (original uses secret storage with redaction markers).
+  Added the Advanced section: Health check interval stepper
+  (default 300s, step 30, min 0, reset-to-default when changed)
+  persisted as general providerHealthRefreshIntervalSec and wired
+  as the probe cache TTL (0 disables auto-probe; Refresh still
+  forces), and the Compact idle threads global row (onReturn /
+  beforeCacheExpires / off, default onReturn) persisted as general
+  idleCompaction; per-instance override already existed.
+  Deviations: no background-activity policy gating (interval is
+  the TTL directly) and no idle-compaction runtime (storage only);
+  original rows are per-environment scoped with Mixed state, NSH
+  stores both globally. Copy fixes: "Add variable" zh is now
+  添加变量 (was 添加环境变量), usage-sources empty zh is now
+  未配置用量来源。 (was 尚未配置用量来源。). Grant fix:
+  /usr/bin/scutil and /bin/hostname added to nsh.json
+  process.execute so the machine-name probe works in the real app
+  (scope sentence previously always fell back to "This machine").
+  Verified: new parse/UI tests (row toggle, stepper and select
+  persistence, empty state + form), macOS screenshot (probe
+  removed). Full suite after this round: see test log.

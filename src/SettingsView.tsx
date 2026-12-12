@@ -1,7 +1,7 @@
 import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
-import { AlertDialog, Button, Checkbox, DiffView, Input, Menu, MenuItem, MenuSeparator, Select, Slider, Switch } from "nsh/base";
+import { AlertDialog, Button, Checkbox, DiffView, Input, Menu, MenuItem, MenuSeparator, Popover, Select, Slider, Switch } from "nsh/base";
 import { brandIconName, Icon } from "./Icon";
 import {
   CATALOG_STORAGE_KEY,
@@ -26,6 +26,9 @@ import {
   type ProviderProbe,
   getProviderVersionLabel,
   summarizeProviderStatus,
+  providerVersionAdvisory,
+  listTextGeneratorModels,
+  machineName,
   type ProviderStatusKey,
 } from "./agent";
 import { Speech } from "nsh-extra";
@@ -123,7 +126,7 @@ import type {
   WorktreeSettings,
   NavigationEntries,
 } from "./persistence";
-import type { CachedProviderProbe, UsageSource } from "./persistence";
+import type { CachedProviderProbe, CustomModelDefinition, CustomModelDescriptor, TextGeneratorEntry, UsageSource } from "./persistence";
 import { projectMonogramStyle, type Project, type Thread } from "./data";
 import {
   BROWSER_SETTINGS_KEY,
@@ -191,6 +194,221 @@ const KIND_BIN_NAMES: Record<string, string> = {
   fx: "fx",
   kiro: "kiro-cli",
 };
+
+// --- Custom-model editor (original CustomModelEditor + customModelEditor.logic) ---
+interface CustomEditChoice {
+  key: string;
+  id: string;
+  label: string;
+  isDefault: boolean;
+}
+interface CustomEditDescriptor {
+  key: string;
+  type: "select" | "boolean";
+  id: string;
+  label: string;
+  choices: CustomEditChoice[];
+  currentBooleanValue?: boolean;
+}
+interface CustomEditDraft {
+  slug: string;
+  name: string;
+  descriptors: CustomEditDescriptor[];
+}
+interface DescriptorPresetDef {
+  id: string;
+  label: TranslationKey;
+  type: "select" | "boolean";
+  choices?: { id: string; label: TranslationKey; isDefault?: boolean }[];
+}
+const CUSTOM_EFFORT_CHOICES: NonNullable<DescriptorPresetDef["choices"]> = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium", isDefault: true },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "Extra High" },
+];
+const DESCRIPTOR_PRESETS: Partial<Record<string, DescriptorPresetDef[]>> = {
+  codex: [
+    { id: "reasoningEffort", label: "Reasoning", type: "select", choices: CUSTOM_EFFORT_CHOICES },
+    {
+      id: "serviceTier",
+      label: "Speed",
+      type: "select",
+      choices: [
+        { id: "default", label: "Standard", isDefault: true },
+        { id: "fast", label: "Fast" },
+      ],
+    },
+  ],
+  claudeAgent: [
+    {
+      id: "effort",
+      label: "Reasoning",
+      type: "select",
+      choices: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "xhigh", label: "Extra High" },
+        { id: "max", label: "Max" },
+      ],
+    },
+    { id: "fastMode", label: "Fast Mode", type: "boolean" },
+    { id: "thinking", label: "Thinking", type: "boolean" },
+  ],
+  cursor: [
+    { id: "reasoning", label: "Reasoning", type: "select", choices: CUSTOM_EFFORT_CHOICES },
+    { id: "fastMode", label: "Fast Mode", type: "boolean" },
+    { id: "thinking", label: "Thinking", type: "boolean" },
+  ],
+  pi: [
+    {
+      id: "thinking",
+      label: "Thinking",
+      type: "select",
+      choices: [
+        { id: "off", label: "Off" },
+        { id: "minimal", label: "Minimal" },
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High" },
+        { id: "max", label: "Max" },
+      ],
+    },
+  ],
+  opencode: [
+    { id: "variant", label: "Reasoning", type: "select", choices: CUSTOM_EFFORT_CHOICES },
+    {
+      id: "agent",
+      label: "Agent",
+      type: "select",
+      choices: [
+        { id: "build", label: "Build", isDefault: true },
+        { id: "plan", label: "Plan" },
+      ],
+    },
+  ],
+};
+let customEditKeySeq = 0;
+const nextCustomEditKey = (): string => "k" + String(++customEditKeySeq);
+const CUSTOM_DESCRIPTOR_ID_VALUE = "__custom__";
+const CUSTOM_START_FROM_NONE = "__none__";
+function descriptorPresetFor(driver: string): DescriptorPresetDef[] {
+  return DESCRIPTOR_PRESETS[driver] ?? [];
+}
+function descriptorFromPresetDef(preset: DescriptorPresetDef): CustomEditDescriptor {
+  return {
+    key: nextCustomEditKey(),
+    type: preset.type,
+    id: preset.id,
+    label: t(preset.label),
+    choices: (preset.choices ?? []).map((c) => ({
+      key: nextCustomEditKey(),
+      id: c.id,
+      label: t(c.label),
+      isDefault: !!c.isDefault,
+    })),
+  };
+}
+function emptyCustomDescriptor(): CustomEditDescriptor {
+  return { key: nextCustomEditKey(), type: "select", id: "", label: "", choices: [] };
+}
+function emptyCustomChoice(): CustomEditChoice {
+  return { key: nextCustomEditKey(), id: "", label: "", isDefault: false };
+}
+function draftFromDefinition(entry: CustomModelDefinition): CustomEditDraft {
+  return {
+    slug: entry.slug,
+    name: entry.name && entry.name !== entry.slug ? entry.name : "",
+    descriptors: (entry.descriptors ?? []).map((d) => {
+      const opts = d.options ?? [];
+      const defId =
+        d.type === "select" ? (d.currentValue ?? opts.find((o) => o.isDefault)?.id) : undefined;
+      return {
+        key: nextCustomEditKey(),
+        type: d.type,
+        id: d.id,
+        label: d.label,
+        ...(d.type === "boolean" && d.currentBooleanValue !== undefined
+          ? { currentBooleanValue: d.currentBooleanValue }
+          : {}),
+        choices:
+          d.type === "select"
+            ? opts.map((o) => ({
+                key: nextCustomEditKey(),
+                id: o.id,
+                label: o.label,
+                isDefault: o.id === defId,
+              }))
+            : [],
+      };
+    }),
+  };
+}
+function definitionFromDraft(draft: CustomEditDraft): CustomModelDefinition {
+  const descriptors: CustomModelDescriptor[] = draft.descriptors.map((descriptor) => {
+    const id = descriptor.id.trim();
+    const label = descriptor.label.trim();
+    if (descriptor.type === "boolean") {
+      return {
+        id,
+        label,
+        type: "boolean" as const,
+        ...(descriptor.currentBooleanValue !== undefined
+          ? { currentBooleanValue: descriptor.currentBooleanValue }
+          : {}),
+      };
+    }
+    const options = descriptor.choices.map((choice) => ({
+      id: choice.id.trim(),
+      label: choice.label.trim() || choice.id.trim(),
+      ...(choice.isDefault ? { isDefault: true } : {}),
+    }));
+    const currentValue = options.find((o) => o.isDefault)?.id;
+    return {
+      id,
+      label,
+      type: "select" as const,
+      options,
+      ...(currentValue ? { currentValue } : {}),
+    };
+  });
+  const name = draft.name.trim();
+  return {
+    slug: draft.slug,
+    ...(name && name !== draft.slug ? { name } : {}),
+    ...(descriptors.length ? { descriptors } : {}),
+  };
+}
+function validateCustomDraft(draft: CustomEditDraft): string | null {
+  const seenIds = new Set<string>();
+  for (const [index, descriptor] of draft.descriptors.entries()) {
+    const position = String(index + 1);
+    const id = descriptor.id.trim();
+    if (!id) return t("Option %{position} needs an id.", { position });
+    if (seenIds.has(id))
+      return t('Option %{position}: id "%{id}" is used twice.', { position, id });
+    seenIds.add(id);
+    if (!descriptor.label.trim())
+      return t("Option %{position} needs a label.", { position });
+    if (descriptor.type !== "select") continue;
+    if (descriptor.choices.length === 0)
+      return t("Option %{position} needs at least one choice.", { position });
+    const seenChoices = new Set<string>();
+    for (const choice of descriptor.choices) {
+      const choiceId = choice.id.trim();
+      if (!choiceId) return t("Option %{position} has a choice without a value.", { position });
+      if (seenChoices.has(choiceId))
+        return t('Option %{position}: choice "%{choiceId}" is used twice.', {
+          position,
+          choiceId,
+        });
+      seenChoices.add(choiceId);
+    }
+  }
+  return null;
+}
 
 /** Shell line that signs in to a provider instance (env exported first). */
 const INSTALL_COMMANDS: Record<string, string> = {
@@ -1849,6 +2067,8 @@ export function SettingsView(props: {
   onToggleFavoriteModel: (key: string) => void;
   usageSources: UsageSource[];
   onUsageSourcesChange: (next: UsageSource[]) => void;
+  textGenerators: Record<string, TextGeneratorEntry>;
+  onTextGeneratorsChange: (next: Record<string, TextGeneratorEntry>) => void;
   onInstallRequest?: (inst: ProviderInstance) => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
@@ -2151,7 +2371,9 @@ export function SettingsView(props: {
           favorites={props.favorites}
           onToggleFavoriteModel={props.onToggleFavoriteModel}
           usageSources={props.usageSources}
+          textGenerators={props.textGenerators}
           onUsageSourcesChange={props.onUsageSourcesChange}
+          onTextGeneratorsChange={props.onTextGeneratorsChange}
           onInstallRequest={(inst) => installFor.set(inst)}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
@@ -2236,7 +2458,9 @@ export function SettingsView(props: {
           favorites={props.favorites}
           onToggleFavoriteModel={props.onToggleFavoriteModel}
           usageSources={props.usageSources}
+          textGenerators={props.textGenerators}
           onUsageSourcesChange={props.onUsageSourcesChange}
+          onTextGeneratorsChange={props.onTextGeneratorsChange}
           onInstallRequest={(inst) => installFor.set(inst)}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
@@ -2378,6 +2602,8 @@ type SettingsContentProps = {
   onToggleFavoriteModel: (key: string) => void;
   usageSources: UsageSource[];
   onUsageSourcesChange: (next: UsageSource[]) => void;
+  textGenerators: Record<string, TextGeneratorEntry>;
+  onTextGeneratorsChange: (next: Record<string, TextGeneratorEntry>) => void;
   onInstallRequest: (inst: ProviderInstance) => void;
   secretProviders: SecretProviderEntry[];
   onUpsertSecretProvider: (entry: SecretProviderEntry) => void;
@@ -3004,7 +3230,7 @@ function SettingsContent(props: SettingsContentProps) {
   const scopeEnvLabel = (): string => {
     const v = scopeEnvValue();
     if (v === "all") return t("All environments");
-    if (v === LOCAL_ENVIRONMENT_ID) return t("This machine");
+    if (v === LOCAL_ENVIRONMENT_ID) return machineName() ?? t("This machine");
     return props.environments.find((e) => e.id === v)?.label ?? t("This machine");
   };
   const tdMixed = (key: string) => props.settingsMixed[`threadDefaults.${key}`] === true;
@@ -3050,7 +3276,7 @@ function SettingsContent(props: SettingsContentProps) {
             ))}
           </Menu>
           <Text class="text-sm text-muted-foreground">
-            {props.settingsScopeEnv !== "all" ? t("on") : t("across")}
+            {scopeEnvValue() !== "all" ? t("on") : t("across")}
           </Text>
           <Menu
             trigger={
@@ -3058,7 +3284,7 @@ function SettingsContent(props: SettingsContentProps) {
                 class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
                 accessibilityLabel={t("Environment") + ": " + scopeEnvLabel()}
               >
-                <Icon name="server" size={14} />
+                <Icon name={scopeEnvValue() === LOCAL_ENVIRONMENT_ID ? "laptop" : "server"} size={14} />
                 <Text class="text-sm text-foreground">{scopeEnvLabel()}</Text>
                 <Icon name="chevron-down" size={13} />
               </View>
@@ -3080,7 +3306,7 @@ function SettingsContent(props: SettingsContentProps) {
               onSelect={() => props.onSettingsScopeChange(LOCAL_ENVIRONMENT_ID, props.settingsScopeProject)}
             >
               <Icon name="laptop" size={14} />
-              <Text class="flex-1 text-sm text-foreground">{t("This machine")}</Text>
+              <Text class="flex-1 text-sm text-foreground">{machineName() ?? t("This machine")}</Text>
               {scopeEnvValue() === LOCAL_ENVIRONMENT_ID ? <Icon name="check" size={13} /> : null}
             </MenuItem>
             {props.environments.map((e) => (
@@ -3308,10 +3534,13 @@ function SettingsContent(props: SettingsContentProps) {
   // Providers page: instance selection, CLI probes, add form.
   const selectedProvider = signal("opencode");
   const addingProvider = signal(false);
-  const deleteArmed = signal(false);
   const customSlugDraft = signal("");
   const customModelError = signal("");
   const addingCustomModel = signal(false);
+  const editingCustomSlug = signal<string | null>(null);
+  const customEditDraft = signal<CustomEditDraft | null>(null);
+  const customEditError = signal("");
+  const advisoryOpenFor = signal<string | null>(null);
   const modelFilter = signal("");
   const usageAdding = signal<"" | "relay" | "http">("");
   const usageNameDraft = signal("");
@@ -3323,14 +3552,16 @@ function SettingsContent(props: SettingsContentProps) {
   const serverPasswordDraft = signal("");
   const displayNameDraft = signal("");
   const probeKey = (i: ProviderInstance) => `${i.id}|${i.executable}`;
-  const PROBE_TTL_MS = 10 * 60 * 1000;
+  const probeTtlMs = () => (props.general.providerHealthRefreshIntervalSec ?? 300) * 1000;
   const runProbes = (force = false) => {
+    const ttlMs = probeTtlMs();
+    if (!force && ttlMs === 0) return;
     const now = Date.now();
     const base: Record<string, CachedProviderProbe> = { ...props.providerProbes };
     for (const inst of props.providers) {
       const k = probeKey(inst);
       const cached = base[k];
-      if (!force && cached && now - cached.at < PROBE_TTL_MS) continue;
+      if (!force && cached && now - cached.at < ttlMs) continue;
       void probeProviderBinary(
         inst.driver,
         inst.driver === "acpRegistry"
@@ -3357,10 +3588,12 @@ function SettingsContent(props: SettingsContentProps) {
     const diff = Date.now() - Math.max(...ats);
     if (diff < 45_000) return t("Checked %{when}", { when: t("just now") });
     const mins = Math.floor(diff / 60000);
-    if (mins < 60) return t("Checked %{when}", { when: t("%{n}m ago", { n: String(mins) }) });
+    if (mins < 60) return t("Checked %{value} ago", { value: t("%{n}m", { n: String(mins) }) });
     const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return t("Checked %{when}", { when: t("%{n}h ago", { n: String(hrs) }) });
-    return t("Checked %{when}", { when: t("%{n}d ago", { n: String(Math.floor(hrs / 24)) }) });
+    if (hrs < 24) return t("Checked %{value} ago", { value: t("%{n}h", { n: String(hrs) }) });
+    return t("Checked %{value} ago", {
+      value: t("%{n}d", { n: String(Math.floor(hrs / 24)) }),
+    });
   };
   const updateAllProviders = async () => {
     if (updatingAll()) return;
@@ -3377,7 +3610,7 @@ function SettingsContent(props: SettingsContentProps) {
     runProbes(true);
   };
   effect(() => {
-    deleteArmed.set(false);
+    editingCustomSlug.set(null); customEditDraft.set(null); customEditError.set("");
     addingCustomModel.set(false);
     modelFilter.set("");
     customSlugDraft.set("");
@@ -3478,6 +3711,530 @@ function SettingsContent(props: SettingsContentProps) {
       props.providers.map((i) => (i.id === id ? { ...i, ...patch } : i)),
     );
   const probeOf = (inst: ProviderInstance) => props.providerProbes[probeKey(inst)];
+  // --- Text generators + Advanced (Providers page lower sections) ---
+  const tgEditing = signal<{ id: string } | "new" | null>(null);
+  const tgPreset = signal("openai");
+  const tgBaseUrlDraft = signal("");
+  const tgLabelDraft = signal("");
+  const tgKeyDraft = signal("");
+  const tgFormError = signal("");
+  const tgConnecting = signal(false);
+  const tgConnected = signal<{ name: string; count: number } | null>(null);
+  const tgViewing = signal<string | null>(null);
+  const tgModels = signal<{ id: string; name: string }[] | null>(null);
+  const tgModelsError = signal("");
+  const tgRefreshing = signal(false);
+  const tgSearchDraft = signal("");
+  const healthIntervalDraft = signal<string | null>(null);
+  const TG_PRESETS: {
+    id: string;
+    label: string;
+    customLabel?: boolean;
+    kind: TextGeneratorEntry["kind"];
+    baseUrl: string;
+  }[] = [
+    { id: "openai", label: "OpenAI", kind: "openaiCompatible", baseUrl: "https://api.openai.com/v1" },
+    {
+      id: "openrouter",
+      label: "OpenRouter",
+      kind: "openaiCompatible",
+      baseUrl: "https://openrouter.ai/api/v1",
+    },
+    {
+      id: "anthropic",
+      label: "Anthropic",
+      kind: "anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+    },
+    { id: "custom", label: "Custom (OpenAI-compatible)", customLabel: true, kind: "openaiCompatible", baseUrl: "" },
+  ];
+  const tgHostOf = (baseUrl: string): string => {
+    try {
+      return new URL(baseUrl).host;
+    } catch {
+      return baseUrl;
+    }
+  };
+  const tgDisplayName = (entry: TextGeneratorEntry): string => {
+    if (entry.label) return entry.label;
+    const preset = TG_PRESETS.find((p) => p.baseUrl === entry.baseUrl && p.kind === entry.kind);
+    if (preset) return preset.customLabel ? t("Custom (OpenAI-compatible)") : preset.label;
+    return tgHostOf(entry.baseUrl);
+  };
+  const tgBrand = (entry: TextGeneratorEntry): string => {
+    if (entry.kind === "anthropic") return "anthropic";
+    let url: URL | null = null;
+    try {
+      url = new URL(entry.baseUrl);
+    } catch {}
+    const host = url?.hostname ?? "";
+    if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "openrouter";
+    if (host === "api.openai.com") return "openai";
+    if (url?.port === "11434" || host.includes("ollama")) return "ollama";
+    return "openaiCompatible";
+  };
+  const nextTgId = (base: string): string => {
+    const taken = new Set<string>([
+      ...Object.keys(props.textGenerators),
+      ...props.providers.map((p) => p.id),
+      "opencode",
+      "claudeAgent",
+      "codex",
+      "pi",
+      "antigravity",
+      "fx",
+      "kiro",
+      "acpRegistry",
+      "cursor",
+      "grok",
+      "muse",
+      "custom",
+    ]);
+    let id = base;
+    for (let suffix = 2; taken.has(id); suffix += 1) id = base + "-" + String(suffix);
+    return id;
+  };
+  const openTgEditor = (target: { id: string; entry: TextGeneratorEntry } | null) => {
+    tgFormError.set("");
+    tgConnected.set(null);
+    tgKeyDraft.set("");
+    if (target) {
+      tgEditing.set({ id: target.id });
+      tgBaseUrlDraft.set(target.entry.baseUrl);
+      tgLabelDraft.set(target.entry.label ?? "");
+    } else {
+      tgEditing.set("new");
+      const preset = TG_PRESETS[0];
+      tgPreset.set(preset.id);
+      tgBaseUrlDraft.set(preset.baseUrl);
+      tgLabelDraft.set("");
+    }
+  };
+  const tgConnect = async () => {
+    const editing = tgEditing();
+    if (!editing || tgConnecting()) return;
+    const existing = editing === "new" ? null : props.textGenerators[editing.id];
+    if (editing !== "new" && !existing) return;
+    const preset = TG_PRESETS.find((p) => p.id === tgPreset()) ?? TG_PRESETS[0];
+    const kind = existing?.kind ?? preset.kind;
+    const baseUrl = tgBaseUrlDraft().trim();
+    const label = tgLabelDraft().trim();
+    const apiKey = tgKeyDraft().trim() || existing?.apiKey || "";
+    if (!baseUrl) return;
+    tgConnecting.set(true);
+    tgFormError.set("");
+    const models = await listTextGeneratorModels(baseUrl, apiKey, kind);
+    tgConnecting.set(false);
+    if (!models) {
+      tgFormError.set(t("Could not connect to the model API."));
+      return;
+    }
+    const id = editing === "new" ? nextTgId(preset.id) : editing.id;
+    const entry: TextGeneratorEntry = {
+      kind,
+      ...(label ? { label } : {}),
+      baseUrl,
+      apiKey,
+      enabled: existing?.enabled ?? true,
+    };
+    props.onTextGeneratorsChange({ ...props.textGenerators, [id]: entry });
+    tgConnected.set({ name: tgDisplayName(entry), count: models.length });
+  };
+  const tgLoadModels = async (id: string, refresh: boolean) => {
+    const entry = props.textGenerators[id];
+    if (!entry) return;
+    if (refresh) tgRefreshing.set(true);
+    tgModelsError.set("");
+    const models = await listTextGeneratorModels(entry.baseUrl, entry.apiKey, entry.kind);
+    tgRefreshing.set(false);
+    if (!models) {
+      tgModelsError.set(t("The model list couldn't load."));
+      return;
+    }
+    tgModels.set(models);
+  };
+  const commitHealthInterval = (seconds: number) => {
+    healthIntervalDraft.set(null);
+    props.onGeneralChange({
+      providerHealthRefreshIntervalSec: Math.max(0, Math.floor(seconds)),
+    });
+  };
+  const advisoryOf = (inst: ProviderInstance) => providerVersionAdvisory(inst, probeOf(inst));
+  const renderAdvisory = (inst: ProviderInstance) => {
+    const adv = advisoryOf(inst);
+    if (!adv) return null;
+    return (
+      <Popover
+        open={advisoryOpenFor() === inst.id}
+        onOpenChange={(e) => advisoryOpenFor.set(e.open ? inst.id : null)}
+        placement="bottom"
+        align="end"
+        offset={8}
+        trigger={
+          <Button
+            class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Update available, view details")}
+            tooltip={adv.title}
+          >
+            <Icon name="circle-arrow-up" size={14} />
+          </Button>
+        }
+      >
+        <View class="w-[320px] px-3 py-2.5 gap-1">
+          <Text class="text-sm font-semibold text-foreground">{adv.title}</Text>
+          <Text class="text-xs text-muted-foreground">{adv.detail}</Text>
+        </View>
+      </Popover>
+    );
+  };
+  const updateCustomDraft = (fn: (d: CustomEditDraft) => CustomEditDraft) => {
+    const cur = customEditDraft();
+    if (!cur) return;
+    customEditError.set("");
+    customEditDraft.set(fn(cur));
+  };
+  const renderCustomEditor = (inst: ProviderInstance) => {
+    const draft = customEditDraft();
+    if (!draft) return null;
+    const presets = descriptorPresetFor(inst.driver);
+    const startFromCandidates = modelsForInstance(inst).filter(
+      (r) => !r.isCustom && (r.efforts?.length ?? 0) > 0,
+    );
+    const updateDescriptor = (key: string, patch: Partial<CustomEditDescriptor>) =>
+      updateCustomDraft((cur) => ({
+        ...cur,
+        descriptors: cur.descriptors.map((d) => (d.key === key ? { ...d, ...patch } : d)),
+      }));
+    const updateChoice = (dk: string, ck: string, patch: Partial<CustomEditChoice>) =>
+      updateCustomDraft((cur) => ({
+        ...cur,
+        descriptors: cur.descriptors.map((d) =>
+          d.key !== dk
+            ? d
+            : {
+                ...d,
+                choices: d.choices.map((c) =>
+                  c.key === ck ? { ...c, ...patch } : patch.isDefault ? { ...c, isDefault: false } : c,
+                ),
+              },
+        ),
+      }));
+    const idSelectValue = (descriptor: CustomEditDescriptor) =>
+      presets.some((p) => p.id === descriptor.id) ? descriptor.id : CUSTOM_DESCRIPTOR_ID_VALUE;
+    const applyPresetId = (descriptor: CustomEditDescriptor, value: string) => {
+      if (value === CUSTOM_DESCRIPTOR_ID_VALUE) {
+        updateDescriptor(descriptor.key, { id: "" });
+        return;
+      }
+      const preset = presets.find((p) => p.id === value);
+      if (!preset) return;
+      updateDescriptor(descriptor.key, {
+        id: preset.id,
+        label: t(preset.label),
+        type: preset.type,
+        choices: (preset.choices ?? []).map((c) => ({
+          key: nextCustomEditKey(),
+          id: c.id,
+          label: t(c.label),
+          isDefault: !!c.isDefault,
+        })),
+        currentBooleanValue: undefined,
+      });
+    };
+    const handleSave = () => {
+      const problem = validateCustomDraft(draft);
+      if (problem) {
+        customEditError.set(problem);
+        return;
+      }
+      const next = definitionFromDraft(draft);
+      updateInstance(inst.id, {
+        customModels: (inst.customModels ?? []).map((c) => (c.slug === draft.slug ? next : c)),
+      });
+      editingCustomSlug.set(null);
+      customEditDraft.set(null);
+      customEditError.set("");
+    };
+    const cancelEdit = () => {
+      editingCustomSlug.set(null);
+      customEditDraft.set(null);
+      customEditError.set("");
+    };
+    const selectTrigger = (label: string) => (
+      <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5">
+        <Text class="flex-1 text-sm text-foreground">{label}</Text>
+        <Icon name="chevron-down" size={14} />
+      </View>
+    );
+    const editorSelect = (
+      label: string,
+      value: string,
+      items: { value: string; title: string }[],
+      onVal: (v: string) => void,
+      a11y: string,
+    ) => (
+      <Select
+        class="w-full"
+        placement="bottom"
+        align="end"
+        cover={false}
+        popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+        listClass="max-h-[320px]"
+        itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+        trigger={selectTrigger(label)}
+        value={value}
+        onChange={(e) => {
+          if (e.value != null) onVal(e.value);
+        }}
+        items={items}
+        accessibilityLabel={a11y}
+      />
+    );
+    const inputClass =
+      "h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground";
+    return (
+      <View class="mx-2 mt-1 mb-2 flex flex-col gap-3 rounded-md border border-border bg-muted/20 p-3">
+        <View class="flex flex-col gap-1">
+          <Text class="text-xs text-muted-foreground">{t("Display name")}</Text>
+          <Input
+            value={draft.name}
+            onChange={(e) => updateCustomDraft((cur) => ({ ...cur, name: e.value }))}
+            placeholder={draft.slug}
+            accessibilityLabel={t("Display name")}
+            class={"w-72 " + inputClass}
+          />
+        </View>
+        <View class="flex flex-col gap-2">
+          <View class="flex flex-wrap flex-row items-center justify-between gap-2">
+            <Text class="text-xs text-muted-foreground">{t("Options shown in the composer")}</Text>
+            {startFromCandidates.length ? (
+              <View class="w-44 shrink-0">
+                {editorSelect(
+                  t("Copy from…"),
+                  CUSTOM_START_FROM_NONE,
+                  [
+                    { value: CUSTOM_START_FROM_NONE, title: t("Copy from…") },
+                    ...startFromCandidates.map((r) => ({ value: r.slug, title: r.label })),
+                  ],
+                  (v) => {
+                    if (v === CUSTOM_START_FROM_NONE) return;
+                    const row = startFromCandidates.find((r) => r.slug === v);
+                    const eff = (row?.efforts ?? []).filter((id) => id !== "default");
+                    if (!eff.length) return;
+                    updateCustomDraft((cur) => ({
+                      ...cur,
+                      descriptors: [
+                        {
+                          key: nextCustomEditKey(),
+                          type: "select",
+                          id: presets[0]?.id ?? "effort",
+                          label: presets[0] ? t(presets[0].label) : t("Reasoning"),
+                          choices: eff.map((id) => ({
+                            key: nextCustomEditKey(),
+                            id,
+                            label: id,
+                            isDefault: false,
+                          })),
+                        },
+                      ],
+                    }));
+                  },
+                  t("Copy options from a built-in model"),
+                )}
+              </View>
+            ) : null}
+          </View>
+          {draft.descriptors.length === 0 ? (
+            <Text class="text-xs text-muted-foreground/70">
+              {t("No custom options. The composer uses the provider's default options.")}
+            </Text>
+          ) : null}
+          {draft.descriptors.map((descriptor, index) => (
+            <View class="flex flex-col gap-2 rounded-md border border-border/60 bg-background/40 p-2.5">
+              <View class="flex flex-wrap flex-row items-center gap-2">
+                <Text class="w-14 shrink-0 text-xs text-muted-foreground">
+                  {t("Option %{number}", { number: String(index + 1) })}
+                </Text>
+                {presets.length ? (
+                  <View class="w-40 shrink-0">
+                    {editorSelect(
+                      idSelectValue(descriptor) === CUSTOM_DESCRIPTOR_ID_VALUE
+                        ? t("Custom…")
+                        : descriptor.id,
+                      idSelectValue(descriptor),
+                      [
+                        ...presets.map((p) => ({ value: p.id, title: p.id })),
+                        { value: CUSTOM_DESCRIPTOR_ID_VALUE, title: t("Custom…") },
+                      ],
+                      (v) => applyPresetId(descriptor, v),
+                      t("Option id"),
+                    )}
+                  </View>
+                ) : null}
+                {idSelectValue(descriptor) === CUSTOM_DESCRIPTOR_ID_VALUE ? (
+                  <Input
+                    value={descriptor.id}
+                    onChange={(e) => updateDescriptor(descriptor.key, { id: e.value })}
+                    placeholder="optionId"
+                    accessibilityLabel={t("Option id")}
+                    class={"w-36 shrink-0 font-mono " + inputClass}
+                  />
+                ) : null}
+                <Input
+                  value={descriptor.label}
+                  onChange={(e) => updateDescriptor(descriptor.key, { label: e.value })}
+                  placeholder={t("Label")}
+                  accessibilityLabel={t("Option label")}
+                  class={"flex-1 min-w-0 " + inputClass}
+                />
+                <View class="w-32 shrink-0">
+                  {editorSelect(
+                    descriptor.type === "boolean" ? t("Toggle") : t("Choices"),
+                    descriptor.type,
+                    [
+                      { value: "select", title: t("Choices") },
+                      { value: "boolean", title: t("Toggle") },
+                    ],
+                    (v) =>
+                      updateDescriptor(descriptor.key, {
+                        type: v === "boolean" ? "boolean" : "select",
+                      }),
+                    t("Option type"),
+                  )}
+                </View>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                  accessibilityLabel={t("Remove option %{number}", {
+                    number: String(index + 1),
+                  })}
+                  onPress={() =>
+                    updateCustomDraft((cur) => ({
+                      ...cur,
+                      descriptors: cur.descriptors.filter((d) => d.key !== descriptor.key),
+                    }))
+                  }
+                >
+                  <Icon name="x" size={12} />
+                </Button>
+              </View>
+              {descriptor.type === "select" ? (
+                <View class="flex flex-col gap-1.5 pl-16">
+                  {descriptor.choices.map((choice) => (
+                    <View class="flex flex-row items-center gap-2">
+                      <Input
+                        value={choice.id}
+                        onChange={(e) =>
+                          updateChoice(descriptor.key, choice.key, { id: e.value })
+                        }
+                        placeholder={t("value")}
+                        accessibilityLabel={t("Choice value")}
+                        class={"w-28 shrink-0 font-mono " + inputClass}
+                      />
+                      <Input
+                        value={choice.label}
+                        onChange={(e) =>
+                          updateChoice(descriptor.key, choice.key, { label: e.value })
+                        }
+                        placeholder={t("Label")}
+                        accessibilityLabel={t("Choice label")}
+                        class={"flex-1 min-w-0 " + inputClass}
+                      />
+                      <View class="flex flex-row shrink-0 items-center gap-1.5">
+                        <Switch
+                          trackClass={SWITCH_TRACK}
+                          thumbClass={SWITCH_THUMB}
+                          checked={choice.isDefault}
+                          accessibilityLabel={t("Default choice")}
+                          onChange={(e) =>
+                            updateChoice(descriptor.key, choice.key, { isDefault: e.checked })
+                          }
+                        />
+                        <Text class="text-xs text-muted-foreground">{t("Default")}</Text>
+                      </View>
+                      <Button
+                        class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Remove choice")}
+                        onPress={() =>
+                          updateDescriptor(descriptor.key, {
+                            choices: descriptor.choices.filter((c) => c.key !== choice.key),
+                          })
+                        }
+                      >
+                        <Icon name="x" size={12} />
+                      </Button>
+                    </View>
+                  ))}
+                  <Button
+                    class="flex-row items-center gap-1 self-start h-6 px-1 rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Add choice")}
+                    onPress={() =>
+                      updateDescriptor(descriptor.key, {
+                        choices: [...descriptor.choices, emptyCustomChoice()],
+                      })
+                    }
+                  >
+                    <Icon name="plus" size={12} />
+                    <Text class="text-xs text-muted-foreground">{t("Add choice")}</Text>
+                  </Button>
+                </View>
+              ) : null}
+            </View>
+          ))}
+          <View class="flex flex-wrap flex-row gap-1">
+            {presets
+              .filter((p) => !draft.descriptors.some((d) => d.id === p.id))
+              .map((preset) => (
+                <Button
+                  class="flex-row items-center gap-1 h-6 px-1.5 rounded-md hover:bg-accent"
+                  accessibilityLabel={t(preset.label)}
+                  onPress={() =>
+                    updateCustomDraft((cur) => ({
+                      ...cur,
+                      descriptors: [...cur.descriptors, descriptorFromPresetDef(preset)],
+                    }))
+                  }
+                >
+                  <Icon name="plus" size={12} />
+                  <Text class="text-xs text-muted-foreground">{t(preset.label)}</Text>
+                </Button>
+              ))}
+            <Button
+              class="flex-row items-center gap-1 h-6 px-1.5 rounded-md hover:bg-accent"
+              accessibilityLabel={t("Custom option")}
+              onPress={() =>
+                updateCustomDraft((cur) => ({
+                  ...cur,
+                  descriptors: [...cur.descriptors, emptyCustomDescriptor()],
+                }))
+              }
+            >
+              <Icon name="plus" size={12} />
+              <Text class="text-xs text-muted-foreground">{t("Custom option")}</Text>
+            </Button>
+          </View>
+        </View>
+        {customEditError() ? (
+          <Text class="text-xs text-red-600">{customEditError()}</Text>
+        ) : null}
+        <View class="flex flex-row gap-2">
+          <Button
+            class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Save")}
+            onPress={handleSave}
+          >
+            <Text class="text-xs font-medium text-foreground">{t("Save")}</Text>
+          </Button>
+          <Button
+            class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Cancel")}
+            onPress={cancelEdit}
+          >
+            <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+          </Button>
+        </View>
+      </View>
+    );
+  };
   const STDIO_CATALOG_IDS = new Set(["claudeAgent", "codex", "pi", "fx", "kiro", "antigravity", "custom"]);
   const providerCatalogMatchesInstance = (providerId: string, inst: ProviderInstance) => {
     if (providerId.startsWith("acp:")) {
@@ -3493,7 +4250,7 @@ function SettingsContent(props: SettingsContentProps) {
     return providerId === want;
   };
   const modelsForInstance = (inst: ProviderInstance) => {
-    const rows: { key: string; slug: string; label: string; providerId: string; isCustom: boolean }[] = [];
+    const rows: { key: string; slug: string; label: string; providerId: string; isCustom: boolean; efforts?: string[] }[] = [];
     for (const provider of props.catalog?.providers ?? []) {
       if (provider.id === "replay") continue;
       if (!providerCatalogMatchesInstance(provider.id, inst)) continue;
@@ -3504,11 +4261,26 @@ function SettingsContent(props: SettingsContentProps) {
           label: m.label,
           providerId: provider.id,
           isCustom: false,
+          ...(m.efforts ? { efforts: m.efforts } : {}),
         });
       }
     }
     for (const c of inst.customModels ?? []) {
       rows.push({ key: c.slug, slug: c.slug, label: c.name || c.slug, providerId: "", isCustom: true });
+    }
+    // Original modelOrder preference ranks listed models first;
+    // unlisted keep catalog order (sortModelsForProviderInstance).
+    const order = inst.modelOrder ?? [];
+    if (order.length) {
+      const rank = new Map(order.map((k, i) => [k, i]));
+      return rows
+        .map((row, idx) => ({ row, idx }))
+        .sort((a, b) => {
+          const ra = rank.get(a.row.key) ?? Number.MAX_SAFE_INTEGER;
+          const rb = rank.get(b.row.key) ?? Number.MAX_SAFE_INTEGER;
+          return ra - rb || a.idx - b.idx;
+        })
+        .map((x) => x.row);
     }
     return rows;
   };
@@ -9713,7 +10485,7 @@ const renderProjects = () => {
                     accessibilityLabel={t("Add provider")}
                     onPress={() => {
                       addingProvider.set(true);
-                      deleteArmed.set(false);
+                      
                     }}
                   >
                     <Icon name="plus" size={14} />
@@ -9834,6 +10606,7 @@ const renderProjects = () => {
                                   </View>
                                 </View>
                               </Button>
+                              {renderAdvisory(inst)}
                               <Switch
                                 trackClass={SWITCH_TRACK}
                                 thumbClass={SWITCH_THUMB}
@@ -9851,7 +10624,7 @@ const renderProjects = () => {
                           accessibilityLabel={t("Add provider")}
                           onPress={() => {
                             addingProvider.set(true);
-                            deleteArmed.set(false);
+                            
                           }}
                         >
                           <Icon name="plus" size={15} />
@@ -9900,11 +10673,30 @@ const renderProjects = () => {
                                     {getProviderVersionLabel(probeOf(selectedInstance()!)?.version)}
                                   </Text>
                                 ) : null}
+                                {renderAdvisory(selectedInstance()!)}
                                 {isDefaultInstanceDirty(selectedInstance()!) ? (
                                   <Button
                                     class="size-6 items-center justify-center rounded-md hover:bg-accent"
                                     accessibilityLabel={t("Reset to default")}
-                                    onPress={() => resetDefaultInstance(selectedInstance()!)}
+                                    onPress={() => {
+                                      const inst = selectedInstance()!;
+                                      void AlertDialog.show({
+                                        title: t("Reset the %{provider} provider to its defaults?", {
+                                          provider: inst.displayName,
+                                        }),
+                                        description: t(
+                                          "Its saved settings, including any custom binary path, will be removed.",
+                                        ),
+                                        actions: [
+                                          { id: "cancel", label: t("Cancel"), role: "cancel" },
+                                          { id: "reset", label: t("Reset"), role: "destructive" },
+                                        ],
+                                      })
+                                        .then((r) => {
+                                          if (r.action === "reset") resetDefaultInstance(inst);
+                                        })
+                                        .catch(() => {});
+                                    }}
                                   >
                                     <Icon name="undo-2" size={13} />
                                   </Button>
@@ -9912,24 +10704,32 @@ const renderProjects = () => {
                                 {!isDefaultInstance(selectedInstance()!) ? (
                                   <Button
                                     class="h-6 px-1.5 flex-row items-center gap-1 rounded-md hover:bg-accent"
-                                    accessibilityLabel={deleteArmed() ? t("Confirm delete") : t("Delete provider")}
+                                    accessibilityLabel={t("Delete provider")}
                                     onPress={() => {
-                                      if (!deleteArmed()) {
-                                        deleteArmed.set(true);
-                                        return;
-                                      }
-                                      const sid = selectedInstance()!.id;
-                                      props.onProvidersChange(props.providers.filter((i) => i.id !== sid));
-                                      selectedProvider.set("opencode");
-                                      deleteArmed.set(false);
+                                      const inst = selectedInstance()!;
+                                      void AlertDialog.show({
+                                        title: t("Remove the %{provider} provider instance?", {
+                                          provider: inst.displayName,
+                                        }),
+                                        description: t(
+                                          "Its saved settings, including any custom binary path, will be removed.",
+                                        ),
+                                        actions: [
+                                          { id: "cancel", label: t("Cancel"), role: "cancel" },
+                                          { id: "remove", label: t("Remove"), role: "destructive" },
+                                        ],
+                                      })
+                                        .then((r) => {
+                                          if (r.action !== "remove") return;
+                                          props.onProvidersChange(
+                                            props.providers.filter((i) => i.id !== inst.id),
+                                          );
+                                          selectedProvider.set("opencode");
+                                        })
+                                        .catch(() => {});
                                     }}
                                   >
                                     <Icon name="trash-2" size={13} color="#dc2626" />
-                                    {deleteArmed() ? (
-                                      <Text class="text-xs" style={{ color: "#dc2626" }}>
-                                        {t("Confirm delete")}
-                                      </Text>
-                                    ) : null}
                                   </Button>
                                 ) : null}
                               </View>
@@ -9954,11 +10754,7 @@ const renderProjects = () => {
                                 <Text class="text-xs text-muted-foreground">
                                   {providerStatusInfo(selectedInstance()!).detail
                                     ? `${providerStatusInfo(selectedInstance()!).headline} · ${providerStatusInfo(selectedInstance()!).detail}`
-                                    : modelsForInstance(selectedInstance()!).length > 0 &&
-                                        selectedInstance()!.enabled &&
-                                        probeOf(selectedInstance()!)?.path
-                                      ? `${providerStatusInfo(selectedInstance()!).headline} · ${selectedInstance()!.displayName} ${getProviderVersionLabel(probeOf(selectedInstance()!)?.version)?.replace(/^v/, "") ?? ""} (${modelsForInstance(selectedInstance()!).length})`
-                                      : providerStatusInfo(selectedInstance()!).headline}
+                                    : providerStatusInfo(selectedInstance()!).headline}
                                 </Text>
                               </View>
                             </View>
@@ -10384,13 +11180,39 @@ const renderProjects = () => {
                                   </Button>
                                 ) : null}
                                 <Text class="text-xs text-muted-foreground">
-                                  {modelsForInstance(selectedInstance()!).length === 1
-                                    ? t("%{count} model", {
-                                        count: String(modelsForInstance(selectedInstance()!).length),
-                                      })
-                                    : t("%{count} models", {
-                                        count: String(modelsForInstance(selectedInstance()!).length),
-                                      })}
+                                  {(() => {
+                                    const inst = selectedInstance()!;
+                                    const rows = modelsForInstance(inst);
+                                    const favCount = rows.filter((r) =>
+                                      props.favorites.includes(
+                                        r.isCustom
+                                          ? `${r.providerId || inst.driver}/${r.slug}`
+                                          : `${r.providerId}/${r.slug}`,
+                                      ),
+                                    ).length;
+                                    const hiddenCount = rows.filter(
+                                      (r) =>
+                                        !r.isCustom &&
+                                        (inst.hiddenModels ?? []).includes(r.key),
+                                    ).length;
+                                    let text =
+                                      rows.length === 1
+                                        ? t("%{count} model", { count: "1" })
+                                        : t("%{count} models", { count: String(rows.length) });
+                                    if (favCount > 0) {
+                                      text +=
+                                        " · " +
+                                        (favCount === 1
+                                          ? t("%{count} favorite", { count: "1" })
+                                          : t("%{count} favorites", {
+                                              count: String(favCount),
+                                            }));
+                                    }
+                                    if (hiddenCount > 0) {
+                                      text += " · " + t("%{count} hidden", { count: String(hiddenCount) });
+                                    }
+                                    return text;
+                                  })()}
                                 </Text>
                                 <View class="flex-1" />
                                 {selectedInstance()!.driver !== "antigravity" && !addingCustomModel() ? (
@@ -10410,19 +11232,36 @@ const renderProjects = () => {
                                 ) : null}
                               </View>
 
-                              {/* Model rows */}
-                              <View class="gap-0.5">
+                              {/* Model rows: grouped favorites / visible / hidden,
+                                  capability labels, reorder (ProviderModelsSection) */}
+                              <View>
                                 {(() => {
                                   const inst = selectedInstance()!;
                                   const q = modelFilter().trim().toLowerCase();
                                   const all = modelsForInstance(inst);
+                                  const hiddenSet = new Set(inst.hiddenModels ?? []);
+                                  const favKeyOf = (r: typeof all[number]) =>
+                                    r.isCustom
+                                      ? `${r.providerId || inst.driver}/${r.slug}`
+                                      : `${r.providerId}/${r.slug}`;
+                                  const isFavRow = (r: typeof all[number]) =>
+                                    props.favorites.includes(favKeyOf(r));
+                                  const isHiddenRow = (r: typeof all[number]) =>
+                                    !r.isCustom && hiddenSet.has(r.key);
+                                  const groupOf = (r: typeof all[number]) =>
+                                    isFavRow(r) ? "favorite" : isHiddenRow(r) ? "hidden" : "visible";
+                                  const groupedAll = [
+                                    ...all.filter(isFavRow),
+                                    ...all.filter((r) => !isFavRow(r) && !isHiddenRow(r)),
+                                    ...all.filter((r) => !isFavRow(r) && isHiddenRow(r)),
+                                  ];
                                   const filtered = q
-                                    ? all.filter(
+                                    ? groupedAll.filter(
                                         (r) =>
                                           r.label.toLowerCase().includes(q) ||
                                           r.slug.toLowerCase().includes(q),
                                       )
-                                    : all;
+                                    : groupedAll;
                                   if (!filtered.length) {
                                     return (
                                       <Text class="py-2 text-xs text-muted-foreground">
@@ -10432,40 +11271,87 @@ const renderProjects = () => {
                                       </Text>
                                     );
                                   }
-                                  return filtered.map((row) => {
-                                    const hidden = (inst.hiddenModels ?? []).includes(row.key);
-                                    const favKey = row.isCustom
-                                      ? `${row.providerId || inst.driver}/${row.slug}`
-                                      : `${row.providerId}/${row.slug}`;
-                                    const isFav = props.favorites.includes(favKey);
-                                    const isDefault =
+                                  const favoriteCount = all.filter(isFavRow).length;
+                                  const flagMissingReasoning = all.some(
+                                    (r) => !r.isCustom && (r.efforts?.length ?? 0) > 1,
+                                  );
+                                  const moveRow = (rowKey: string, dir: -1 | 1) => {
+                                    const idx = groupedAll.findIndex((r) => r.key === rowKey);
+                                    const other = groupedAll[idx + dir];
+                                    if (!other || groupOf(other) !== groupOf(groupedAll[idx])) return;
+                                    const next = groupedAll.map((r) => r.key);
+                                    [next[idx], next[idx + dir]] = [next[idx + dir], next[idx]];
+                                    updateInstance(inst.id, { modelOrder: next });
+                                  };
+                                  const out: JSX.Element[] = [];
+                                  filtered.forEach((row, idx) => {
+                                    const hidden = isHiddenRow(row);
+                                    const isFav = isFavRow(row);
+                                    const g = groupOf(row);
+                                    if (
+                                      row.isCustom &&
+                                      editingCustomSlug() === row.slug &&
+                                      customEditDraft()
+                                    ) {
+                                      out.push(renderCustomEditor(inst));
+                                      return;
+                                    }
+                                    const starts = idx === 0 || groupOf(filtered[idx - 1]) !== g;
+                                    const headerLabel =
+                                      g === "favorite" && favoriteCount > 0
+                                        ? t("Favorites")
+                                        : g === "visible" && favoriteCount > 0
+                                          ? t("All")
+                                          : g === "hidden"
+                                            ? t("Hidden from picker")
+                                            : null;
+                                    if (starts && headerLabel) {
+                                      out.push(
+                                        <Text
+                                          class={`px-2 pb-1.5 text-[10px] text-muted-foreground ${idx === 0 ? "pt-1" : "pt-5"}`}
+                                        >
+                                          {headerLabel}
+                                        </Text>,
+                                      );
+                                    }
+                                    const canUp =
+                                      !q && !hidden && idx > 0 && groupOf(filtered[idx - 1]) === g;
+                                    const canDown =
+                                      !q &&
+                                      !hidden &&
+                                      idx < filtered.length - 1 &&
+                                      groupOf(filtered[idx + 1]) === g;
+                                    const showNoReasoning =
                                       !row.isCustom &&
-                                      props.catalog?.defaults[row.providerId] === row.slug;
-                                    return (
+                                      flagMissingReasoning &&
+                                      (row.efforts?.length ?? 0) <= 1 &&
+                                      row.slug !== "default" &&
+                                      row.slug !== "auto";
+                                    out.push(
                                       <View
-                                        class={`flex-row items-center gap-2 py-1.5 rounded-md hover:bg-accent/40 px-1 ${
+                                        class={`flex-row items-center gap-2 h-7 rounded-md px-2 hover:bg-muted/30 ${
                                           hidden ? "opacity-50" : ""
                                         }`}
                                       >
                                         <Button
-                                          class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                          class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
                                           accessibilityLabel={t("Favorite %{label}", {
                                             label: row.label,
                                           })}
-                                          onPress={() => props.onToggleFavoriteModel(favKey)}
+                                          onPress={() => props.onToggleFavoriteModel(favKeyOf(row))}
                                         >
                                           <Icon
                                             name="star"
-                                            size={13}
+                                            size={12}
                                             color={isFav ? "#d97706" : "#a1a1aa"}
                                           />
                                         </Button>
                                         <View class="flex-1 flex-row items-baseline gap-2 min-w-0">
                                           <Text
-                                            class={`text-xs ${
+                                            class={`shrink-0 text-xs ${
                                               hidden
                                                 ? "text-muted-foreground"
-                                                : "text-foreground"
+                                                : "text-foreground/90"
                                             }`}
                                             style={{ numberOfLines: 1 }}
                                           >
@@ -10473,33 +11359,85 @@ const renderProjects = () => {
                                           </Text>
                                           {row.label !== row.slug ? (
                                             <Text
-                                              class="flex-1 text-[11px] text-muted-foreground font-mono"
+                                              class="flex-1 text-[10px] text-muted-foreground/70 font-mono"
                                               style={{ numberOfLines: 1 }}
                                             >
                                               {row.slug}
                                             </Text>
                                           ) : null}
+                                          {row.isCustom ? (
+                                            <Text class="shrink-0 text-[10px] text-muted-foreground/70">
+                                              {t("custom")}
+                                            </Text>
+                                          ) : null}
                                         </View>
-                                        {isDefault ? (
-                                          <Text class="text-[11px] text-muted-foreground shrink-0">
-                                            {t("Default")}
+                                        {showNoReasoning ? (
+                                          <Text class="shrink-0 text-[10px] text-muted-foreground/70">
+                                            {t("No reasoning")}
                                           </Text>
                                         ) : null}
-                                        {row.isCustom ? (
-                                          <Button
-                                            class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
-                                            accessibilityLabel={t("Delete custom model")}
-                                            onPress={() =>
-                                              updateInstance(inst.id, {
-                                                customModels: (inst.customModels ?? []).filter(
-                                                  (c) => c.slug !== row.slug,
-                                                ),
-                                              })
-                                            }
-                                          >
-                                            <Icon name="x" size={13} />
-                                          </Button>
-                                        ) : null}
+                                        <View class="flex-row shrink-0 items-center gap-0.5">
+                                          {!hidden && !q ? (
+                                            <>
+                                              <Button
+                                                class={`size-6 items-center justify-center rounded-md hover:bg-accent ${canUp ? "" : "opacity-40"}`}
+                                                disabled={!canUp}
+                                                accessibilityLabel={t("Move %{name} up", { name: row.label })}
+                                                tooltip={t("Move up")}
+                                                onPress={() => moveRow(row.key, -1)}
+                                              >
+                                                <Icon name="chevron-up" size={12} />
+                                              </Button>
+                                              <Button
+                                                class={`size-6 items-center justify-center rounded-md hover:bg-accent ${canDown ? "" : "opacity-40"}`}
+                                                disabled={!canDown}
+                                                accessibilityLabel={t("Move %{name} down", { name: row.label })}
+                                                tooltip={t("Move down")}
+                                                onPress={() => moveRow(row.key, 1)}
+                                              >
+                                                <Icon name="chevron-down" size={12} />
+                                              </Button>
+                                            </>
+                                          ) : null}
+                                          {row.isCustom ? (
+                                            <>
+                                            <Button
+                                              class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                              accessibilityLabel={t("Edit %{name}", {
+                                                name: row.slug,
+                                              })}
+                                              tooltip={t("Edit name and options")}
+                                              onPress={() => {
+                                                const entry = (inst.customModels ?? []).find(
+                                                  (c) => c.slug === row.slug,
+                                                );
+                                                if (!entry) return;
+                                                editingCustomSlug.set(row.slug);
+                                                customEditError.set("");
+                                                customEditDraft.set(draftFromDefinition(entry));
+                                              }}
+                                            >
+                                              <Icon name="pencil" size={12} />
+                                            </Button>
+                                            <Button
+                                              class="size-6 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                              accessibilityLabel={t("Delete custom model")}
+                                              onPress={() =>
+                                                updateInstance(inst.id, {
+                                                  customModels: (inst.customModels ?? []).filter(
+                                                    (c) => c.slug !== row.slug,
+                                                  ),
+                                                  modelOrder: (inst.modelOrder ?? []).filter(
+                                                    (k) => k !== row.key,
+                                                  ),
+                                                })
+                                              }
+                                            >
+                                              <Icon name="x" size={12} />
+                                            </Button>
+                                          </>
+                                          ) : null}
+                                        </View>
                                         <Switch
                                           trackClass={SWITCH_TRACK}
                                           thumbClass={SWITCH_THUMB}
@@ -10525,9 +11463,10 @@ const renderProjects = () => {
                                             });
                                           }}
                                         />
-                                      </View>
+                                      </View>,
                                     );
                                   });
+                                  return out;
                                 })()}
                               </View>
 
@@ -10734,6 +11673,605 @@ const renderProjects = () => {
                       </View>
                     ))
                   )}
+                </View>
+              </View>
+
+              {/* Text generators (TextGeneratorsSettings) */}
+              <View class="gap-2.5">
+                <View class="flex-row items-center justify-between gap-2 px-1">
+                  <Text class="text-base font-semibold text-foreground">{t("Text generators")}</Text>
+                  <Button
+                    class="h-7 px-2.5 flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-accent"
+                    accessibilityLabel={t("Add generator")}
+                    onPress={() => openTgEditor(null)}
+                  >
+                    <Icon name="plus" size={12} />
+                    <Text class="text-xs font-medium text-foreground">{t("Add generator")}</Text>
+                  </Button>
+                </View>
+                <View class="rounded-lg border border-border bg-card">
+                  {Object.keys(props.textGenerators).length === 0 && !tgEditing() ? (
+                    <View class="px-4 py-3.5 gap-0.5">
+                      <Text class="text-sm font-medium text-foreground">
+                        {t("No text generators yet")}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {t(
+                          "Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.",
+                        )}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {Object.entries(props.textGenerators).map(([id, entry], idx) => {
+                    const name = tgDisplayName(entry);
+                    const brand = brandIconName(tgBrand(entry));
+                    return (
+                      <View
+                        class={"flex-row items-center justify-between gap-4 px-4 py-3 " + (idx > 0 ? "border-t border-border/50" : "")}
+                      >
+                        <View class="flex-1 min-w-0 gap-0.5">
+                          <View class="flex-row items-center gap-2.5">
+                            {brand ? (
+                              <Icon
+                                name={brand}
+                                size={16}
+                                scheme={
+                                  props.settings.mode === "system"
+                                    ? colorScheme()
+                                    : props.settings.mode
+                                }
+                              />
+                            ) : (
+                              <Text class="text-xs font-semibold text-muted-foreground">
+                                {name.slice(0, 1).toUpperCase()}
+                              </Text>
+                            )}
+                            <Text
+                              class="min-w-0 flex-1 text-sm font-medium text-foreground"
+                              style={{ numberOfLines: 1 }}
+                            >
+                              {name}
+                            </Text>
+                          </View>
+                          <Text
+                            class="pl-[30px] text-xs text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {(entry.enabled ? "" : t("Off") + " · ") +
+                              entry.baseUrl.replace(/^https?:\/\//, "")}
+                          </Text>
+                        </View>
+                        <View class="flex flex-row shrink-0 items-center gap-2">
+                          <Menu
+                            trigger={
+                              <Button
+                                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                                accessibilityLabel={t("More actions for %{name}", { name })}
+                              >
+                                <Icon name="more-vertical" size={16} />
+                              </Button>
+                            }
+                            popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-lg"
+                          >
+                            <MenuItem
+                              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                              accessibilityLabel={t("Edit")}
+                              onSelect={() => openTgEditor({ id, entry })}
+                            >
+                              <Text class="flex-1 text-sm text-foreground">{t("Edit")}</Text>
+                            </MenuItem>
+                            <MenuItem
+                              class={
+                                "flex-row items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-accent focus:bg-accent " +
+                                (entry.enabled ? "text-foreground" : "text-muted-foreground opacity-50")
+                              }
+                              accessibilityLabel={t("Show models")}
+                              onSelect={() => {
+                                if (!entry.enabled) return;
+                                tgViewing.set(id);
+                                tgModels.set(null);
+                                tgModelsError.set("");
+                                tgSearchDraft.set("");
+                                void tgLoadModels(id, false);
+                              }}
+                            >
+                              <Text class="flex-1 text-sm">{t("Show models")}</Text>
+                            </MenuItem>
+                            <MenuItem
+                              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-red-600 hover:bg-accent focus:bg-accent"
+                              accessibilityLabel={t("Remove")}
+                              onSelect={() => {
+                                void AlertDialog.show({
+                                  title: t("Remove %{name}?", { name }),
+                                  description: t(
+                                    "This deletes the API key stored on %{environment}. Anything set to use this generator falls back to the text generation model.",
+                                    { environment: scopeEnvLabel() },
+                                  ),
+                                  actions: [
+                                    { id: "cancel", label: t("Cancel"), role: "cancel" },
+                                    { id: "remove", label: t("Remove"), role: "destructive" },
+                                  ],
+                                })
+                                  .then((r) => {
+                                    if (r.action !== "remove") return;
+                                    const next = { ...props.textGenerators };
+                                    delete next[id];
+                                    props.onTextGeneratorsChange(next);
+                                    if (tgViewing() === id) tgViewing.set(null);
+                                  })
+                                  .catch(() => {});
+                              }}
+                            >
+                              <Text class="flex-1 text-sm text-red-600">{t("Remove")}</Text>
+                            </MenuItem>
+                          </Menu>
+                          <Switch
+                            trackClass={SWITCH_TRACK}
+                            thumbClass={SWITCH_THUMB}
+                            checked={entry.enabled}
+                            accessibilityLabel={t("Enable %{name}", { name })}
+                            onChange={(e) =>
+                              props.onTextGeneratorsChange({
+                                ...props.textGenerators,
+                                [id]: { ...entry, enabled: e.checked },
+                              })
+                            }
+                          />
+                        </View>
+                      </View>
+                    );
+                  })}
+                  {tgViewing() && props.textGenerators[tgViewing()!] ? (
+                    <View class="flex flex-col gap-3 px-4 py-4 border-t border-border/50">
+                      <Text class="text-sm font-semibold text-foreground">
+                        {t("%{name} models", {
+                          name: tgDisplayName(props.textGenerators[tgViewing()!]),
+                        })}
+                      </Text>
+                      {tgModelsError() ? (
+                        <Text class="text-xs text-red-600">{tgModelsError()}</Text>
+                      ) : tgModels() === null ? (
+                        <Text class="text-xs text-muted-foreground">
+                          {t("Loading the model list.")}
+                        </Text>
+                      ) : (
+                        <Text class="text-xs text-muted-foreground">
+                          {tgModels()!.length === 1
+                            ? t("%{count} model available. Pick one in a text generation model picker.", {
+                                count: String(tgModels()!.length),
+                              })
+                            : t("%{count} models available. Pick one in a text generation model picker.", {
+                                count: String(tgModels()!.length),
+                              })}
+                        </Text>
+                      )}
+                      {tgModels() && tgModels()!.length > 8 ? (
+                        <Input
+                          value={tgSearchDraft()}
+                          onChange={(e) => tgSearchDraft.set(e.value)}
+                          placeholder={t("Search models")}
+                          accessibilityLabel={t("Search models")}
+                          class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                        />
+                      ) : null}
+                      {tgModels() ? (
+                        <View class="rounded-lg border border-border">
+                          {tgModels()!
+                            .filter((m) => {
+                              const q = tgSearchDraft().trim().toLowerCase();
+                              return (
+                                !q ||
+                                m.id.toLowerCase().includes(q) ||
+                                m.name.toLowerCase().includes(q)
+                              );
+                            })
+                            .map((m, mi) => (
+                              <View
+                                class={
+                                  "flex flex-col gap-0.5 px-3 py-2 " +
+                                  (mi > 0 ? "border-t border-border/50" : "")
+                                }
+                              >
+                                <Text class="text-sm text-foreground">{m.name}</Text>
+                                {m.name !== m.id ? (
+                                  <Text class="font-mono text-xs text-muted-foreground">
+                                    {m.id}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            ))}
+                          {tgModels()!.filter((m) => {
+                            const q = tgSearchDraft().trim().toLowerCase();
+                            return (
+                              !q ||
+                              m.id.toLowerCase().includes(q) ||
+                              m.name.toLowerCase().includes(q)
+                            );
+                          }).length === 0 ? (
+                            <Text class="px-3 py-2 text-xs text-muted-foreground">
+                              {t("No models match.")}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null}
+                      <View class="flex flex-row gap-2">
+                        <Button
+                          class="h-8 px-3 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                          accessibilityLabel={t("Refresh")}
+                          disabled={tgRefreshing()}
+                          onPress={() => void tgLoadModels(tgViewing()!, true)}
+                        >
+                          <Icon name="refresh-cw" size={13} />
+                          <Text class="text-xs font-medium text-foreground">{t("Refresh")}</Text>
+                        </Button>
+                        <Button
+                          class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent"
+                          accessibilityLabel={t("Done")}
+                          onPress={() => tgViewing.set(null)}
+                        >
+                          <Text class="text-xs text-foreground">{t("Done")}</Text>
+                        </Button>
+                      </View>
+                    </View>
+                  ) : null}
+                  {tgEditing() ? (
+                    <View class="flex flex-col gap-4 px-4 py-4 border-t border-border/50">
+                      {tgConnected() ? (
+                        <>
+                          <Text class="text-sm text-muted-foreground">
+                            {tgConnected()!.count === 1
+                              ? t("%{name} is connected and lists %{count} model.", {
+                                  name: tgConnected()!.name,
+                                  count: String(tgConnected()!.count),
+                                })
+                              : t("%{name} is connected and lists %{count} models.", {
+                                  name: tgConnected()!.name,
+                                  count: String(tgConnected()!.count),
+                                })}
+                          </Text>
+                          <View class="flex flex-row">
+                            <Button
+                              class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                              accessibilityLabel={t("Done")}
+                              onPress={() => {
+                                tgEditing.set(null);
+                                tgConnected.set(null);
+                              }}
+                            >
+                              <Text class="text-xs font-medium text-primary-foreground">
+                                {t("Done")}
+                              </Text>
+                            </Button>
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <View class="flex flex-col gap-1">
+                            <Text class="text-sm font-semibold text-foreground">
+                              {tgEditing() === "new"
+                                ? t("Add a text generator")
+                                : t("Edit %{name}", {
+                                    name: tgDisplayName(
+                                      props.textGenerators[(tgEditing() as { id: string }).id],
+                                    ),
+                                  })}
+                            </Text>
+                            <Text class="text-xs text-muted-foreground">
+                              {t(
+                                "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.",
+                              )}
+                            </Text>
+                          </View>
+                          {tgEditing() === "new" ? (
+                            <View class="flex flex-col gap-1.5">
+                              <Text class="text-sm font-medium text-foreground">
+                                {t("Service")}
+                              </Text>
+                              <View class="flex flex-row flex-wrap gap-2">
+                                {TG_PRESETS.map((preset) => {
+                                  const selected = tgPreset() === preset.id;
+                                  const brand = preset.customLabel
+                                    ? null
+                                    : brandIconName(preset.id === "anthropic" ? "anthropic" : preset.id === "openrouter" ? "openrouter" : "openai");
+                                  return (
+                                    <Button
+                                      class={
+                                        "w-[120px] flex flex-col items-center gap-2 rounded-lg px-2 py-3 text-sm " +
+                                        (selected
+                                          ? "border border-primary bg-primary/5 font-medium text-foreground"
+                                          : "border border-border bg-background text-muted-foreground hover:bg-accent/50 hover:text-foreground")
+                                      }
+                                      accessibilityLabel={
+                                        preset.customLabel
+                                          ? t("Custom (OpenAI-compatible)")
+                                          : preset.label
+                                      }
+                                      onPress={() => {
+                                        tgPreset.set(preset.id);
+                                        tgBaseUrlDraft.set(preset.baseUrl);
+                                        tgFormError.set("");
+                                      }}
+                                    >
+                                      {preset.customLabel ? (
+                                        <Icon name="server" size={20} />
+                                      ) : brand ? (
+                                        <Icon
+                                          name={brand}
+                                          size={20}
+                                          scheme={
+                                            props.settings.mode === "system"
+                                              ? colorScheme()
+                                              : props.settings.mode
+                                          }
+                                        />
+                                      ) : (
+                                        <Text class="text-xs font-semibold text-muted-foreground">
+                                          {preset.label.slice(0, 1)}
+                                        </Text>
+                                      )}
+                                      <Text class="text-sm">
+                                        {preset.customLabel
+                                          ? t("Custom (OpenAI-compatible)")
+                                          : preset.label}
+                                      </Text>
+                                    </Button>
+                                  );
+                                })}
+                              </View>
+                            </View>
+                          ) : null}
+                          {tgEditing() === "new"
+                            ? tgPreset() === "custom"
+                            : !["openai", "anthropic", "openrouter"].includes(
+                                tgBrand(
+                                  props.textGenerators[(tgEditing() as { id: string }).id],
+                                ),
+                              ) ? (
+                              <View class="flex flex-col gap-1.5">
+                                <Text class="text-sm font-medium text-foreground">
+                                  {t("Base URL")}
+                                </Text>
+                                <Input
+                                  value={tgBaseUrlDraft()}
+                                  onChange={(e) => {
+                                    tgBaseUrlDraft.set(e.value);
+                                    tgFormError.set("");
+                                  }}
+                                  placeholder="http://localhost:11434/v1"
+                                  accessibilityLabel={t("Base URL")}
+                                  class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                                />
+                              </View>
+                            ) : null}
+                          <View class="flex flex-col gap-1.5">
+                            <Text class="text-sm font-medium text-foreground">
+                              {tgEditing() === "new" && tgPreset() !== "custom"
+                                ? t("API key")
+                                : t("API key (optional)")}
+                            </Text>
+                            <Input
+                              value={tgKeyDraft()}
+                              onChange={(e) => {
+                                tgKeyDraft.set(e.value);
+                                tgFormError.set("");
+                              }}
+                              accessibilityLabel={t("API key")}
+                              class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                            />
+                          </View>
+                          <View class="flex flex-col gap-1.5">
+                            <Text class="text-sm font-medium text-foreground">
+                              {t("Name (optional)")}
+                            </Text>
+                            <Input
+                              value={tgLabelDraft()}
+                              onChange={(e) => tgLabelDraft.set(e.value)}
+                              placeholder={
+                                tgEditing() === "new"
+                                  ? tgPreset() === "custom"
+                                    ? t("e.g. My local model")
+                                    : (TG_PRESETS.find((p) => p.id === tgPreset())?.label ??
+                                      "")
+                                  : tgDisplayName(
+                                      props.textGenerators[
+                                        (tgEditing() as { id: string }).id
+                                      ],
+                                    )
+                              }
+                              accessibilityLabel={t("Name (optional)")}
+                              class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                            />
+                          </View>
+                          {tgEditing() !== "new" &&
+                          !props.textGenerators[(tgEditing() as { id: string }).id] ? (
+                            <Text class="text-xs text-red-600">
+                              {t("This text generator no longer exists.")}
+                            </Text>
+                          ) : null}
+                          {tgFormError() ? (
+                            <Text class="text-xs text-red-600">{tgFormError()}</Text>
+                          ) : null}
+                          <View class="flex flex-row gap-2">
+                            <Button
+                              class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                              accessibilityLabel={t("Cancel")}
+                              onPress={() => {
+                                tgEditing.set(null);
+                                tgConnected.set(null);
+                              }}
+                            >
+                              <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                            </Button>
+                            <Button
+                              class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                              accessibilityLabel={
+                                tgConnecting()
+                                  ? t("Connecting")
+                                  : tgEditing() === "new"
+                                    ? t("Connect")
+                                    : t("Save and continue")
+                              }
+                              disabled={
+                                tgConnecting() ||
+                                !tgBaseUrlDraft().trim() ||
+                                (tgEditing() === "new" &&
+                                  tgPreset() !== "custom" &&
+                                  !tgKeyDraft().trim()) ||
+                                (tgEditing() !== "new" &&
+                                  !props.textGenerators[
+                                    (tgEditing() as { id: string }).id
+                                  ])
+                              }
+                              onPress={() => void tgConnect()}
+                            >
+                              <Text class="text-xs font-medium text-primary-foreground">
+                                {tgConnecting()
+                                  ? t("Connecting")
+                                  : tgEditing() === "new"
+                                    ? t("Connect")
+                                    : t("Save and continue")}
+                              </Text>
+                            </Button>
+                          </View>
+                        </>
+                      )}
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+
+              {/* Advanced (ProviderSettingsPanel) */}
+              <View class="gap-2.5">
+                <Text class="px-1 text-base font-semibold text-foreground">{t("Advanced")}</Text>
+                <View class="rounded-lg border border-border bg-card">
+                  <View class="flex-row items-center justify-between gap-4 px-4 py-3">
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <View class="flex flex-row items-center gap-1.5">
+                        <Text class="text-sm font-medium text-foreground">
+                          {t("Health check interval")}
+                        </Text>
+                        <View
+                          tooltip={t(
+                            "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.",
+                          )}
+                        >
+                          <Icon name="info" size={13} />
+                        </View>
+                        {(props.general.providerHealthRefreshIntervalSec ?? 300) !== 300 ? (
+                          <Button
+                            class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                            accessibilityLabel={t("Reset provider health check interval to default")}
+                            tooltip={t("Reset provider health check interval to default")}
+                            onPress={() => commitHealthInterval(300)}
+                          >
+                            <Icon name="undo-2" size={13} />
+                          </Button>
+                        ) : null}
+                      </View>
+                      <Text class="text-xs text-muted-foreground">
+                        {t(
+                          "Refresh provider status, versions, and models in the background. Set to 0 to disable.",
+                        )}
+                      </Text>
+                    </View>
+                    <View class="flex flex-row shrink-0 items-center gap-2">
+                      <View class="flex flex-row items-center w-32 h-8 rounded-md border border-border bg-background overflow-hidden">
+                        <Button
+                          class="w-8 h-8 items-center justify-center hover:bg-accent"
+                          accessibilityLabel={t("Decrease provider health check interval")}
+                          onPress={() =>
+                            commitHealthInterval(
+                              (props.general.providerHealthRefreshIntervalSec ?? 300) - 30,
+                            )
+                          }
+                        >
+                          <Icon name="minus" size={13} />
+                        </Button>
+                        <Input
+                          value={
+                            healthIntervalDraft() ??
+                            String(props.general.providerHealthRefreshIntervalSec ?? 300)
+                          }
+                          onChange={(e) => healthIntervalDraft.set(e.value)}
+                          onBlur={() => {
+                            const draft = healthIntervalDraft();
+                            if (draft === null) return;
+                            const n = Number.parseInt(draft.trim(), 10);
+                            if (Number.isFinite(n)) commitHealthInterval(n);
+                            else healthIntervalDraft.set(null);
+                          }}
+                          accessibilityLabel={t("Provider health check interval in seconds")}
+                          class="flex-1 min-w-0 h-8 text-center text-sm text-foreground bg-transparent"
+                        />
+                        <Button
+                          class="w-8 h-8 items-center justify-center hover:bg-accent"
+                          accessibilityLabel={t("Increase provider health check interval")}
+                          onPress={() =>
+                            commitHealthInterval(
+                              (props.general.providerHealthRefreshIntervalSec ?? 300) + 30,
+                            )
+                          }
+                        >
+                          <Icon name="plus" size={13} />
+                        </Button>
+                      </View>
+                      <Text class="text-xs text-muted-foreground">{t("seconds")}</Text>
+                    </View>
+                  </View>
+                  <View class="flex-row items-center justify-between gap-4 px-4 py-3 border-t border-border/50">
+                    <View class="flex-1 min-w-0 gap-0.5">
+                      <Text class="text-sm font-medium text-foreground">
+                        {t("Compact idle threads")}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {t(
+                          "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
+                        )}
+                      </Text>
+                    </View>
+                    <View class="w-56 shrink-0">
+                      <Select
+                        class="w-full"
+                        placement="bottom"
+                        align="end"
+                        cover={false}
+                        popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                        listClass="max-h-[320px]"
+                        itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                        trigger={
+                          <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5">
+                            <Text class="flex-1 text-sm text-foreground">
+                              {props.general.idleCompaction === "beforeCacheExpires"
+                                ? t("Before the cache expires (beta)")
+                                : props.general.idleCompaction === "off"
+                                  ? t("Never")
+                                  : t("When you return")}
+                            </Text>
+                            <Icon name="chevron-down" size={14} />
+                          </View>
+                        }
+                        value={props.general.idleCompaction ?? "onReturn"}
+                        onChange={(e) => {
+                          if (
+                            e.value === "onReturn" ||
+                            e.value === "beforeCacheExpires" ||
+                            e.value === "off"
+                          ) {
+                            props.onGeneralChange({ idleCompaction: e.value });
+                          }
+                        }}
+                        items={[
+                          { value: "onReturn", title: t("When you return") },
+                          {
+                            value: "beforeCacheExpires",
+                            title: t("Before the cache expires (beta)"),
+                          },
+                          { value: "off", title: t("Never") },
+                        ]}
+                        accessibilityLabel={t("Compact idle threads")}
+                      />
+                    </View>
+                  </View>
                 </View>
               </View>
 
@@ -13053,7 +14591,9 @@ function SettingsContentZh(props: SettingsContentProps) {
           favorites={props.favorites}
           onToggleFavoriteModel={props.onToggleFavoriteModel}
           usageSources={props.usageSources}
+          textGenerators={props.textGenerators}
           onUsageSourcesChange={props.onUsageSourcesChange}
+          onTextGeneratorsChange={props.onTextGeneratorsChange}
           onInstallRequest={props.onInstallRequest}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}
@@ -13142,7 +14682,9 @@ function SettingsContentEn(props: SettingsContentProps) {
           favorites={props.favorites}
           onToggleFavoriteModel={props.onToggleFavoriteModel}
           usageSources={props.usageSources}
+          textGenerators={props.textGenerators}
           onUsageSourcesChange={props.onUsageSourcesChange}
+          onTextGeneratorsChange={props.onTextGeneratorsChange}
           onInstallRequest={props.onInstallRequest}
           secretProviders={props.secretProviders}
           onUpsertSecretProvider={props.onUpsertSecretProvider}

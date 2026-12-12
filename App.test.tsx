@@ -10,6 +10,8 @@ import {
   parseProjectSettings,
   parseProviderInstances,
   PROVIDER_INSTANCES_KEY,
+  PROVIDER_PROBES_KEY,
+  TEXT_GENERATORS_KEY,
   USAGE_SOURCES_KEY,
   deriveInstanceId,
   deriveAvailableInstanceId,
@@ -618,6 +620,8 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
     voiceShortcutMode: "auto",
+    providerHealthRefreshIntervalSec: 300,
+    idleCompaction: "onReturn",
     loadBalancingEnabled: false,
     loadBalancingWeights: {},
     pullRequestRouting: {},
@@ -656,6 +660,8 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     diffIgnoreWhitespace: true,
     diffFilesCollapsed: true,
     voiceShortcutMode: "auto",
+    providerHealthRefreshIntervalSec: 300,
+    idleCompaction: "onReturn",
     loadBalancingEnabled: false,
     loadBalancingWeights: {},
     pullRequestRouting: {},
@@ -3779,21 +3785,70 @@ test("provider instances parse custom/hidden models and probe cache", async () =
         id: "claude-1",
         driver: "claude",
         displayName: "C",
-        customModels: [{ slug: "my-model", name: "Mine" }, { slug: "  " }, { x: 1 }],
+        customModels: [
+          { slug: "my-model", name: "Mine" },
+          { slug: "  " },
+          { x: 1 },
+          {
+            slug: "opt-model",
+            descriptors: [
+              {
+                id: "variant",
+                label: "Reasoning",
+                type: "select",
+                options: [
+                  { id: "high", label: "High" },
+                  { id: "low" },
+                  { id: "high", label: "Dupe" },
+                ],
+                currentValue: "high",
+              },
+              { id: "bad", label: "", type: "nope", options: "x" },
+              { label: "no-id" },
+            ],
+          },
+        ],
         hiddenModels: ["sonnet", 42, "opus"],
       },
     ]),
   );
   expect(parsed.length).toBe(1);
-  expect(parsed[0].customModels).toEqual([{ slug: "my-model", name: "Mine" }]);
+  expect(parsed[0].customModels).toEqual([
+    { slug: "my-model", name: "Mine" },
+    {
+      slug: "opt-model",
+      descriptors: [
+        {
+          id: "variant",
+          label: "Reasoning",
+          type: "select",
+          options: [
+            { id: "high", label: "High" },
+            { id: "low", label: "low" },
+          ],
+          currentValue: "high",
+        },
+        { id: "bad", label: "bad", type: "select" },
+      ],
+    },
+  ]);
   expect(parsed[0].hiddenModels).toEqual(["sonnet", "opus"]);
   const probes = parseProviderProbes(
     JSON.stringify({
-      a: { path: "/bin/x", version: "1.2.3", authenticated: true, authDetail: null, at: 123 },
+      a: {
+        path: "/bin/x",
+        version: "1.2.3",
+        authenticated: true,
+        authDetail: null,
+        latestVersion: "9.9.9",
+        at: 123,
+      },
       b: { bad: true },
     }),
   );
   expect(probes.a.path).toBe("/bin/x");
+  expect(probes.a.latestVersion).toBe("9.9.9");
+  expect(probes.b.latestVersion).toBe(null);
   expect(probes.a.at).toBe(123);
   expect(probes.b.at).toBe(0);
   expect(parseProviderProbes(null)).toEqual({});
@@ -4341,4 +4396,216 @@ test("model picker shows sub-provider source badges", async () => {
   await app.waitUntil(() => app.texts().includes("Big Pickle"));
   await app.press("Close model picker");
   await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
+});
+
+test("providers models: groups, counts, no-reasoning label, reorder", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "opencode",
+            name: "OpenCode",
+            models: [
+              { id: "a-model", label: "Alpha" },
+              { id: "b-model", label: "Beta", efforts: ["default", "high"] },
+              { id: "c-model", label: "Gamma", efforts: ["default", "high"] },
+              { id: "d-model", label: "Delta", efforts: ["default", "high"] },
+            ],
+          },
+        ],
+      }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {},
+        modes: {},
+        favorites: ["opencode/b-model"],
+      }),
+      [PROVIDER_INSTANCES_KEY]: JSON.stringify([
+        {
+          id: "opencode",
+          driver: "opencode",
+          displayName: "OpenCode",
+          executable: "",
+          enabled: true,
+          usageAccess: null,
+          env: [],
+          hiddenModels: ["opencode/c-model"],
+        },
+      ]),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("Hidden from picker"), {
+    timeout: 15000,
+  });
+  expect(app.texts().includes("Favorites")).toBe(true);
+  expect(app.texts().includes("All")).toBe(true);
+  expect(app.texts().includes("4 models \u00b7 1 favorite \u00b7 1 hidden")).toBe(true);
+  expect(app.texts().includes("No reasoning")).toBe(true);
+  await app.press("label:Move Alpha down");
+  await app.waitUntil(() =>
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes(
+      '"modelOrder":["opencode/b-model","opencode/d-model","opencode/a-model","opencode/c-model"]',
+    ),
+  );
+});
+
+test("providers page: version advisory popover for behind-latest probe", async () => {
+  const now = Date.now();
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_PROBES_KEY]: JSON.stringify({
+        "opencode|": {
+          path: "/opt/homebrew/bin/opencode",
+          version: "1.2.3",
+          authenticated: true,
+          authDetail: null,
+          latestVersion: "9.9.9",
+          at: now,
+        },
+        "pi|": {
+          path: "/opt/homebrew/bin/pi",
+          version: "9.9.9",
+          authenticated: true,
+          authDetail: null,
+          latestVersion: "9.9.9",
+          at: now,
+        },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("OpenCode"));
+  await app.press("label:Update available, view details >> nth=0");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("is out. T3 Code runs")),
+  );
+  expect(app.texts().some((x) => x.includes("Version 9.9.9 is out."))).toBe(true);
+});
+
+test("providers page: custom model editor saves display name", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_INSTANCES_KEY]: JSON.stringify([
+        {
+          id: "opencode",
+          driver: "opencode",
+          displayName: "OpenCode",
+          executable: "",
+          enabled: true,
+          usageAccess: null,
+          env: [],
+          customModels: [{ slug: "my-model" }],
+        },
+      ]),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("my-model"));
+  await app.press("label:Edit my-model");
+  await app.waitUntil(() => app.texts().includes("Options shown in the composer"));
+  await app.paste("label:Display name >> nth=1", { text: "My Model" });
+  await app.press("label:Save");
+  await app.waitUntil(() =>
+    (app.storage()[PROVIDER_INSTANCES_KEY] ?? "").includes('"name":"My Model"'),
+  );
+});
+
+test("text generators parse and general advanced defaults", async () => {
+  const { parseTextGenerators } = await import("./src/persistence");
+  const parsed = parseTextGenerators(
+    JSON.stringify({
+      "openai-2": {
+        kind: "anthropic",
+        label: " Mine ",
+        baseUrl: " https://x/v1 ",
+        apiKey: "k",
+        enabled: false,
+      },
+      bad: { baseUrl: "" },
+      other: { baseUrl: "https://y/v1" },
+    }),
+  );
+  expect(parsed["openai-2"]).toEqual({
+    kind: "anthropic",
+    label: "Mine",
+    baseUrl: "https://x/v1",
+    apiKey: "k",
+    enabled: false,
+  });
+  expect(parsed.bad).toBeUndefined();
+  expect(parsed.other).toEqual({
+    kind: "openaiCompatible",
+    baseUrl: "https://y/v1",
+    apiKey: "",
+    enabled: true,
+  });
+  const g = parseGeneralSettings("{}");
+  expect(g.providerHealthRefreshIntervalSec).toBe(300);
+  expect(g.idleCompaction).toBe("onReturn");
+  const g2 = parseGeneralSettings(
+    JSON.stringify({ providerHealthRefreshIntervalSec: 0, idleCompaction: "off" }),
+  );
+  expect(g2.providerHealthRefreshIntervalSec).toBe(0);
+  expect(g2.idleCompaction).toBe("off");
+});
+
+test("providers page: text generator row, health interval stepper, idle compaction persist", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [TEXT_GENERATORS_KEY]: JSON.stringify({
+        "custom-2": {
+          kind: "openaiCompatible",
+          label: "Local",
+          baseUrl: "http://localhost:11434/v1",
+          apiKey: "",
+          enabled: false,
+        },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("Text generators"));
+  await app.waitUntil(() => app.texts().includes("Health check interval"));
+  expect(app.texts().some((x) => x.includes("Off · localhost:11434/v1"))).toBe(true);
+  expect(app.texts().includes("Compact idle threads")).toBe(true);
+  await app.press("label:Enable Local");
+  await app.waitUntil(() =>
+    (app.storage()[TEXT_GENERATORS_KEY] ?? "").includes('"enabled":true'),
+  );
+  await app.press("label:Increase provider health check interval");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes(
+      '"providerHealthRefreshIntervalSec":330',
+    ),
+  );
+  await app.press("label:Compact idle threads");
+  await app.press("text:Never");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"idleCompaction":"off"'),
+  );
+});
+
+test("providers page: text generators empty state and add form", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.waitUntil(() => app.texts().includes("No text generators yet"));
+  await app.press("label:Add generator");
+  await app.waitUntil(() => app.texts().includes("Add a text generator"));
+  expect(app.texts().includes("Service")).toBe(true);
+  expect(app.texts().includes("API key")).toBe(true);
 });

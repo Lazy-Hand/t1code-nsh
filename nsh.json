@@ -91,7 +91,9 @@
         "/usr/bin/ssh",
         "/usr/bin/xcrun",
         "/usr/bin/caffeinate",
-        "/usr/bin/say"
+        "/usr/bin/say",
+        "/usr/bin/scutil",
+        "/bin/hostname"
       ]
     },
     "fs": {

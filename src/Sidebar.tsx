@@ -7,7 +7,7 @@ import {
   type SidebarRowToken,
   type StoredSidebarRowLayout,
 } from "./sidebarRowLayout";
-import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
+import { canSnoozeThread, isThreadSnoozed, machineName, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
@@ -128,7 +128,8 @@ function renderStatusRight(thread: Thread) {
 // resolves to no backdrop at all. NSH is a desktop shell, so the header
 // stays uncolored (dev/nightly backdrop art is not ported; see PLAN.md).
 
-const MACHINE_NAME = homedir().split("/").filter(Boolean).pop() ?? "This machine";
+const machineNameText = (): string =>
+  machineName() ?? homedir().split("/").filter(Boolean).pop() ?? "This machine";
 
 /**
  * Token-driven sidebar thread-row lines (sidebarRowLayout.ts): renders the
@@ -159,7 +160,7 @@ export function SidebarRowLines(props: {
   const hasContent = (token: SidebarRowToken): boolean => {
     switch (token.id) {
       case "environment":
-        return Boolean(MACHINE_NAME);
+        return Boolean(machineNameText());
       case "branch":
         return Boolean(thread.branch);
       case "pullRequest":
@@ -201,14 +202,14 @@ export function SidebarRowLines(props: {
         );
       case "environment":
         return token.form === "compact" ? (
-          <View tooltip={MACHINE_NAME} class="shrink-0">
+          <View tooltip={machineNameText()} class="shrink-0">
             <Icon name="laptop" size={12} color={secondary} />
           </View>
         ) : (
-          <View class="flex-row items-center gap-1 shrink-0" tooltip={MACHINE_NAME}>
+          <View class="flex-row items-center gap-1 shrink-0" tooltip={machineNameText()}>
             <Icon name="laptop" size={12} color={secondary} />
             <Text class="text-xs" style={{ color: secondary, numberOfLines: 1 }}>
-              {MACHINE_NAME}
+              {machineNameText()}
             </Text>
           </View>
         );
@@ -806,7 +807,7 @@ export function Sidebar(props: {
           <View class="flex-row items-center gap-2">
             <Icon name="laptop" size={12} color={token("muted-foreground")} />
             <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
-              {MACHINE_NAME}
+              {machineNameText()}
             </Text>
           </View>
           {thread.branch ? (

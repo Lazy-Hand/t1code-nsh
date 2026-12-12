@@ -919,7 +919,7 @@ _version: 2
   zh: "自定义"
 "Add variable":
   en: "Add variable"
-  zh: "添加环境变量"
+  zh: "添加变量"
 "Sign in to %{name}":
   en: "Sign in to %{name}"
   zh: "登录到 %{name}"
@@ -3487,7 +3487,7 @@ _version: 2
   zh: "没有匹配的模型。"
 "No usage sources configured.":
   en: "No usage sources configured."
-  zh: "尚未配置用量来源。"
+  zh: "未配置用量来源。"
 "Setup":
   en: "Setup"
   zh: "设置"
@@ -4580,3 +4580,270 @@ _version: 2
 "No models found":
   en: "No models found"
   zh: "未找到模型"
+"Checked %{value} ago":
+  en: "Checked %{value} ago"
+  zh: "检查于 %{value} 前"
+"No reasoning":
+  en: "No reasoning"
+  zh: "无推理"
+"custom":
+  en: "custom"
+  zh: "自定义"
+"%{count} favorite":
+  en: "%{count} favorite"
+  zh: "%{count} 个收藏"
+"%{count} favorites":
+  en: "%{count} favorites"
+  zh: "%{count} 个收藏"
+"%{count} hidden":
+  en: "%{count} hidden"
+  zh: "%{count} 个已隐藏"
+"Move up":
+  en: "Move up"
+  zh: "上移"
+"Move down":
+  en: "Move down"
+  zh: "下移"
+"Move %{name} up":
+  en: "Move %{name} up"
+  zh: "将 %{name} 上移"
+"Move %{name} down":
+  en: "Move %{name} down"
+  zh: "将 %{name} 下移"
+"Update available":
+  en: "Update available"
+  zh: "有可用更新"
+"Update available, view details":
+  en: "Update available, view details"
+  zh: "有可用更新，查看详情"
+"Version %{version} is out. T3 Code runs %{path}; update it with the app or tool that installed it.":
+  en: "Version %{version} is out. T3 Code runs %{path}; update it with the app or tool that installed it."
+  zh: "版本 %{version} 已发布。T3 Code 运行的是 %{path}；请使用安装它的应用或工具更新"
+"Remove the %{provider} provider instance?":
+  en: "Remove the %{provider} provider instance?"
+  zh: "移除 %{provider} 提供方实例？"
+"Its saved settings, including any custom binary path, will be removed.":
+  en: "Its saved settings, including any custom binary path, will be removed."
+  zh: "其保存的设置（包括自定义二进制路径）将被移除"
+"Reset the %{provider} provider to its defaults?":
+  en: "Reset the %{provider} provider to its defaults?"
+  zh: "将 %{provider} 提供方重置为默认设置？"
+"Edit %{name}":
+  en: "Edit %{name}"
+  zh: "编辑 %{name}"
+"Edit name and options":
+  en: "Edit name and options"
+  zh: "编辑名称与选项"
+"Options shown in the composer":
+  en: "Options shown in the composer"
+  zh: "输入框中显示的选项"
+"Copy from…":
+  en: "Copy from…"
+  zh: "从…复制"
+"No custom options. The composer uses the provider's default options.":
+  en: "No custom options. The composer uses the provider's default options."
+  zh: "无自定义选项。编辑器将使用提供方默认选项"
+"Option %{number}":
+  en: "Option %{number}"
+  zh: "选项 %{number}"
+"Option %{position} needs an id.":
+  en: "Option %{position} needs an id."
+  zh: "选项 %{position} 需填写 ID"
+"Option id":
+  en: "Option id"
+  zh: "选项 ID"
+"Option label":
+  en: "Option label"
+  zh: "选项标签"
+"Option type":
+  en: "Option type"
+  zh: "选项类型"
+"Choices":
+  en: "Choices"
+  zh: "选项"
+"Choice value":
+  en: "Choice value"
+  zh: "选项值"
+"Choice label":
+  en: "Choice label"
+  zh: "选项标签"
+"Default choice":
+  en: "Default choice"
+  zh: "默认选项"
+"Remove choice":
+  en: "Remove choice"
+  zh: "移除选项"
+"Add choice":
+  en: "Add choice"
+  zh: "添加选项"
+"Remove option %{number}":
+  en: "Remove option %{number}"
+  zh: "移除选项 %{number}"
+"Custom option":
+  en: "Custom option"
+  zh: "自定义选项"
+"Speed":
+  en: "Speed"
+  zh: "速度"
+"Fast Mode":
+  en: "Fast Mode"
+  zh: "快速模式"
+"value":
+  en: "value"
+  zh: "值"
+"Option %{position} needs a label.":
+  en: "Option %{position} needs a label."
+  zh: "选项 %{position} 需填写标签"
+"Option %{position} needs at least one choice.":
+  en: "Option %{position} needs at least one choice."
+  zh: "选项 %{position} 至少需要一个选项"
+"Option %{position} has a choice without a value.":
+  en: "Option %{position} has a choice without a value."
+  zh: "选项 %{position} 有一个选项未填写值"
+"Option %{position}: id \"%{id}\" is used twice.":
+  en: "Option %{position}: id \"%{id}\" is used twice."
+  zh: "选项 %{position}：ID“%{id}”重复使用"
+"Option %{position}: choice \"%{choiceId}\" is used twice.":
+  en: "Option %{position}: choice \"%{choiceId}\" is used twice."
+  zh: "选项 %{position}：选项值“%{choiceId}”重复使用"
+"Low":
+  en: "Low"
+  zh: "低"
+"Medium":
+  en: "Medium"
+  zh: "中"
+"Extra High":
+  en: "Extra High"
+  zh: "超高"
+"Standard":
+  en: "Standard"
+  zh: "标准"
+"Fast":
+  en: "Fast"
+  zh: "快速"
+"Max":
+  en: "Max"
+  zh: "最大"
+"Minimal":
+  en: "Minimal"
+  zh: "最小"
+"Plan":
+  en: "Plan"
+  zh: "计划"
+"Copy options from a built-in model":
+  en: "Copy options from a built-in model"
+  zh: "从内置模型复制选项"
+"Custom (OpenAI-compatible)":
+  en: "Custom (OpenAI-compatible)"
+  zh: "自定义（OpenAI 兼容）"
+"Could not connect to the model API.":
+  en: "Could not connect to the model API."
+  zh: "无法连接到模型 API"
+"The model list couldn't load.":
+  en: "The model list couldn't load."
+  zh: "模型列表加载失败"
+"Text generators":
+  en: "Text generators"
+  zh: "文本生成器"
+"Add generator":
+  en: "Add generator"
+  zh: "添加生成器"
+"No text generators yet":
+  en: "No text generators yet"
+  zh: "还没有文本生成器"
+"Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.":
+  en: "Add a model API to write thread titles, commit messages, and other short text without starting a coding agent."
+  zh: "添加一个模型 API，无需启动编程智能体即可撰写会话标题、提交信息等短文本"
+"More actions for %{name}":
+  en: "More actions for %{name}"
+  zh: "更多操作：%{name}"
+"Show models":
+  en: "Show models"
+  zh: "显示模型"
+"Remove %{name}?":
+  en: "Remove %{name}?"
+  zh: "移除 %{name}？"
+"This deletes the API key stored on %{environment}. Anything set to use this generator falls back to the text generation model.":
+  en: "This deletes the API key stored on %{environment}. Anything set to use this generator falls back to the text generation model."
+  zh: "这将删除存储在 %{environment} 上的 API 密钥。使用此生成器的设置将回退到文本生成模型"
+"Enable %{name}":
+  en: "Enable %{name}"
+  zh: "启用 %{name}"
+"%{name} models":
+  en: "%{name} models"
+  zh: "%{name} 的模型"
+"Loading the model list.":
+  en: "Loading the model list."
+  zh: "正在加载模型列表"
+"%{count} model available. Pick one in a text generation model picker.":
+  en: "%{count} model available. Pick one in a text generation model picker."
+  zh: "%{count} 个模型可用。在文本生成模型选择器中选择一个"
+"%{count} models available. Pick one in a text generation model picker.":
+  en: "%{count} models available. Pick one in a text generation model picker."
+  zh: "%{count} 个模型可用。在文本生成模型选择器中选择一个"
+"%{name} is connected and lists %{count} model.":
+  en: "%{name} is connected and lists %{count} model."
+  zh: "%{name} 已连接，列出 %{count} 个模型"
+"%{name} is connected and lists %{count} models.":
+  en: "%{name} is connected and lists %{count} models."
+  zh: "%{name} 已连接，列出 %{count} 个模型"
+"Add a text generator":
+  en: "Add a text generator"
+  zh: "添加文本生成器"
+"Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.":
+  en: "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment."
+  zh: "撰写会话标题、提交信息等短文本，无需启动编程智能体。你的 API 密钥保存在此环境中"
+"Service":
+  en: "Service"
+  zh: "服务"
+"Base URL":
+  en: "Base URL"
+  zh: "基础 URL"
+"API key (optional)":
+  en: "API key (optional)"
+  zh: "API 密钥（可选）"
+"Name (optional)":
+  en: "Name (optional)"
+  zh: "名称（可选）"
+"e.g. My local model":
+  en: "e.g. My local model"
+  zh: "例如，我的本地模型"
+"This text generator no longer exists.":
+  en: "This text generator no longer exists."
+  zh: "此文本生成器已不存在"
+"Connecting":
+  en: "Connecting"
+  zh: "连接中"
+"Connect":
+  en: "Connect"
+  zh: "连接"
+"Save and continue":
+  en: "Save and continue"
+  zh: "保存并继续"
+"Health check interval":
+  en: "Health check interval"
+  zh: "健康检查间隔"
+"This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.":
+  en: "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings."
+  zh: "此间隔在此配置，然后共享的后台活动策略决定提供方探测在计时器触发时是否可以运行。自定义间隔会显示在维护设置的高级选项中"
+"Refresh provider status, versions, and models in the background. Set to 0 to disable.":
+  en: "Refresh provider status, versions, and models in the background. Set to 0 to disable."
+  zh: "在后台刷新提供方状态、版本和模型。设为 0 可停用"
+"Reset provider health check interval to default":
+  en: "Reset provider health check interval to default"
+  zh: "重置提供方健康检查间隔为默认值"
+"Decrease provider health check interval":
+  en: "Decrease provider health check interval"
+  zh: "减小提供方健康检查间隔"
+"Increase provider health check interval":
+  en: "Increase provider health check interval"
+  zh: "增大提供方健康检查间隔"
+"Provider health check interval in seconds":
+  en: "Provider health check interval in seconds"
+  zh: "提供方健康检查间隔（秒）"
+"seconds":
+  en: "seconds"
+  zh: "秒"
+"When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.":
+  en: "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."
+  zh: "空闲且超过 200,000 token 的 Claude 会话何时压缩：在你回来后、提示缓存即将过期前，或从不压缩。每个 Claude 提供方都可以单独覆盖此设置"

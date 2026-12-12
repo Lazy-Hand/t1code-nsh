@@ -5,6 +5,8 @@ import { homedir } from "os";
 import {
   ensureOpenCode,
   fetchModelCatalog,
+  machineName,
+  probeMachineName,
   loadCatalogCache,
   errorText,
   promptOpenCodeStreaming,
@@ -107,9 +109,11 @@ import {
   loadProviderInstances,
   loadProviderProbes,
   loadUsageSources,
+  loadTextGenerators,
   saveProviderInstances,
   saveProviderProbes,
   saveUsageSources,
+  saveTextGenerators,
   DEFAULT_PROVIDER_INSTANCES,
   type ProviderInstance,
   loadModelPrefs,
@@ -184,6 +188,7 @@ import {
   type PeerLinkRecord,
   type UserProjectRecord,
   type UsageSource,
+  type TextGeneratorEntry,
   type SecretProviderEntry,
   type BrowserSettings,
   type LabsSettings,
@@ -280,6 +285,7 @@ function App() {
     >
   >({});
   const usageSources = signal<{ id: string; kind: "relay" | "http"; name: string; url: string }[]>([]);
+  const textGenerators = signal<Record<string, TextGeneratorEntry>>({});
   const applyProviderServe = (list: ProviderInstance[]) => {
     const oc = list.find((i) => i.id === "opencode");
     applyServeConfig({
@@ -304,6 +310,15 @@ function App() {
       void saveUsageSources(next);
     } else {
       patchEnvRecord(envId, { usageSources: next });
+    }
+  };
+  const updateTextGenerators = (next: Record<string, TextGeneratorEntry>) => {
+    const envId = singleScopeEnvId();
+    if (envId === LOCAL_ENVIRONMENT_ID) {
+      textGenerators.set(next);
+      void saveTextGenerators(next);
+    } else {
+      patchEnvRecord(envId, { textGenerators: next });
     }
   };
   /** Instance config for a model selection's provider (stdio transports). */
@@ -1550,6 +1565,7 @@ function App() {
     providerInstances.set(loadedProviders);
     providerProbes.set(await loadProviderProbes());
     usageSources.set(await loadUsageSources());
+    textGenerators.set(await loadTextGenerators());
     applyProviderServe(loadedProviders);
     try {
       Notifications.on("press", ({ id }) => {
@@ -1568,6 +1584,9 @@ function App() {
     scheduledState.set(await loadScheduledTasks());
     scheduledLoaded.set(true);
     labsSettings.set(await loadLabsSettings());
+    void probeMachineName().then((n) => {
+      if (n) machineName.set(n);
+    });
     bots.set(
       (await loadBots()).map((b) =>
         b.workspaceRoot ? b : { ...b, workspaceRoot: botWorkspaceDir(b.slug) },
@@ -2729,6 +2748,12 @@ function App() {
     return id === LOCAL_ENVIRONMENT_ID
       ? providerInstances()
       : (envSettings()[id]?.providerInstances ?? providerInstances());
+  };
+  const scopedTextGenerators = (): Record<string, TextGeneratorEntry> => {
+    const id = singleScopeEnvId();
+    return id === LOCAL_ENVIRONMENT_ID
+      ? textGenerators()
+      : (envSettings()[id]?.textGenerators ?? textGenerators());
   };
   const scopedUsageSources = (): UsageSource[] => {
     const id = singleScopeEnvId();
@@ -4258,6 +4283,8 @@ function App() {
                         .catch(() => {});
                     }}
                     usageSources={scopedUsageSources()}
+                    textGenerators={scopedTextGenerators()}
+                    onTextGeneratorsChange={updateTextGenerators}
                     onUsageSourcesChange={updateUsageSources}
                     favorites={modelPrefs().favorites}
                     onToggleFavoriteModel={(key) => {

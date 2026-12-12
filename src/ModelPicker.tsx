@@ -170,17 +170,44 @@ export function ModelPicker(props: {
   // ComposerEffortBar in the picker footer; hover does not change it —
   // ModelPickerContent picks a highlighted model first when moving focus
   // to the effort controls). Picker stays open when a level is chosen.
+  // Custom models carry editor-defined option descriptors; the picker
+  // effort axis consumes the effort-like select descriptor (original
+  // composer renders descriptors as options; NSH effort bar is one axis).
+  const customSelEntry = () => {
+    const sel = props.selected;
+    if (!sel) return null;
+    const inst = instanceForProvider(sel.providerID);
+    const c = inst?.customModels?.find((x) => x.slug === sel.modelID);
+    const selectable = (c?.descriptors ?? []).filter(
+      (d) => d.type === "select" && (d.options?.length ?? 0) > 0,
+    );
+    const desc =
+      selectable.find((d) =>
+        ["variant", "effort", "reasoningEffort", "thinking", "reasoning"].includes(d.id),
+      ) ?? selectable[0];
+    if (!desc?.options?.length) return null;
+    return {
+      efforts: desc.options.map((o) => o.id),
+      effortDefault: desc.currentValue ?? desc.options.find((o) => o.isDefault)?.id,
+    };
+  };
   const selEntry = () => {
     const sel = props.selected;
-    if (!sel || !catalog()) return null;
+    if (!sel || !catalog()) return customSelEntry();
     return (
       catalog()!.providers
         .find((p) => p.id === sel.providerID)
-        ?.models.find((m) => m.id === sel.modelID) ?? null
+        ?.models.find((m) => m.id === sel.modelID) ??
+      customSelEntry()
     );
   };
-  const effortLevels = () => selEntry()?.efforts ?? [];
-  const effortCurrent = () => props.selected?.effort ?? "default";
+  const effortLevels = (): string[] => selEntry()?.efforts ?? [];
+  const effortCurrent = () => {
+    const sel = props.selected;
+    const entry = selEntry() as { effortDefault?: string } | null;
+    if (sel?.effort && sel.effort !== "default") return sel.effort;
+    return entry?.effortDefault ?? sel?.effort ?? "default";
+  };
   // Flattened visible rows in display order (original visibleModels);
   // the first nine carry ⌘N jump labels and mod+1..9 selection.
   const visibleRows = (): {

@@ -1,11 +1,11 @@
 import { homedir } from "os";
 import { readFile, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
-import { Storage } from "nsh";
+import { signal, Storage } from "nsh";
 import { t, type TranslationKey } from "./i18n";
 import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
-import type { EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
+import type { CustomModelDefinition, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
   cancelReplayTurn,
@@ -276,6 +276,8 @@ export interface ProviderProbe {
   version: string | null;
   authenticated: boolean | null;
   authDetail: string | null;
+  /** Latest published version (opencode/pi/fx/muse only, as original). */
+  latestVersion?: string | null;
 }
 
 const KIND_BINS: Record<string, string> = {
@@ -285,11 +287,23 @@ const KIND_BINS: Record<string, string> = {
   codex: "codex",
   pi: "pi",
   antigravity: "agy",
+  muse: "muse",
   fx: "fx",
   kiro: "kiro-cli",
   github: "gh",
   gitlab: "glab",
 };
+
+/** This computer's display name (original environment label for the
+ * primary device, e.g. "lazyhand's MacBook Pro"), probed once at
+ * startup via scutil/hostname; null until resolved. */
+export const machineName = signal<string | null>(null);
+export async function probeMachineName(): Promise<string | null> {
+  const scutil = (await runQuiet("/usr/bin/scutil", ["--get", "ComputerName"], 3000))?.trim();
+  if (scutil) return scutil;
+  const host = (await runQuiet("/bin/hostname", [], 3000))?.trim().replace(/\.local$/, "");
+  return host ? host : null;
+}
 
 /**
  * Detect a provider CLI: resolve its path (known dirs, then login shell,
@@ -319,6 +333,7 @@ export async function probeProviderBinary(
     version: null,
     authenticated: null,
     authDetail: null,
+    latestVersion: null,
   };
   const binName = KIND_BINS[kind] ?? executable.trim();
   if (!binName) return probe;
@@ -446,7 +461,143 @@ export async function probeProviderBinary(
   }
   // antigravity/fx/kiro/acpRegistry: version-only probes (no cheap,
   // stable auth-status command wired; status shows Enabled/Not installed).
+  if (probe.version && probe.path) {
+    probe.latestVersion = await probeLatestVersion(kind, probe.version, env);
+  }
   return probe;
+}
+
+/**
+ * Latest published version for the four drivers the original enriches
+ * with a version advisory (provider-opencode/pi/fx/muse drivers):
+ * npm registry for opencode (by generation package) and pi,
+ * releases.fx.sh for fx, the muse channel manifest for muse. NSH app
+ * fetch is loopback-only, so lookups ride the same granted zsh spawn
+ * as binary discovery. Any failure settles on null (advisory hidden).
+ */
+async function probeLatestVersion(
+  kind: string,
+  version: string,
+  env: { name: string; value: string }[],
+): Promise<string | null> {
+  const curl = (url: string) =>
+    runQuiet("/bin/zsh", ["-c", "curl -fsSL --max-time 4 '" + url + "'; true"], 6000);
+  const semverOf = (text: string | null) => {
+    if (!text) return null;
+    const m = /\d+\.\d+\.\d+/.exec(text);
+    return m ? m[0] : null;
+  };
+  if (kind === "opencode") {
+    const major = Number.parseInt(version, 10);
+    const pkg = Number.isFinite(major) && major >= 2 ? "@opencode/cli" : "opencode-ai";
+    const out = await curl("https://registry.npmjs.org/" + pkg + "/latest");
+    try {
+      const j = out ? (JSON.parse(out) as Record<string, unknown>) : null;
+      return typeof j?.version === "string" ? semverOf(j.version) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (kind === "pi") {
+    const out = await curl("https://registry.npmjs.org/@earendil-works%2Fpi-coding-agent/latest");
+    try {
+      const j = out ? (JSON.parse(out) as Record<string, unknown>) : null;
+      return typeof j?.version === "string" ? semverOf(j.version) : null;
+    } catch {
+      return null;
+    }
+  }
+  if (kind === "fx") {
+    const out = await curl("https://releases.fx.sh/latest.txt");
+    return out ? (out.trim().match(/^v?(\d+\.\d+\.\d+)$/)?.[1] ?? null) : null;
+  }
+  if (kind === "muse") {
+    const channel = env.find((e) => e.name === "MUSE_CHANNEL")?.value ?? "muse-stable";
+    if (channel !== "muse-stable" && channel !== "muse-canary") return null;
+    const out = await curl("https://api.meta.ai/muse-code/channels/" + channel);
+    if (!out) return null;
+    try {
+      const j = JSON.parse(out) as Record<string, unknown>;
+      const v = typeof j.version === "string" ? j.version : null;
+      return v ? (v.match(/\b\d+\.\d+\.\d+-R\d+(?:\.\d+)?\b/)?.[0] ?? semverOf(v)) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Numeric semver compare (-1/0/1); prerelease sorts before release. */
+export function compareSemverVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const [core, pre] = v.replace(/^v/, "").split("-", 2);
+    return { parts: core.split(".").map((n) => Number.parseInt(n, 10) || 0), pre: pre ?? null };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    const d = (pa.parts[i] ?? 0) - (pb.parts[i] ?? 0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  const as = pa.pre.split(".");
+  const bs = (pb.pre ?? "").split(".");
+  for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+    const x = as[i];
+    const y = bs[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xn = /^\d+$/.test(x) ? Number(x) : null;
+    const yn = /^\d+$/.test(y) ? Number(y) : null;
+    if (xn !== null && yn !== null) {
+      if (xn !== yn) return xn < yn ? -1 : 1;
+    } else if (xn !== null || yn !== null) {
+      return xn !== null ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+const MUSE_REVISION = /-R\d+(?:\.\d+)?$/;
+function comparableMuseVersion(version: string): string {
+  return version.replace(/-R(\d+)(?:\.(\d+))?$/, "-release.$1.$2").replace(/\.$/, ".0");
+}
+function compareMuseVersions(current: string, latest: string): number {
+  return MUSE_REVISION.test(current) === MUSE_REVISION.test(latest)
+    ? compareSemverVersions(comparableMuseVersion(current), comparableMuseVersion(latest))
+    : compareSemverVersions(current.replace(MUSE_REVISION, ""), latest.replace(MUSE_REVISION, ""));
+}
+
+/**
+ * Version-advisory presentation subset (original
+ * getProviderVersionAdvisoryPresentation over the server snapshot):
+ * only "Update available" is derived — NSH performs no install-method
+ * detection, so the detail is always the manual-update message and no
+ * run-update action is offered. Non-enriched drivers always null.
+ */
+export function providerVersionAdvisory(
+  inst: { enabled: boolean; driver: string },
+  pr: { path: string | null; version: string | null; latestVersion?: string | null } | null | undefined,
+): { title: string; detail: string; latestVersion: string } | null {
+  if (!inst.enabled || !pr?.path || !pr.version || !pr.latestVersion) return null;
+  if (!["opencode", "pi", "fx", "muse"].includes(inst.driver)) return null;
+  const cmp =
+    inst.driver === "muse"
+      ? compareMuseVersions(pr.version, pr.latestVersion)
+      : compareSemverVersions(pr.version, pr.latestVersion);
+  if (cmp >= 0) return null;
+  return {
+    title: t("Update available"),
+    detail: t(
+      "Version %{version} is out. T3 Code runs %{path}; update it with the app or tool that installed it.",
+      { version: pr.latestVersion, path: pr.path },
+    ),
+    latestVersion: pr.latestVersion,
+  };
 }
 
 /** Port of getProviderVersionLabel (original providerStatus.ts). */
@@ -460,6 +611,46 @@ export function getProviderVersionLabel(version: string | null | undefined): str
   return /^\d/.test(version) ? `v${version}` : version;
 }
 
+/**
+ * Model list for a text generator endpoint (original
+ * checkTextGeneratorConfig / useTextGeneratorModels server RPCs):
+ * GET {baseUrl}/models over the granted zsh spawn (app fetch is
+ * loopback-only), key passed via env so it stays out of argv.
+ * Returns null on any failure (unreachable, non-2xx, bad payload).
+ */
+export async function listTextGeneratorModels(
+  baseUrl: string,
+  apiKey: string,
+  kind: string,
+): Promise<{ id: string; name: string }[] | null> {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const q = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
+  const authHeader =
+    kind === "anthropic"
+      ? '-H "x-api-key: $TG_API_KEY" -H "anthropic-version: 2023-06-01"'
+      : apiKey
+        ? '-H "Authorization: Bearer $TG_API_KEY"'
+        : "";
+  const script =
+    "export TG_API_KEY=" + q(apiKey) + "; curl -fsSL --max-time 10 " + authHeader + " " + q(base + "/models") + "; true";
+  const out = await runQuiet("/bin/zsh", ["-c", script], 15000);
+  if (!out) return null;
+  try {
+    const j = JSON.parse(out) as Record<string, unknown>;
+    const data = Array.isArray(j.data) ? j.data : [];
+    const models: { id: string; name: string }[] = [];
+    for (const m of data) {
+      const r = (typeof m === "object" && m !== null ? m : {}) as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id : "";
+      if (!id) continue;
+      models.push({ id, name: typeof r.name === "string" && r.name ? r.name : id });
+    }
+    return models;
+  } catch {
+    return null;
+  }
+}
 export type ProviderStatusKey = "disabled" | "error" | "neutral" | "ready" | "warning";
 
 /**
@@ -5553,7 +5744,7 @@ export interface CatalogProviderInstanceFilter {
   driver: string;
   enabled?: boolean;
   agentId?: string;
-  customModels?: { slug: string; name?: string }[];
+  customModels?: CustomModelDefinition[];
   hiddenModels?: string[];
 }
 
