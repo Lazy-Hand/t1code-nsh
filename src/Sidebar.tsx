@@ -9,11 +9,11 @@ import {
 } from "./sidebarRowLayout";
 import { canSnoozeThread, isThreadSnoozed, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
-import { Button, ContextMenu, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
+import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { projectMonogramStyle, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
-import { t } from "./i18n";
+import { formatWorkingDuration, t } from "./i18n";
 
 function IconButton(props: {
   icon: string;
@@ -51,6 +51,12 @@ function renderProjectBadge(project: Project, scheme: "light" | "dark") {
   );
 }
 
+// Shared clock for the Working duration label (original: per-row secondTick
+// subscription in SidebarThreadRow's WorkingDurationLabel). Read only by
+// running rows, so only they re-render on tick.
+const sidebarNow = signal(Date.now());
+setInterval(() => sidebarNow.set(Date.now()), 1000);
+
 function renderStatusRight(thread: Thread) {
   if (thread.status === "waiting") {
     return (
@@ -78,6 +84,33 @@ function renderStatusRight(thread: Thread) {
       </View>
     );
   }
+  if (thread.status === "running") {
+    // Original precedence: a pending approval outranks Working.
+    if (
+      thread.messages.some((m) => m.role === "approval" && m.approvalState === "pending")
+    ) {
+      return (
+        <View class="flex-row items-center gap-1 shrink-0">
+          <Icon name="shield-alert" size={14} />
+          <Text class="text-xs font-medium text-warning-foreground">{t("Approval")}</Text>
+        </View>
+      );
+    }
+    const info = token("info-foreground");
+    return (
+      <View class="flex-row items-center gap-1 shrink-0">
+        <Icon name="circle-dashed" size={14} color={info} />
+        <Text class="text-xs font-medium" style={{ color: info }}>
+          {t("Working")}
+        </Text>
+        {thread.runStartedAt ? (
+          <Text class="text-xs font-medium tabular-nums" style={{ color: info }}>
+            {formatWorkingDuration(sidebarNow() - thread.runStartedAt)}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
   if (thread.status === "idle" && thread.unread) {
     return (
       <View class="flex-row items-center gap-1 shrink-0">
@@ -89,17 +122,11 @@ function renderStatusRight(thread: Thread) {
   return null;
 }
 
-function envTint(mode: string, isDev: boolean): string | undefined {
-  // Original artwork modes tint the sidebar header backdrop. NSH has no
-  // artwork asset here, so a solid translucent tint stands in (dev teal /
-  // nightly violet); "artwork" follows the channel like the original.
-  if (mode === "dev-artwork" || (mode === "artwork" && isDev)) {
-    return "rgba(13,148,136,0.12)";
-  }
-  if (mode === "nightly-artwork") return "rgba(124,58,237,0.12)";
-  return undefined;
-}
-
+// No sidebar-header tint: the original's stage backdrop is SVG art
+// (dev blueprint / nightly sky in SidebarStageBackdrop.tsx) resolved by
+// channel, and the release channel — the original desktop app included —
+// resolves to no backdrop at all. NSH is a desktop shell, so the header
+// stays uncolored (dev/nightly backdrop art is not ported; see PLAN.md).
 
 const MACHINE_NAME = homedir().split("/").filter(Boolean).pop() ?? "This machine";
 
@@ -327,6 +354,14 @@ export function Sidebar(props: {
   onDeleteThread: (id: string) => void;
   onRenameThread: (id: string, title: string) => void;
   onToggleSidebar: () => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  onFindInThread?: (threadId: string) => void;
+  onSetThreadAutoSettle?: (threadId: string, enabled: boolean) => void;
+  canContinueElsewhere?: (thread: Thread) => boolean;
+  onContinueOnMachine?: (threadId: string) => void;
   onAddProject: () => void;
   onOpenBots: () => void;
   draftThreadIds: string[];
@@ -605,15 +640,105 @@ export function Sidebar(props: {
     const emphasized =
       selected || thread.status !== "idle" || Boolean(thread.unread) || Boolean(thread.wokeAt);
     const activeScheme = props.scheme ?? colorScheme();
+    // Hover actions in the time slot (original: snooze menu + settle /
+    // unsettle / wake buttons revealed on row hover, covering the time).
+    const hoverActions = editing ? null : (
+      <View
+        class="flex-row items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+        style={{
+          position: "absolute",
+          top: 4,
+          right: 6,
+          height: 24,
+          backgroundColor: selected ? token("sidebar-row-active") : token("sidebar-row-hover"),
+        }}
+      >
+        {isThreadSnoozed(thread, Date.now()) ? (
+          <Button
+            class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Wake thread now")}
+            tooltip={t("Wake thread now")}
+            onPress={() => props.onWakeThread(thread.id)}
+          >
+            <Icon name="clock" size={12} />
+          </Button>
+        ) : thread.settled ? (
+          <Button
+            class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Un-settle")}
+            tooltip={t("Un-settle thread")}
+            onPress={() => props.onSettleThread(thread.id, false)}
+          >
+            <Icon name="undo-2" size={12} />
+          </Button>
+        ) : (
+          <>
+            {hasDraft ? (
+              <Button
+                class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Discard draft")}
+                tooltip={t("Discard draft")}
+                onPress={() => props.onDiscardDraft(thread.id)}
+              >
+                <Icon name="x" size={12} />
+              </Button>
+            ) : null}
+            {canSnoozeThread(thread) ? (
+              <Menu
+                trigger={
+                  <Button
+                    class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Snooze thread")}
+                    tooltip={t("Snooze thread")}
+                  >
+                    <Icon name="clock" size={12} />
+                  </Button>
+                }
+                popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
+              >
+                {resolveSnoozePresets(props.snoozePresetsForProject(thread.projectId), Date.now()).map((preset) => (
+                  <MenuItem
+                    class={itemClass}
+                    onSelect={() => props.onSnoozeThread(thread.id, preset.snoozedUntil)}
+                  >
+                    <Text>{preset.label}</Text>
+                    {preset.whenLabel ? (
+                      <>
+                        <View class="flex-1" />
+                        <Text class="text-xs text-muted-foreground">{preset.whenLabel}</Text>
+                      </>
+                    ) : null}
+                  </MenuItem>
+                ))}
+                <MenuSeparator class="my-1 h-px bg-border" />
+                <MenuItem class={itemClass} onSelect={() => props.onCustomSnooze(thread.id)}>
+                  <Text>{t("Custom…")}</Text>
+                </MenuItem>
+              </Menu>
+            ) : null}
+            <Button
+              class="flex-row h-7 shrink-0 items-center gap-1 rounded-md px-1.5 hover:bg-accent"
+              accessibilityLabel={t("Settle")}
+              tooltip={t("Settle thread")}
+              onPress={() => props.onSettleThread(thread.id, true)}
+            >
+              <Icon name="check" size={12} />
+              <Text class="text-xs text-muted-foreground">{t("Settle")}</Text>
+            </Button>
+          </>
+        )}
+      </View>
+    );
     const rowView = (
       <View
-        class={`rounded-md px-2.5 py-2 border ${
+        class={`group rounded-md px-2.5 py-2 border ${
           selected
             ? activeScheme === "light"
               ? "bg-sidebar-row-active border-sidebar-border/70"
               : "bg-sidebar-row-active border-transparent"
             : "border-transparent hover:bg-sidebar-row-hover"
         }`}
+        style={{ position: "relative" }}
         onPress={() => props.onSelect(thread.id)}
       >
         <SidebarRowLines
@@ -642,44 +767,169 @@ export function Sidebar(props: {
               : undefined
           }
         />
+        {hoverActions}
       </View>
     );
-    return (
+    // Thread hover card (original SidebarThreadTooltip via
+    // ThreadHoverCardTrigger): title + project/environment/branch/
+    // worktree/model rows, PR footer when present. Host-pressure,
+    // branch-mismatch, terminal-count and provider-history rows have
+    // no NSH data source (see PLAN.md deviations).
+    const hoverBrand = brandIconName(thread.model?.split("/")[0] ?? "opencode");
+    const worktreeLeaf = (thread.workspacePath ?? "")
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "")
+      .split("/")
+      .filter(Boolean)
+      .pop();
+    const hoverMono = projectMonogramStyle(project.name, activeScheme);
+    const hoverCard = (
+      <View class="gap-2 px-3 py-3">
+        <Text class="text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
+          {thread.title}
+        </Text>
+        <View class="gap-1.5 pl-0.5">
+          <View class="flex-row items-center gap-2">
+            <View
+              class="size-3 items-center justify-center rounded-[3px] shrink-0"
+              style={{ backgroundColor: hoverMono.bg }}
+            >
+              <Text class="font-mono text-[7px] font-bold leading-none" style={{ color: hoverMono.fg }}>
+                {hoverMono.text}
+              </Text>
+            </View>
+            <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+              {project.name}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Icon name="laptop" size={12} color={token("muted-foreground")} />
+            <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+              {MACHINE_NAME}
+            </Text>
+          </View>
+          {thread.branch ? (
+            <View class="flex-row items-center gap-2">
+              <Icon name="git-branch" size={12} color={token("muted-foreground")} />
+              <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+                {thread.branch}
+              </Text>
+            </View>
+          ) : null}
+          {worktreeLeaf ? (
+            <View class="flex-row items-center gap-2">
+              <Icon name="folder-git-2" size={12} color={token("muted-foreground")} />
+              <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+                {worktreeLeaf}
+              </Text>
+            </View>
+          ) : null}
+          {thread.model ? (
+            <View class="flex-row items-center gap-2">
+              {hoverBrand ? (
+                <View class="opacity-60 shrink-0">
+                  <Icon name={hoverBrand} size={12} scheme={activeScheme} />
+                </View>
+              ) : (
+                <Icon
+                  name="asterisk"
+                  size={12}
+                  color={thread.status === "running" ? "#c2410c" : "#8e8e93"}
+                />
+              )}
+              <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+                {thread.model}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {(thread.prs?.length ?? 0) > 0 ? (
+          <View class="gap-1.5 border-t border-border/60 pt-2 pl-0.5">
+            {thread.prs!.map((pr) => (
+              <View class="flex-row items-center gap-2">
+                <Icon name="git-pull-request" size={12} color={token("muted-foreground")} />
+                <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+                  {pr}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    );
+    // Bot chats keep the original's short menu (buildBotChatActionMenuItems):
+    // pin, rename (sessions only; the home chat's title is bot-owned),
+    // archive, delete. Everything else gets the full menu below.
+    const isBotHome =
+      Boolean(thread.botSlug) &&
+      props.bots.find((b) => b.slug === thread.botSlug)?.homeThreadId === thread.id;
+    const allGroups = [
+      ...new Map(
+        props.threads.flatMap((x) => (x.group ? [[x.group.id, x.group] as const] : [])),
+      ).values(),
+    ].sort((a, b) => a.name.localeCompare(b.name));
+    let menu: JSX.Element;
+    if (thread.botSlug) {
+      menu = (
       <ContextMenu
         trigger={rowView}
         popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
       >
-        {props.groupsEnabled && thread.group ? (
-          <MenuItem class={itemClass} onSelect={() => props.onSetThreadGroup(thread.id, null)}>
-            <Icon name="undo-2" size={14} />
-            <Text>{t("Remove from group")}</Text>
+        <MenuItem class={itemClass} onSelect={() => props.onTogglePinThread(thread.id)}>
+          <Icon name={thread.pinned ? "pin-off" : "pin"} size={14} />
+          <Text>{thread.pinned ? t("Unpin thread") : t("Pin thread")}</Text>
+        </MenuItem>
+        {isBotHome ? null : (
+          <MenuItem
+            class={itemClass}
+            onSelect={() => {
+              renameDraft.set(thread.title);
+              editingId.set(thread.id);
+            }}
+          >
+            <Icon name="pencil" size={14} />
+            <Text>{t("Rename thread")}</Text>
+          </MenuItem>
+        )}
+        <MenuSeparator class="my-1 h-px bg-border" />
+        <MenuItem
+          class={itemClass}
+          disabled={thread.status === "running"}
+          onSelect={() => props.onArchiveThread(thread.id)}
+        >
+          <Icon name="archive" size={14} />
+          <Text>{t("Archive thread")}</Text>
+        </MenuItem>
+        <MenuItem
+          destructive
+          class={itemClass + " text-red-600"}
+          onSelect={() => props.onDeleteThread(thread.id)}
+        >
+          <Icon name="trash-2" size={14} />
+          <Text>{t("Delete")}</Text>
+        </MenuItem>
+      </ContextMenu>
+      );
+    } else {
+      menu = (
+        <ContextMenu
+          trigger={rowView}
+          popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
+        >
+        {thread.branch ? (
+          <MenuItem class={itemClass} onSelect={() => props.onNewThreadOnBranch(thread.id)}>
+            <Icon name="message-square-plus" size={14} />
+            <Text>{t("New thread on %{branch}", { branch: thread.branch })}</Text>
           </MenuItem>
         ) : null}
-        <Submenu
-          trigger={submenuTrigger(
-            thread.group ? t("Move to group…") : t("Add to group…"),
-            "folder-tree",
-          )}
-          back={backRow}
-        >
-          {[...new Map(props.threads.filter((x) => x.group?.id !== thread.group?.id).flatMap((x) => (x.group ? [[x.group.id, x.group] as const] : []))).values()]
-            .sort((a, b) => a.name.localeCompare(b.name))
-            .map((g) => (
-              <MenuItem
-                class={itemClass}
-                onSelect={() => props.onSetThreadGroup(thread.id, g)}
-              >
-                <Text>{g.name}</Text>
-              </MenuItem>
-            ))}
-          <MenuSeparator class="my-1 h-px bg-border" />
-          <MenuItem class={itemClass} onSelect={() => props.onAddToGroupDialog(thread.id)}>
-            <Text>{t("New group…")}</Text>
-          </MenuItem>
-        </Submenu>
         <MenuItem class={itemClass} onSelect={() => props.onTogglePinThread(thread.id)}>
-          <Icon name="star" size={14} />
+          <Icon name={thread.pinned ? "pin-off" : "pin"} size={14} />
           <Text>{thread.pinned ? t("Unpin thread") : t("Pin thread")}</Text>
+        </MenuItem>
+        <MenuItem class={itemClass} onSelect={() => props.onFindInThread?.(thread.id)}>
+          <Icon name="text-search" size={14} />
+          <Text>{t("Find in thread")}</Text>
         </MenuItem>
         <MenuItem
           class={itemClass}
@@ -688,8 +938,17 @@ export function Sidebar(props: {
           <Icon name="circle-check" size={14} />
           <Text>{thread.settled ? t("Un-settle thread") : t("Settle thread")}</Text>
         </MenuItem>
-        {!thread.settled && canSnoozeThread(thread) && !isThreadSnoozed(thread, Date.now()) ? (
-          <Submenu trigger={submenuTrigger(t("Snooze"), "history")} back={backRow}>
+        {isThreadSnoozed(thread, Date.now()) ? (
+          <MenuItem class={itemClass} onSelect={() => props.onWakeThread(thread.id)}>
+            <Icon name="clock" size={14} />
+            <Text>{t("Wake thread")}</Text>
+          </MenuItem>
+        ) : (
+          <Submenu
+            disabled={!canSnoozeThread(thread)}
+            trigger={submenuTrigger(t("Snooze"), "clock")}
+            back={backRow}
+          >
             {resolveSnoozePresets(props.snoozePresetsForProject(thread.projectId), Date.now()).map((preset) => (
               <MenuItem
                 class={itemClass}
@@ -709,19 +968,47 @@ export function Sidebar(props: {
               <Text>{t("Custom…")}</Text>
             </MenuItem>
           </Submenu>
+        )}
+        {props.groupsEnabled ? (
+          <>
+            {allGroups.length === 0 ? (
+              <MenuItem class={itemClass} onSelect={() => props.onAddToGroupDialog(thread.id)}>
+                <Icon name="folder-tree" size={14} />
+                <Text>{thread.group ? t("Move to group…") : t("Add to group…")}</Text>
+              </MenuItem>
+            ) : (
+              <Submenu
+                trigger={submenuTrigger(
+                  thread.group ? t("Move to group") : t("Add to group"),
+                  "folder-tree",
+                )}
+                back={backRow}
+              >
+                {allGroups
+                  .filter((g) => g.id !== thread.group?.id)
+                  .map((g) => (
+                    <MenuItem
+                      class={itemClass}
+                      onSelect={() => props.onSetThreadGroup(thread.id, g)}
+                    >
+                      <Text>{g.name}</Text>
+                    </MenuItem>
+                  ))}
+                <MenuSeparator class="my-1 h-px bg-border" />
+                <MenuItem class={itemClass} onSelect={() => props.onAddToGroupDialog(thread.id)}>
+                  <Text>{t("New group…")}</Text>
+                </MenuItem>
+              </Submenu>
+            )}
+            {thread.group ? (
+              <MenuItem class={itemClass} onSelect={() => props.onSetThreadGroup(thread.id, null)}>
+                <Icon name="undo-2" size={14} />
+                <Text>{t("Remove from group")}</Text>
+              </MenuItem>
+            ) : null}
+          </>
         ) : null}
-        {isThreadSnoozed(thread, Date.now()) ? (
-          <MenuItem class={itemClass} onSelect={() => props.onWakeThread(thread.id)}>
-            <Icon name="play" size={14} />
-            <Text>{t("Wake thread now")}</Text>
-          </MenuItem>
-        ) : null}
-        {thread.wokeAt ? (
-          <MenuItem class={itemClass} onSelect={() => props.onDismissWoke(thread.id)}>
-            <Icon name="x" size={14} />
-            <Text>{t("Dismiss Woke notification")}</Text>
-          </MenuItem>
-        ) : null}
+        <MenuSeparator class="my-1 h-px bg-border" />
         <MenuItem
           class={itemClass}
           onSelect={() => {
@@ -729,34 +1016,20 @@ export function Sidebar(props: {
             editingId.set(thread.id);
           }}
         >
-          <Icon name="square-pen" size={14} />
+          <Icon name="pencil" size={14} />
           <Text>{t("Rename thread")}</Text>
         </MenuItem>
-        {firstUser ? (
-          <MenuItem class={itemClass} onSelect={() => props.onRegenerateTitle(thread.id)}>
-            <Icon name="rotate-cw" size={14} />
-            <Text>{t("Regenerate title")}</Text>
-          </MenuItem>
-        ) : null}
-        {hasCompletedRun && thread.status !== "running" && !thread.unread ? (
+        <MenuItem class={itemClass} onSelect={() => props.onRegenerateTitle(thread.id)}>
+          <Icon name="rotate-cw" size={14} />
+          <Text>{t("Regenerate title")}</Text>
+        </MenuItem>
+        {hasCompletedRun && thread.status !== "running" ? (
           <MenuItem class={itemClass} onSelect={() => props.onMarkUnread(thread.id, true)}>
             <Icon name="eye" size={14} />
             <Text>{t("Mark unread")}</Text>
           </MenuItem>
         ) : null}
-        {thread.unread ? (
-          <MenuItem class={itemClass} onSelect={() => props.onMarkUnread(thread.id, false)}>
-            <Icon name="eye" size={14} />
-            <Text>{t("Mark read")}</Text>
-          </MenuItem>
-        ) : null}
-        {thread.branch ? (
-          <MenuItem class={itemClass} onSelect={() => props.onNewThreadOnBranch(thread.id)}>
-            <Icon name="git-branch" size={14} />
-            <Text>{t("New thread on %{branch}", { branch: thread.branch })}</Text>
-          </MenuItem>
-        ) : null}
-        {props.groupsEnabled && otherProjects.length ? (
+        {otherProjects.length ? (
           <Submenu
             disabled={thread.status === "running"}
             trigger={submenuTrigger(t("Move to project…"), "folder")}
@@ -772,6 +1045,56 @@ export function Sidebar(props: {
             ))}
           </Submenu>
         ) : null}
+        {props.canContinueElsewhere?.(thread) ? (
+          <MenuItem
+            class={itemClass}
+            disabled={thread.status === "running"}
+            onSelect={() => props.onContinueOnMachine?.(thread.id)}
+          >
+            <Icon name="monitor-up" size={14} />
+            <Text>{t("Continue on another machine…")}</Text>
+          </MenuItem>
+        ) : null}
+        <MenuItem
+          class={itemClass}
+          onSelect={() =>
+            scopedProjectId.set(scopedProjectId() === thread.projectId ? null : thread.projectId)
+          }
+        >
+          <Icon name="folder-tree" size={14} />
+          <Text>
+            {scopedProjectId() === thread.projectId
+              ? t("Show all projects")
+              : t("Filter by %{project}", { project: project.name })}
+          </Text>
+        </MenuItem>
+        <Submenu trigger={submenuTrigger(t("Auto-settle behavior"), "timer")} back={backRow}>
+          <MenuItem
+            class={itemClass}
+            onSelect={() => props.onSetThreadAutoSettle?.(thread.id, true)}
+          >
+            <Text>{t("Follow settings")}</Text>
+            {!thread.autoSettleDisabled ? (
+              <>
+                <View class="flex-1" />
+                <Icon name="check" size={14} />
+              </>
+            ) : null}
+          </MenuItem>
+          <MenuItem
+            class={itemClass}
+            onSelect={() => props.onSetThreadAutoSettle?.(thread.id, false)}
+          >
+            <Text>{t("Never")}</Text>
+            {thread.autoSettleDisabled ? (
+              <>
+                <View class="flex-1" />
+                <Icon name="check" size={14} />
+              </>
+            ) : null}
+          </MenuItem>
+        </Submenu>
+        <MenuSeparator class="my-1 h-px bg-border" />
         <Submenu trigger={submenuTrigger(t("Copy"), "copy")} back={backRow}>
           <MenuItem class={itemClass} onSelect={() => copy(project.path)}>
             <Text>{t("Path")}</Text>
@@ -793,18 +1116,22 @@ export function Sidebar(props: {
             <Text>{t("Thread ID")}</Text>
           </MenuItem>
         </Submenu>
+        <MenuItem class={itemClass} onSelect={() => props.onOpenProjectSettings()}>
+          <Icon name="settings" size={14} />
+          <Text>{t("Project settings")}</Text>
+        </MenuItem>
         {hasDraft ? (
           <MenuItem class={itemClass} onSelect={() => props.onDiscardDraft(thread.id)}>
-            <Icon name="x" size={14} />
+            <Icon name="trash-2" size={14} />
             <Text>{t("Discard draft")}</Text>
           </MenuItem>
         ) : null}
-        <MenuItem class={itemClass} onSelect={() => props.onOpenProjectSettings()}>
-          <Icon name="settings-2" size={14} />
-          <Text>{t("Project settings")}</Text>
-        </MenuItem>
         <MenuSeparator class="my-1 h-px bg-border" />
-        <MenuItem class={itemClass} onSelect={() => props.onArchiveThread(thread.id)}>
+        <MenuItem
+          class={itemClass}
+          disabled={thread.status === "running"}
+          onSelect={() => props.onArchiveThread(thread.id)}
+        >
           <Icon name="archive" size={14} />
           <Text>{t("Archive thread")}</Text>
         </MenuItem>
@@ -817,6 +1144,23 @@ export function Sidebar(props: {
           <Text>{t("Delete")}</Text>
         </MenuItem>
       </ContextMenu>
+      );
+    }
+    // Original disables the hover card while renaming (and dragging /
+    // in layout previews, which NSH draws straight from SidebarRowLines).
+    if (editing) return menu;
+    return (
+      <HoverCard
+        trigger={menu}
+        placement="right"
+        align="start"
+        offset={4}
+        openDelay={600}
+        closeDelay={100}
+        popupClass="max-w-80 rounded-md border border-border bg-popover shadow-xl"
+      >
+        {hoverCard}
+      </HoverCard>
     );
   };
   const renderBotRow = (bot: BotRecord) => {
@@ -899,21 +1243,35 @@ export function Sidebar(props: {
   };
   return (
     <View class="flex-1 bg-sidebar">
-      <TitleBar
-        class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-3"
-        style={{ backgroundColor: envTint(props.envMode, props.envIsDev) }}
-      >
+      {/* Window titleBar height 52 + controlsOffset {12,19} put the
+          system traffic lights on this row's axis; the 76px left pad
+          clears them so the panel toggle/title never overlap. */}
+      <TitleBar class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-3">
         <IconButton icon="panel-left" label={t("Toggle sidebar")} onPress={props.onToggleSidebar} />
         <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
           t1code-nsh
         </Text>
-        {props.envMode === "pill" ? (
+        {props.envMode === "pill" && props.envIsDev ? (
           <View class="border border-border rounded-full px-1.5 py-0.5 bg-background">
-            <Text class="text-[10px] font-medium text-foreground">
-              {props.envIsDev ? t("Dev") : (props.envVersion ?? t("Release"))}
-            </Text>
+            <Text class="text-[10px] font-medium text-foreground">{t("Dev")}</Text>
           </View>
         ) : null}
+        <Button
+          class={`size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover${props.canGoBack ? "" : " opacity-50"}`}
+          accessibilityLabel={t("Go back")}
+          disabled={!props.canGoBack}
+          onPress={props.onGoBack}
+        >
+          <Icon name="arrow-left" size={14} />
+        </Button>
+        <Button
+          class={`size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover${props.canGoForward ? "" : " opacity-50"}`}
+          accessibilityLabel={t("Go forward")}
+          disabled={!props.canGoForward}
+          onPress={props.onGoForward}
+        >
+          <Icon name="arrow-right" size={14} />
+        </Button>
       </TitleBar>
       {/* SidebarThreadHeader: rounded search pill + Project scope menu + New thread */}
       <View class="flex-row items-center px-2 pt-1.5 pb-1.5 gap-1">
@@ -1022,7 +1380,7 @@ export function Sidebar(props: {
       </View>
 
       <Scroll class="flex-1">
-        <View class="px-2 pt-1 pb-2 gap-1">
+        <View class="px-2 pt-1 pb-2 gap-1 flex-1">
           {/* Bots section (SidebarBotsSection.tsx) */}
           {!query().trim() ? (
             <View class="pb-1">
@@ -1088,6 +1446,11 @@ export function Sidebar(props: {
             b.kind === "group" ? renderGroupBlock(b) : renderThreadRow(b.thread),
           )}
 
+          {/* Bottom shelves pin to the sidebar bottom like the original's mt-auto
+              headers (working > snoozed > settled, first non-empty wins). */}
+          {props.workingShelfEnabled && workingThreads().length > 0 ? (
+            <View class="flex-1" />
+          ) : null}
           {/* Working shelf (inline above its threads, only shown when non-empty) */}
           {props.workingShelfEnabled && workingThreads().length > 0 ? (
             <View class="pt-2 gap-1">
@@ -1115,6 +1478,10 @@ export function Sidebar(props: {
             </View>
           ) : null}
 
+          {!(props.workingShelfEnabled && workingThreads().length > 0) &&
+          snoozedThreads().length > 0 ? (
+            <View class="flex-1" />
+          ) : null}
           {/* Snoozed shelf (inline above its threads, only shown when non-empty) */}
           {snoozedThreads().length > 0 ? (
             <View class="pt-2 gap-1">
@@ -1142,6 +1509,10 @@ export function Sidebar(props: {
             </View>
           ) : null}
 
+          {!(props.workingShelfEnabled && workingThreads().length > 0) &&
+          snoozedThreads().length === 0 ? (
+            <View class="flex-1" />
+          ) : null}
           {/* Settled shelf (inline above its threads, matching Sidebar.tsx:4351-4369) */}
           <View class="pt-2 gap-1">
             <Button

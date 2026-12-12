@@ -2330,3 +2330,227 @@ persistence, PR routing persistence UI test); macOS screenshots
 (map with green peer edge, "1 link out", "3 machines, 1 link" footer;
 list with per-source linked sections) via a temporary shot test
 (removed).
+- Fix (sidebar bottom shelves pinned): Working/Snoozed/Settled shelf
+  headers now pin to the sidebar bottom like the original's mt-auto
+  headers (Sidebar.tsx working-header/snoozed-header/settled-header in
+  one flex-1 ul; first non-empty bottom section wins). NSH: the Scroll
+  content View is flex-1 and a flex-1 spacer precedes the first
+  non-empty bottom shelf (working > snoozed > settled). Working
+  threads already partition out of the active list when the working
+  shelf is enabled, so their cards live only in the bottom shelf.
+  Verified by macOS screenshot (Working card + Settled row at the
+  bottom above the footer icons; probe removed); suite unchanged at
+  96/99 (same 3 pre-existing failures).
+- Fix (sidebar Working status label + duration): running threads now
+  show the original's top status in the row time slot — circle-dashed
+  icon + "Working" + whole-unit elapsed duration ("45s" / "1m" /
+  "1h 5m", zh "45 秒" / "1 分钟" / "1 小时 5 分钟") in
+  info-foreground, per SidebarThreadRow.tsx WorkingDurationLabel +
+  models.ts formatWorkingDurationLabel/workingDurationShownMs.
+  Thread.runStartedAt (original latestRun.startedAt) is stamped on
+  transitions into running (appendToThread/updateMessage/
+  appendApproval) and round-trips through persisted threads; a
+  per-second sidebar clock re-renders running rows only. A pending
+  approval message outranks Working, matching the original's
+  approval > working precedence. (NSH "waiting" status already maps
+  to the original's Approval pill.) Verified: pure formatting test,
+  replay-showcase UI test (running window observable; the instant
+  demo fallback flips back to idle between polls), macOS screenshot
+  showing "Working 0s" on the running card (probe removed).
+- Fix (sidebar header stage tint removed): the invented translucent
+  teal/violet envTint is gone. Original SidebarStageBackdrop resolves
+  by channel (artwork mode + dev/nightly stage, or forced
+  dev/nightly-artwork) to SVG art (dev blueprint / nightly sky); the
+  release channel resolves to no backdrop — matching the original
+  desktop app, which shows no color. NSH (desktop shell) now renders
+  no header color in any mode; dev/nightly backdrop SVG art is not
+  ported (deviation). The identification pill likewise only shows on
+  the dev channel ("Dev"), per resolveEnvironmentIdentificationPillLabel
+  (release -> no pill; NSH has no nightly channel). Verified by
+  macOS screenshot (plain header in the dev host; probe removed).
+- Fix (sidebar titlebar row + back/forward buttons): Window now sets
+  titleBar height 52 (titleBar={{style:"hidden",height:52}}), which
+  centers the system window controls in the bar — traffic lights,
+  panel toggle, wordmark, and history buttons share one row like the
+  original Electron header (SidebarChrome.tsx SidebarChromeHeader;
+  trafficLightPosition equivalent). The 76px left pad is kept (host
+  auto-padding is superseded by app padding, verified by screenshot).
+  Back/forward icon buttons (arrow-left/right, 28px ghost, disabled
+  at history ends, labels Go back/Go forward) wire to the app's
+  navigation history, extended from thread-only to locations
+  {threadId, settingsSection|null} recorded by an effect (settings
+  section mirrored up via SettingsView onSectionChange); mod+[ /
+  mod+] and the palette entries share navGo. Deviation: the settings
+  modal is centered over the whole window and covers the sidebar
+  header buttons while open (original modal sits in the content
+  pane), so pointer back/forward is unavailable then (keyboard navGo
+  still works). Settings modal top padding now resolves to the 52px
+  bar height (was the platform default). Verified: new UI test
+  (thread back/forward, settings section recorded and reopened on
+  back), macOS screenshot (one-row header; probe removed).
+- Fix (titlebar traffic-light overlap + chat header icons + composer
+  context strip visibility): Window titleBar now also sets
+  controlsOffset {x:12,y:19}, pinning macOS traffic lights on the
+  52px header axis beside the 76px content pad (no title/panel-icon
+  overlap). Chat header drops the extra Toggle-sidebar and
+  Find-in-thread icon buttons to match PanelLayoutControls
+  (leading run-commands Play, SquareMenu, PanelBottom, PanelRight);
+  in-thread find remains available via chat.find (mod+f, keybindings.ts)
+  and the sidebar thread action menu (useThreadActionMenu canFind),
+  wired through App threadFindOpen -> ThreadView findOpen.
+  Composer context strip (checkout/branch/diff/permission row) now
+  follows BranchToolbar.logic shouldShowComposerContextStrip:
+  shown on new/draft threads, hidden in existing threads unless
+  persistComposerContextStrip (appearance().composerContext) is on.
+  NSH approximates draft-hero as messages.length===0 (original:
+  isLocalDraftThread && no timeline entries && !working).
+  Verified: keyboard mod+f and sidebar-menu find UI tests, strip
+  visibility UI test, macOS screenshots existing vs new thread
+  (probe removed).
+- Fix (message meta rows hover-only + day-aware timestamps + collapsed
+  sidebar expand button): user/assistant action rows (copy/fork/undo/
+  read-aloud + timestamp) now render at opacity 0 and reveal on
+  group-hover/focus-within, matching TimelineUserMessageRow /
+  TimelineAssistantRows (opacity-0 group-hover:opacity-100); NSH has
+  no pointer-coarse variant, desktop-only shell. Message gains
+  createdAt/updatedAt epoch fields (appendToThread stamps createdAt;
+  assistant segment close/land stamps updatedAt; approval rows stamp
+  createdAt) and rows render formatDayAwareTimestamp (port of
+  timestampFormat.ts): today time-only, yesterday named, older
+  numeric date + time with year across years, honoring the
+  timestampFormat setting (ThreadView prop from general settings).
+  Legacy time strings remain fallback; demo seeds carry fixed
+  Dec 2026 epochs so they render as dates. When the sidebar is
+  collapsed, the chat header keeps the panel-left expand button after
+  a 76px pad (original workspace top bar), so traffic lights +
+  expander + breadcrumb share the row. Verified: pure day-aware
+  formatting test, hover effectiveOpacity 0->1 UI test, collapsed
+  expand/retract UI test, macOS screenshots (meta hidden without
+  hover; collapsed header with expander; probes removed). Also fixed
+  the linked-environments UI test's wait predicate (it waited on the
+  composer strip's Full-access chip, now correctly strip-hidden in
+  existing threads; it now waits on the link row urls).
+- Feat (sidebar thread hover card): rows now open the original's
+  ThreadHoverCard (SidebarThreadTooltip) after a 600ms rest, via
+  NSH's native HoverCard (placement right, align start, offset 4,
+  closeDelay 100 per shared-tooltip CLOSE_GRACE_MS; glass popup
+  approximated with the solid popover/shadow-xl popup precedent).
+  Content: title, project badge+name, environment (laptop +
+  MACHINE_NAME, the same approximation as the row environment token),
+  branch, worktree leaf folder (folder-git-2 icon + formatWorktree-
+  PathForDisplay last-segment port), provider/model row (brand icon
+  or asterisk + thread.model), and a PR footer listing thread.prs
+  when present. Disabled while renaming like the original; layout-
+  preview rows draw SidebarRowLines directly so they stay card-free.
+  Deviations: host-pressure / branch-mismatch / terminal-count /
+  handed-off-from / last-error rows omitted (no NSH data source);
+  PR footer rows are plain text (no per-PR state icons/links).
+  Verified: hover-card UI test (appears after rest, branch shown),
+  sidebar context-menu test still green, macOS screenshot matching
+  the original layout (probe removed).
+- Feat (sidebar right-click menu alignment + composer image paste):
+  thread row menu rebuilt to buildFullThreadActionMenuItems order:
+  new-thread-on-branch (message-square-plus), pin/unpin (pin/pin-off),
+  find (text-search), settle/unsettle, snooze submenu (Wake thread
+  when snoozed; disabled when it cannot snooze now), groups
+  (dialog item when none exist, submenu + remove when grouped,
+  only when groups are enabled), rename (separatorBefore, pencil),
+  regenerate title, mark unread (Mark read and Dismiss-Woke items
+  dropped to match), move to project, continue on another machine,
+  filter by/show all projects (project scope filter), auto-settle
+  behavior submenu (Follow settings / Never, per-thread
+  autoSettleDisabled, checked marks), copy submenu, project settings,
+  Discard draft (NSH keeps it in the thread menu for threads with a
+  draft; the original has a separate draft-row menu), archive
+(disabled while running), delete. Bot chats use the short
+  buildBotChatActionMenuItems menu (pin, rename sessions only,
+  archive, delete); bot header menu already matched. Continue on
+  another machine opens a handoff dialog (ThreadHandoffDialog copy):
+  targets are the source machine's peer-linked registry environments;
+  choosing one moves the thread to the same-path project there
+  (cloning the project record when absent). Deviations: guest share,
+  pop-out windows and turn-into-project have no NSH equivalent;
+  handoff keeps a single local thread record (no read-only source
+  copy); auto-settle preference is stored per thread but NSH has no
+  auto-settle runtime yet. Composer Input now handles onPaste:
+  pasted files (screenshots) convert through the same
+  addAttachmentFiles path as the file picker (20MB cap), and image
+  attachments render as 40px thumbnails with a remove badge in the
+  composer strip (original ComposerImageThumbnail). Verified: new
+  UI tests (menu auto-settle/filter/handoff move, bot short menu,
+  paste-to-thumbnail + remove), groups/snooze/context-menu suites
+  still green, macOS menu screenshot (probe removed; real-platform
+  paste simulation is unavailable in the harness, covered headless).
+- Feat (sidebar row hover actions + composer image preview): thread
+  rows reveal the original's time-slot hover controls (SnoozeMenuButton
+  presets menu, Settle check+label, Un-settle undo, Wake when snoozed,
+  Discard-draft X) as an opacity-0 group-hover overlay covering the
+  time, rendered after the row lines so it takes hits; disabled while
+  renaming. Clicking a composer image thumbnail opens a full-window
+  preview overlay (dark backdrop, contain-fit image, close button,
+  filename caption; backdrop click or Escape closes) via ThreadView
+  expandedAttachment state. Deviations: the original
+  ExpandedImageDialog's zoom/annotation/media-action tooling is not
+  ported; hover overlay background is the row hover/active token
+  (original is transparent over the row surface). Verified: hover
+  opacity + snooze-preset UI test, paste->preview->Escape UI test,
+  macOS screenshot of the hover actions (probe removed; real-platform
+  paste simulation unavailable, covered headless).
+- Feat (model picker sub-provider source badges): model rows under the
+  OpenCode instance now show the dashed source pill (ModelListRow
+  subProvider) with the sub-provider display name (OpenCode Go /
+  OpenCode API / Anthropic / ...), hidden when the name is just
+  "OpenCode" (subProviderLabelFor). The v2 catalog fetch now also
+  pulls /api/provider display names into parseV2ModelList so badges
+  read names, not ids. Search already matched provider names.
+  Verified: seeded-catalog UI test asserting both badges.
+- Fix (model picker row right cluster + effort fill end): rows now
+  mirror ModelListRow's right cluster — favorite star is hover-only
+  for non-favorites (and in the Favorites rail, per
+  favoriteStarOnHover), followed by \u2318N jump labels for the first
+  nine visible models and the selected check. Rows come from a new
+  visibleRows() flattening (rail + search + favorites filtering in
+  display order), and mod+1..9 while the picker is mounted selects
+  the nth visible model (modelPicker.jump commands; newest binding
+  wins over thread jumps and is removed on unmount). The effort
+  stream fill gained rounded-full so its right end is a semicircle
+  (original effort-stream-fill), not a flat edge. Hover-action
+  buttons keep short accessibility names (Settle/Un-settle) so they
+  do not collide with the same-named context-menu items in tests;
+  tooltips keep the full names. Verified: seeded-catalog UI test
+  (badges, jump labels, star opacity 0->1 on hover, mod+2 selects),
+  macOS screenshot (probe removed).
+- Fix (model picker popup size): width 480px (original max-w-[30rem],
+  was 420px), height 346px (original max-h-86.5 popup cap, was a fixed
+  460px), popup radius rounded-lg (was rounded-2xl), rows h-7 px-2
+  rounded-md (original ComboboxItem min-h-7 desktop), and the list
+  footer provider-name text removed (original notices area is empty
+  when models exist; empty states are No favorites yet / No models
+  found). Verified: picker tests + macOS screenshot (probe removed).
+- Fix (model picker outside-press close): a transparent backdrop
+  covering the chat pane closes the picker on outside press (picker
+  keeps zIndex above it). The backdrop carries a testID only (no
+  accessibility label, which collided with the picker's own close
+  button). Clicks in the sidebar/right panel are outside the chat
+  pane and do not dismiss (original popover dismisses everywhere).
+  Verified: outside-press UI test, badge/replay picker tests green.
+- Fix (model picker is a native Popover): selecting a model no longer
+  closes the popup (and effort picks in the footer stay one click
+  away). The picker now mounts as a controlled NSH Popover on the
+  composer model button (placement top, align end): trigger toggles,
+  outside press and Escape close (desktop outside press also reaches
+  the pressed element), model/jump/star selections never close. The
+  earlier transparent-backdrop approach was removed because in the
+  real host it covered the picker subtree and closed on row select.
+  Verified: badge test asserts the popup stays open after mod+2
+  selection; macOS-target probe (press row stays open, press
+  Toggle-sidebar outside closes) — headless harness cannot drive
+  Popover outside-press/Escape dismissal, so no permanent test.
+- Tests (three long-standing failures fixed): parse expectation now
+  includes the default action icon; Projects-settings test selects a
+  project row first (autoPull row only renders for a selected
+  project) and uses the text selector for the nav item (sidebar scope
+  button shares the Projects label); row-operations test now drives
+  Settings -> Projects -> Add project dialog (sidebar scope-menu Add
+  project opens the settings page, whose button opens the dialog).
+  Full suite 113/113.

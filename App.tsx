@@ -1,4 +1,4 @@
-import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, View } from "nsh";
+import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, token, View } from "nsh";
 import { Button, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
 import { Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
@@ -528,19 +528,14 @@ function App() {
   const discardThreadDraft = (threadId: string) => {
     drafts.set({ ...drafts(), [threadId]: "" });
   };
-  const navHistory = signal<string[]>([]);
+  // Back/forward history over locations (original router history): the
+  // selected thread plus the settings overlay section (null = chat).
+  type NavLoc = { threadId: string; section: string | null };
+  const navHistory = signal<NavLoc[]>([]);
   const navIndex = signal(-1);
   let navReplay = false;
+  let navCurrent: NavLoc | null = null;
   const selectThread = (threadId: string) => {
-    if (!navReplay) {
-      const hist = navHistory();
-      const idx = navIndex();
-      if (hist[idx] !== threadId) {
-        const next = [...hist.slice(0, idx + 1), threadId];
-        navHistory.set(next.slice(-100));
-        navIndex.set(Math.min(idx + 1, next.length - 1));
-      }
-    }
     selectedId.set(threadId);
     const t = threads().find((x) => x.id === threadId);
     if (t?.unread || t?.wokeAt) {
@@ -1187,8 +1182,16 @@ function App() {
     const next = Math.min(hist.length - 1, Math.max(0, navIndex() + delta));
     if (next === navIndex() || !hist[next]) return;
     navIndex.set(next);
+    const loc = hist[next];
     navReplay = true;
-    selectThread(hist[next]);
+    if (threads().some((t) => t.id === loc.threadId)) selectThread(loc.threadId);
+    if (loc.section !== null) {
+      settingsSection.set(loc.section);
+      settingsOpen.set(true);
+    } else {
+      settingsOpen.set(false);
+    }
+    navCurrent = loc;
     navReplay = false;
   };
   keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
@@ -1426,6 +1429,31 @@ function App() {
   const bottomTerminalOpen = signal(false);
   const lastUsageByThread = signal<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
   const settingsOpen = signal(false);
+  // Record navigation locations (thread switches, settings open/page
+  // changes) unless navGo is replaying one.
+  effect(() => {
+    const loc: NavLoc = {
+      threadId: selectedId(),
+      section: settingsOpen() ? settingsSection() : null,
+    };
+    if (navReplay) {
+      navCurrent = loc;
+      return;
+    }
+    if (
+      navCurrent !== null &&
+      navCurrent.threadId === loc.threadId &&
+      navCurrent.section === loc.section
+    ) {
+      return;
+    }
+    navCurrent = loc;
+    const hist = navHistory();
+    const idx = navIndex();
+    const next = [...hist.slice(0, idx + 1), loc].slice(-100);
+    navHistory.set(next);
+    navIndex.set(next.length - 1);
+  });
   const settingsViewport = signal({ width: 0, height: 0 });
   // AppRouteModal viewport padding: p-6 (pt below the native titlebar),
   // lg:p-10 at >=1024px; popup caps at 80rem x 60rem.
@@ -1757,7 +1785,13 @@ function App() {
           : {
               ...t,
               status,
-              messages: [...t.messages, { id, role, text, label, ...extra }],
+              ...(status === "running" && t.status !== "running"
+                ? { runStartedAt: Date.now() }
+                : {}),
+              messages: [
+                ...t.messages,
+                { id, role, text, label, createdAt: extra?.createdAt ?? Date.now(), ...extra },
+              ],
             },
       ),
     );
@@ -1808,6 +1842,9 @@ function App() {
           : {
               ...t,
               status,
+              ...(status === "running" && t.status !== "running"
+                ? { runStartedAt: Date.now() }
+                : {}),
               messages: t.messages.map((m) =>
                 m.id === messageId ? { ...m, text } : m,
               ),
@@ -1825,11 +1862,13 @@ function App() {
           : {
               ...t,
               status: "running" as const,
+              ...(t.status !== "running" ? { runStartedAt: Date.now() } : {}),
               messages: [
                 ...t.messages,
                 {
                   id,
                   role: "approval" as const,
+                  createdAt: Date.now(),
                   text: req.patterns.join("\n"),
                   permissionId: req.id,
                   permissionType: req.permission,
@@ -1942,14 +1981,6 @@ function App() {
     );
     let headerMsgId: string | null = reasoningId;
     let assistantId: string | null = null;
-    const nowTime = () => {
-      const fmt = general().timestampFormat;
-      return new Date().toLocaleTimeString(locale(), {
-        hour: "numeric",
-        minute: "2-digit",
-        ...(fmt === "locale" ? {} : { hour12: fmt === "12-hour" }),
-      });
-    };
     const finalizeReasoning = () => {
       if (!reasoningId) return;
       const id = reasoningId;
@@ -1978,7 +2009,7 @@ function App() {
     let lastFull = "";
     let segTextNow = "";
     const closeSegment = () => {
-      if (assistantId) patchMessage(threadId, assistantId, { time: nowTime() });
+      if (assistantId) patchMessage(threadId, assistantId, { updatedAt: Date.now() });
       assistantId = null;
       // Next segment starts after everything streamed so far.
       segBaseLen = lastFull.length;
@@ -2048,7 +2079,7 @@ function App() {
       } else {
         updateMessage(threadId, assistantId, segTextNow, "idle");
       }
-      patchMessage(threadId, assistantId, { time: nowTime() });
+      patchMessage(threadId, assistantId, { updatedAt: Date.now() });
       const wasStopped = stopMarks.delete(threadId);
       stoppedFlag = wasStopped;
       const headerTarget = headerMsgId ?? assistantId;
@@ -2764,6 +2795,59 @@ function App() {
     userProjects.set(next);
     void saveUserProjects(next);
   };
+  // Continue on another machine (original ThreadHandoffDialog): targets
+  // are this machine's peer-linked registry environments. Moving points
+  // the thread at the same-path project on the target (cloning the
+  // project record when the target has none); the conversation carries
+  // over because threads are local records. The original's read-only
+  // source copy has no NSH equivalent (single local thread list).
+  const handoffThreadId = signal<string | null>(null);
+  const handoffTargetId = signal<string | null>(null);
+  const handoffTargetsFor = (thread: Thread): { id: string; label: string }[] => {
+    const srcEnv =
+      allProjects().find((p) => p.id === thread.projectId)?.envId ?? LOCAL_ENVIRONMENT_ID;
+    return (peerLinks()[srcEnv] ?? []).flatMap((l) => {
+      const e = environments().find((x) => x.id === l.environmentId);
+      return e && e.id !== srcEnv ? [{ id: e.id, label: e.label }] : [];
+    });
+  };
+  const canContinueElsewhere = (thread: Thread): boolean =>
+    !thread.botSlug && handoffTargetsFor(thread).length > 0;
+  const moveThreadToMachine = () => {
+    const tid = handoffThreadId();
+    const targetId = handoffTargetId();
+    if (!tid || !targetId) return;
+    const thread = threads().find((t) => t.id === tid);
+    if (!thread) return;
+    const sourceProject = allProjects().find((p) => p.id === thread.projectId) ?? projects[0];
+    let targetProject = allProjects().find(
+      (p) => p.envId === targetId && p.path === sourceProject.path,
+    );
+    if (!targetProject) {
+      const rec: UserProjectRecord = {
+        id: `p-${targetId}-${Date.now()}`,
+        name: sourceProject.name,
+        path: sourceProject.path,
+        envId: targetId,
+      };
+      addUserProject(rec);
+      targetProject = userProjectOf(rec);
+    }
+    const targetProjectId = targetProject.id;
+    threads.set(
+      threads().map((t) => (t.id === tid ? { ...t, projectId: targetProjectId } : t)),
+    );
+    handoffThreadId.set(null);
+    handoffTargetId.set(null);
+    selectThread(tid);
+  };
+  const setThreadAutoSettle = (threadId: string, enabled: boolean) => {
+    threads.set(
+      threads().map((t) =>
+        t.id === threadId ? { ...t, autoSettleDisabled: enabled ? undefined : true } : t,
+      ),
+    );
+  };
   const settingsProjects = (): Project[] => [...projects, ...userProjects().map(userProjectOf)];
   /** SSH transport target for a project, or undefined for local reads. A
    * deleted environment resolves to a target-less record so reads fail
@@ -2984,7 +3068,7 @@ function App() {
   };
 
   return (
-    <Window id="main" titleBar={{ style: "hidden" }}>
+    <Window id="main" titleBar={{ style: "hidden", height: 52, controlsOffset: { x: 12, y: 19 } }}>
       <View class="flex-1 bg-background">
         <ResizablePanelGroup
           class="flex-1"
@@ -3059,6 +3143,20 @@ function App() {
               onSettleGroup={settleGroup}
               onNewThreadInGroup={newThreadInGroup}
               onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
+              canGoBack={navIndex() > 0}
+              canGoForward={navIndex() < navHistory().length - 1}
+              onGoBack={() => navGo(-1)}
+              onGoForward={() => navGo(1)}
+              onFindInThread={(id) => {
+                selectThread(id);
+                threadFindOpen.set(true);
+              }}
+              onSetThreadAutoSettle={setThreadAutoSettle}
+              canContinueElsewhere={canContinueElsewhere}
+              onContinueOnMachine={(id) => {
+                handoffTargetId.set(null);
+                handoffThreadId.set(id);
+              }}
               onAddProject={() => openSettingsAt("projects")}
               onOpenBots={() => openSettingsAt("bots")}
               envMode={appearance().environmentIdentification}
@@ -3094,6 +3192,10 @@ function App() {
                 onToggleDetails={toggleDetails}
                 threadPanelOpen={detailsCardOpen()}
                 onFindOpenChange={(open) => threadFindOpen.set(open)}
+                findOpen={threadFindOpen()}
+                sidebarCollapsed={!sidebarOpen()}
+                onExpandSidebar={() => sidebarOpen.set(true)}
+                timestampFormat={general().timestampFormat}
                 confirmTerminalClose={general().confirmTerminalClose}
                 onTerminalCloseRequest={requestTerminalClose}
                 terminalOpen={bottomTerminalOpen()}
@@ -3102,7 +3204,6 @@ function App() {
                 onRunProjectAction={(a) => runProjectAction(selected().projectId, a)}
                 onOpenProjectActions={() => openSettingsAt("projects")}
                 lastUsage={lastUsageByThread()[selected().id] ?? null}
-                onToggleSidebar={() => sidebarOpen.set(!sidebarOpen())}
                 workspacePath={selected().workspacePath}
                 onEnvModeChange={(mode) => {
                   threads.set(
@@ -3581,6 +3682,93 @@ function App() {
                 >
                   <Text class="text-sm text-primary-foreground">
                     {t("Create pull request")}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {handoffThreadId() ? (
+        <View
+          class="items-center justify-center bg-background/60"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backdropFilter: "blur(4px)", maskImage: "linear-gradient(#000000, #000000)", zIndex: 50 }}
+        >
+          <View class="w-[480px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
+            <View class="flex-row items-center gap-2 px-3 h-11 border-b border-border">
+              <Icon name="monitor-up" size={15} />
+              <Text class="flex-1 text-sm font-medium text-foreground">
+                {t("Continue on another machine")}
+              </Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
+                onPress={() => {
+                  handoffThreadId.set(null);
+                  handoffTargetId.set(null);
+                }}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </View>
+            <View class="px-4 py-3 gap-3">
+              <Text class="text-sm text-muted-foreground">
+                {t(
+                  "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.",
+                )}
+              </Text>
+              {(() => {
+                const th = threads().find((x) => x.id === handoffThreadId());
+                const targets = th ? handoffTargetsFor(th) : [];
+                return targets.length === 0 ? (
+                  <Text class="text-sm text-muted-foreground">
+                    {t("This machine has no linked machines.")}
+                  </Text>
+                ) : (
+                  <View class="gap-1">
+                    {targets.map((target) => (
+                      <Button
+                        class="flex-row items-center gap-2.5 rounded-md px-2 py-2 hover:bg-accent"
+                        accessibilityLabel={target.label}
+                        onPress={() => handoffTargetId.set(target.id)}
+                      >
+                        <View class="size-4 shrink-0 items-center justify-center rounded-full border border-border">
+                          {handoffTargetId() === target.id ? (
+                            <View class="size-2 rounded-full bg-primary" />
+                          ) : null}
+                        </View>
+                        <Icon name="server" size={14} color={token("muted-foreground")} />
+                        <Text class="flex-1 text-sm font-medium text-foreground">{target.label}</Text>
+                      </Button>
+                    ))}
+                  </View>
+                );
+              })()}
+              <View class="flex-row items-center gap-2 justify-end">
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Cancel")}
+                  onPress={() => {
+                    handoffThreadId.set(null);
+                    handoffTargetId.set(null);
+                  }}
+                >
+                  <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                </Button>
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                  disabled={!handoffTargetId()}
+                  accessibilityLabel={t("Move thread")}
+                  onPress={() => moveThreadToMachine()}
+                >
+                  <Text class="text-sm font-medium text-primary-foreground">
+                    {(() => {
+                      const th = threads().find((x) => x.id === handoffThreadId());
+                      const tg = th
+                        ? handoffTargetsFor(th).find((x) => x.id === handoffTargetId())
+                        : undefined;
+                      return tg ? t("Move to %{machine}", { machine: tg.label }) : t("Move thread");
+                    })()}
                   </Text>
                 </Button>
               </View>
@@ -4120,6 +4308,9 @@ function App() {
                     onOpenSection={(id) => {
                       settingsSection.set(id);
                       settingsOpen.set(true);
+                    }}
+                    onSectionChange={(id) => {
+                      if (settingsSection() !== id) settingsSection.set(id);
                     }}
                     bots={bots()}
                     botMemoryTarget={botMemoryTarget()}

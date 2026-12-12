@@ -12,7 +12,7 @@ import {
   View,
   windowSize,
 } from "nsh";
-import { Button, Input, Menu, MenuItem, TextView } from "nsh/base";
+import { Button, Input, Menu, MenuItem, Popover, TextView } from "nsh/base";
 import { projectMonogramStyle, threadPendingApproval, type Message, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
@@ -28,10 +28,10 @@ import {
 } from "./agent";
 import { speakText, stopSpeaking } from "./agent";
 import { PERMISSION_MODE_LABELS } from "./agent";
-import { formatDuration, t } from "./i18n";
+import { formatDayAwareTimestamp, formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
-import { PROJECT_ACTION_ICON_NAMES, type EnvironmentRecord, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type VoiceShortcutMode } from "./persistence";
+import { PROJECT_ACTION_ICON_NAMES, type EnvironmentRecord, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type TimestampFormat, type VoiceShortcutMode } from "./persistence";
 import { Speech, type SpeechSession } from "nsh-extra";
 
 function IconButton(props: {
@@ -259,10 +259,16 @@ export function ThreadView(props: {
   threadPanelOpen?: boolean;
   /** Reports find-in-thread open state so the details card can inset below it. */
   onFindOpenChange?: (open: boolean) => void;
+  /** Controlled find-open state (sidebar row menu); synced on prop transitions. */
+  findOpen?: boolean;
+  /** Sidebar is collapsed: the header keeps the expand button (original
+   * workspace top bar) and clears the system window controls. */
+  sidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
+  timestampFormat?: TimestampFormat;
   /** Ask before closing a drawer terminal pane stops its shell. */
   confirmTerminalClose?: boolean;
   onTerminalCloseRequest?: (proceed: () => void) => void;
-  onToggleSidebar?: () => void;
   workspacePath?: string;
   terminalOpen?: boolean;
   lastUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
@@ -513,6 +519,33 @@ export function ThreadView(props: {
     const next = (threadFindIndex() + delta + matches.length) % matches.length;
     threadFindIndex.set(next);
   };
+  const setFindOpen = (next: boolean) => {
+    threadFindOpen.set(next);
+    props.onFindOpenChange?.(next);
+    if (!next) {
+      threadFindQuery.set("");
+      threadFindIndex.set(0);
+    }
+  };
+  const toggleFind = () => setFindOpen(!threadFindOpen());
+  // Row timestamp (original formatDayAwareTimestamp): epoch fields win;
+  // the legacy display string is the fallback for older persisted rows.
+  const messageTimeLabel = (m: Message): string => {
+    const ms = m.updatedAt ?? m.createdAt;
+    if (ms != null) return formatDayAwareTimestamp(ms, props.timestampFormat ?? "locale");
+    return m.time ?? "";
+  };
+  const hasMessageTime = (m: Message): boolean =>
+    m.updatedAt != null || m.createdAt != null || Boolean(m.time);
+  // Controlled prop (sidebar row "Find in thread"): apply only on transitions
+  // so switching threads does not reopen find from a stale mirror.
+  let lastFindProp = props.findOpen;
+  effect(() => {
+    const v = props.findOpen;
+    if (v === undefined || v === lastFindProp) return;
+    lastFindProp = v;
+    threadFindOpen.set(v);
+  });
   const toggleToolGroup = (runId: string) =>
     expandedToolGroups.set({
       ...expandedToolGroups(),
@@ -817,6 +850,9 @@ export function ThreadView(props: {
   // submits. NSH Input.onKeyPress carries no modifiers (docs: forms and
   // keyboard), so ⌘+Enter goes through keymap, scoped to composer focus.
   const composerFocused = signal(false);
+  // Clicked composer image attachment, shown in the preview overlay
+  // (original ExpandedImageDialog; zoom/annotation actions not ported).
+  const expandedAttachment = signal<AttachmentInput | null>(null);
   // composer.sendAlternate (flip follow-up behavior for one message):
   // mod+enter normally, mod+shift+enter when the send mode requires the
   // modifier (original resolveShortcutForComposerModifier). When the
@@ -831,6 +867,17 @@ export function ThreadView(props: {
     },
     { when: "always" },
   );
+  // chat.find (original keybindings.ts): ⌘F toggles in-thread find. The
+  // header search button was removed to match the original's header
+  // (find lives in the thread action menu + this shortcut).
+  keymap.bind("mod+f", () => toggleFind(), { when: "always" });
+  keymap.bind(
+    "escape",
+    () => {
+      if (expandedAttachment()) expandedAttachment.set(null);
+    },
+    { when: "always" },
+  );
   keymap.bind(
     "mod+shift+enter",
     () => {
@@ -840,11 +887,38 @@ export function ThreadView(props: {
   );
   // NOTE: no consts derived from props here. NSH components run once;
   // read props.* directly at each JSX use site so updates follow along.
+  // File picker and clipboard paste share one conversion (20MB cap like
+  // the picker); pasted screenshots land here via Input onPaste.
+  const addAttachmentFiles = async (
+    files: readonly { name: string; type: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> }[],
+  ) => {
+    const items: AttachmentInput[] = [];
+    for (const f of files) {
+      if (f.size > 20 * 1024 * 1024) continue;
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      let textContent: string | undefined;
+      if (isTextAttachment(f.type, f.name)) {
+        try {
+          textContent = new TextDecoder().decode(bytes);
+        } catch {}
+      }
+      items.push({
+        name: f.name,
+        mime: f.type,
+        size: f.size,
+        dataUrl: "data:" + f.type + ";base64," + bytesToBase64(bytes),
+        textContent,
+      });
+    }
+    if (items.length) {
+      props.onAttachmentsChange([...props.attachments, ...items]);
+    }
+  };
   const composerBlock = (
       <View class="px-6 pb-5 pt-2">
         <View
           class="w-full self-center gap-2"
-          style={{ maxWidth: props.chatMaxWidth, position: "relative" }}
+          style={{ maxWidth: props.chatMaxWidth, position: "relative", zIndex: 30 }}
         >
           {slashOf() !== null &&
           (slashMatches().length || slashSkillMatches().length) ? (
@@ -947,30 +1021,6 @@ export function ThreadView(props: {
               </View>
             </View>
           ) : null}
-          {pickerOpen() ? (
-            <View
-              style={{
-                position: "absolute",
-                right: 0,
-                bottom: "100%",
-                marginBottom: 8,
-                zIndex: 30,
-              }}
-            >
-              <ModelPicker
-                selected={props.modelSelection}
-                scheme={props.scheme}
-                favorites={props.favorites}
-                permissionMode={props.permissionMode}
-                onSelect={(sel) => props.onSelectModel(sel)}
-                onToggleFavorite={(key) => props.onToggleFavorite(key)}
-                onPermissionMode={(mode) => props.onPermissionMode(mode)}
-                onClose={() => pickerOpen.set(false)}
-                providerInstances={props.providerInstances}
-                env={props.env}
-              />
-            </View>
-          ) : null}
           <View class="border border-border/80 bg-card rounded-2xl shadow-sm px-2 pb-2 gap-1" style={{ minHeight: 92 }}>
             <View class="px-2 pt-3 gap-1">
             {props.queued.length ? (
@@ -993,12 +1043,40 @@ export function ThreadView(props: {
                       <Icon name="x" size={11} />
                     </Button>
                   </View>
-                ))}
+                  ),
+                )}
               </View>
             ) : null}
             {props.attachments.length ? (
               <View class="flex-row flex-wrap gap-1.5 pb-1">
-                {props.attachments.map((a) => (
+                {props.attachments.map((a) =>
+                  a.mime.startsWith("image/") && a.dataUrl ? (
+                    <View class="size-10 shrink-0" style={{ position: "relative" }}>
+                      <Button
+                        class="size-10 shrink-0"
+                        accessibilityLabel={t("Preview image")}
+                        onPress={() => expandedAttachment.set(a)}
+                      >
+                        <Image
+                          src={a.dataUrl}
+                          accessibilityLabel={a.name}
+                          style={{ width: 40, height: 40, borderRadius: 8 }}
+                        />
+                      </Button>
+                      <Button
+                        class="size-[18px] items-center justify-center rounded-full"
+                        style={{ position: "absolute", top: -6, right: -6, backgroundColor: "rgba(0,0,0,0.55)" }}
+                        accessibilityLabel={t("Remove attachment")}
+                        onPress={() =>
+                          props.onAttachmentsChange(
+                            props.attachments.filter((x) => x !== a),
+                          )
+                        }
+                      >
+                        <Icon name="x" size={11} color="#ffffff" />
+                      </Button>
+                    </View>
+                  ) : (
                   <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-muted px-2 py-1">
                     <Icon name="paperclip" size={12} />
                     <Text class="text-xs text-foreground">{a.name}</Text>
@@ -1030,6 +1108,10 @@ export function ThreadView(props: {
               value={props.draft}
               onChange={(e) => props.onDraftChange(e.value)}
               onSubmit={() => send()}
+              pasteMaxSize={20 * 1024 * 1024}
+              onPaste={(e) => {
+                if (e.files.length) void addAttachmentFiles(e.files);
+              }}
               onFocus={() => composerFocused.set(true)}
               onBlur={() => composerFocused.set(false)}
               submitBehavior={
@@ -1059,36 +1141,9 @@ export function ThreadView(props: {
                         multiple: true,
                         maxSize: 20 * 1024 * 1024,
                       });
-                      const items: AttachmentInput[] = [];
-                      for (const f of picked) {
-                        let dataUrl: string | undefined;
-                        let textContent: string | undefined;
-                        if (f.file) {
-                          const bytes = new Uint8Array(
-                            await f.file.arrayBuffer(),
-                          );
-                          if (isTextAttachment(f.type, f.name)) {
-                            try {
-                              textContent = new TextDecoder().decode(bytes);
-                            } catch {}
-                          }
-                          dataUrl =
-                            "data:" + f.type + ";base64," + bytesToBase64(bytes);
-                        }
-                        items.push({
-                          name: f.name,
-                          mime: f.type,
-                          size: f.size,
-                          dataUrl,
-                          textContent,
-                        });
-                      }
-                      if (items.length) {
-                        props.onAttachmentsChange([
-                          ...props.attachments,
-                          ...items,
-                        ]);
-                      }
+                      await addAttachmentFiles(
+                        picked.flatMap((f) => (f.file ? [f.file] : [])),
+                      );
                     } catch {
                       // picker unavailable/cancelled: no-op
                     }
@@ -1105,11 +1160,17 @@ export function ThreadView(props: {
                     {formatTokenCount(props.lastUsage.input + props.lastUsage.cacheRead) + " in · " + formatTokenCount(props.lastUsage.output) + " out"}
                   </Text>
                 ) : null}
-                <Button
-                  class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
-                  accessibilityLabel={t("Model picker")}
-                  onPress={() => pickerOpen.set(!pickerOpen())}
-                >
+                <Popover
+                  open={pickerOpen()}
+                  onOpenChange={(e) => pickerOpen.set(e.open)}
+                  placement="top"
+                  align="end"
+                  offset={8}
+                  trigger={
+                    <Button
+                      class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent"
+                      accessibilityLabel={t("Model picker")}
+                    >
                   {brandIconName(props.modelSelection?.providerID ?? "") ? (
                     <Icon
                       name={brandIconName(props.modelSelection?.providerID ?? "")!}
@@ -1119,11 +1180,26 @@ export function ThreadView(props: {
                   ) : (
                     <Icon name="asterisk" size={16} color="#c2410c" />
                   )}
-                  <Text class="text-sm text-foreground">{props.modelLabel}</Text>
-                  {props.effortLabel && props.effortDisplay !== "bars" ? (
-                    <Text class="text-sm text-muted-foreground">{props.effortLabel}</Text>
-                  ) : null}
-                </Button>
+                      <Text class="text-sm text-foreground">{props.modelLabel}</Text>
+                      {props.effortLabel && props.effortDisplay !== "bars" ? (
+                        <Text class="text-sm text-muted-foreground">{props.effortLabel}</Text>
+                      ) : null}
+                    </Button>
+                  }
+                >
+                  <ModelPicker
+                    selected={props.modelSelection}
+                    scheme={props.scheme}
+                    favorites={props.favorites}
+                    permissionMode={props.permissionMode}
+                    onSelect={(sel) => props.onSelectModel(sel)}
+                    onToggleFavorite={(key) => props.onToggleFavorite(key)}
+                    onPermissionMode={(mode) => props.onPermissionMode(mode)}
+                    onClose={() => pickerOpen.set(false)}
+                    providerInstances={props.providerInstances}
+                    env={props.env}
+                  />
+                </Popover>
                 {props.effortDisplay !== "label" && props.effortBars ? (
                   <View class="flex-row items-end gap-[3px] px-1">
                     {Array.from({ length: props.effortBars.count }, (_, i) => {
@@ -1181,6 +1257,7 @@ export function ThreadView(props: {
               </View>
             </View>
           </View>
+          {props.thread.messages.length === 0 || props.composerContext ? (
           <View class="flex-row items-center gap-4 px-1 pt-1">
             <View class="flex-row items-center gap-1.5">
               <Icon name="folder" size={12} />
@@ -1226,12 +1303,20 @@ export function ThreadView(props: {
               <Icon name="chevron-down" size={11} />
             </Button>
           </View>
+          ) : null}
         </View>
       </View>
   );
   return (
     <View class="flex-1 bg-background">
-      <View class="h-[52px] flex-row items-center gap-2 px-3 border-b border-border/50">
+      <View class={`h-[52px] flex-row items-center gap-2 ${props.sidebarCollapsed ? "pl-[76px] pr-3" : "px-3"} border-b border-border/50`}>
+        {props.sidebarCollapsed && props.onExpandSidebar ? (
+          <IconButton
+            icon="panel-left"
+            label={t("Toggle sidebar")}
+            onPress={props.onExpandSidebar}
+          />
+        ) : null}
         <View
           class="size-3.5 items-center justify-center rounded-[3.5px] shrink-0"
           style={{
@@ -1287,26 +1372,6 @@ export function ThreadView(props: {
         <Text class="flex-1 text-sm font-medium text-foreground">
           {props.thread.title}
         </Text>
-        {props.onToggleSidebar ? (
-          <IconButton
-            icon="panel-left"
-            label={t("Toggle sidebar")}
-            onPress={props.onToggleSidebar}
-          />
-        ) : null}
-        <IconButton
-          icon="search"
-          label={t("Find in thread")}
-          onPress={() => {
-            const next = !threadFindOpen();
-            threadFindOpen.set(next);
-            props.onFindOpenChange?.(next);
-            if (!next) {
-              threadFindQuery.set("");
-              threadFindIndex.set(0);
-            }
-          }}
-        />
         <Menu
           trigger={
             <View
@@ -1493,13 +1558,14 @@ export function ThreadView(props: {
           // (WorkLog.tsx) with details indented 28px (ms-7).
           <View
             class={
-              threadFindOpen() && threadFindMatches().includes(item().id)
+              "group " +
+              (threadFindOpen() && threadFindMatches().includes(item().id)
                 ? threadFindMatches()[
                     Math.min(threadFindIndex(), Math.max(0, threadFindMatches().length - 1))
                   ] === item().id
                   ? "rounded-xl bg-accent/50 px-1.5"
                   : "rounded-xl bg-accent/25 px-1.5"
-                : ""
+                : "")
             }
             style={{
               width: "100%",
@@ -1671,8 +1737,8 @@ export function ThreadView(props: {
                     ) : null}
                   </View>
                 ) : null}
-                {item().time || item().text ? (
-                  <View class="flex-row items-center justify-end gap-1.5 pt-0.5">
+                {hasMessageTime(item()) || item().text ? (
+                  <View class="flex-row items-center justify-end gap-1.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                     {item().text ? (
                       <Button
                         class="size-6 items-center justify-center rounded-md hover:bg-accent"
@@ -1686,8 +1752,8 @@ export function ThreadView(props: {
                         />
                       </Button>
                     ) : null}
-                    {item().time ? (
-                      <Text class="text-xs text-muted-foreground tabular-nums">{item().time}</Text>
+                    {hasMessageTime(item()) ? (
+                      <Text class="text-xs text-muted-foreground tabular-nums">{messageTimeLabel(item())}</Text>
                     ) : null}
                   </View>
                 ) : null}
@@ -1784,8 +1850,8 @@ export function ThreadView(props: {
                   },
                 }}
               />
-              {item().time ? (
-                <View class="flex-row items-center gap-1 pt-1.5">
+              {hasMessageTime(item()) ? (
+                <View class="flex-row items-center gap-1 pt-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                   <Button
                     class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={copiedId() === item().id ? t("Copied") : t("Copy message")}
@@ -1826,7 +1892,7 @@ export function ThreadView(props: {
                     <Icon name={speakingId() === item().id ? "stop-square" : "play"} size={13} />
                   </Button>
                   <Text class="text-xs text-muted-foreground tabular-nums pl-1">
-                    {item().time}
+                    {messageTimeLabel(item())}
                   </Text>
                 </View>
               ) : null}
@@ -1944,6 +2010,42 @@ export function ThreadView(props: {
             >
               <Icon name="trash-2" size={14} />
             </Button>
+          </View>
+        </View>
+      ) : null}
+      {expandedAttachment() ? (
+        <View
+          class="items-center justify-center"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: "rgba(0,0,0,0.72)",
+            zIndex: 60,
+          }}
+          onPress={() => expandedAttachment.set(null)}
+        >
+          <Image
+            src={expandedAttachment()!.dataUrl}
+            accessibilityLabel={expandedAttachment()!.name}
+            style={{ width: "90%", height: "82%", objectFit: "contain", borderRadius: 8 }}
+          />
+          <Button
+            class="size-9 items-center justify-center rounded-full"
+            style={{ position: "absolute", top: 16, right: 16, backgroundColor: "rgba(0,0,0,0.55)" }}
+            accessibilityLabel={t("Close")}
+            onPress={() => expandedAttachment.set(null)}
+          >
+            <Icon name="x" size={16} color="#ffffff" />
+          </Button>
+          <View
+            class="flex-row items-center gap-1.5 rounded-md px-2 py-1"
+            style={{ position: "absolute", bottom: 20, backgroundColor: "rgba(0,0,0,0.55)" }}
+          >
+            <Text class="text-xs text-white">{expandedAttachment()!.name}</Text>
+            <Icon name="pencil" size={12} color="#ffffff" />
           </View>
         </View>
       ) : null}

@@ -5780,6 +5780,22 @@ async function fetchServeCatalog(target: ServeTarget): Promise<ModelCatalog> {
           prevFp = nextFp;
         }
       }
+      // Sub-provider display names (OpenCode Go / OpenCode API / ...)
+      // for the picker source badges (original subProviderLabelFor).
+      try {
+        const prov = asRecord(await fetchT("/api/provider"));
+        const arr = Array.isArray(prov?.data) ? prov.data : [];
+        const names = new Map<string, string>();
+        for (const e of arr) {
+          const r = asRecord(e);
+          if (typeof r?.id === "string" && typeof r?.name === "string" && r.name) {
+            names.set(r.id, r.name);
+          }
+        }
+        if (names.size) {
+          v2Providers = parseV2ModelList(await fetchT("/api/model"), names);
+        }
+      } catch {}
       const v2Defaults: Record<string, string> = {};
       try {
         const def = asRecord(asRecord(await fetchT("/api/model/default"))?.data);

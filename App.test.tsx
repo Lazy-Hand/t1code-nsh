@@ -2,6 +2,7 @@
 // falls back to a demo reply (with the reason) when unavailable — this
 // asserts that degradation is visible, whichever path the machine takes.
 import { expect, open, test } from "nsh/test";
+import { formatDayAwareTimestamp, formatWorkingDuration } from "./src/i18n";
 import {
   GENERAL_STORAGE_KEY,
   MODEL_PREFS_KEY,
@@ -920,7 +921,7 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
   await app.press("Copy message >> nth=0");
   await app.press("Copy message");
   // In-thread find bar searches messages and reports match count.
-  await app.press("Find in thread");
+  await app.keyboard.press("mod+f");
   await app.type("id:thread-find-input", "refactor");
   await app.waitUntil(() => app.texts().some((x) => x === "1/1"));
   await app.press("Close");
@@ -1688,7 +1689,7 @@ test("projects/worktrees/source-control settings parse", async () => {
   expect(pp["p-nsh"].autoPull).toBe(true);
   expect(pp["p-nsh"].prMergeMethod).toBe("squash");
   expect(pp["p-nsh"].permissionMode).toBe("auto-edits");
-  expect(pp["p-nsh"].actions).toEqual([{ id: "a1", name: "Test", command: "npm test" }]);
+  expect(pp["p-nsh"].actions).toEqual([{ id: "a1", name: "Test", command: "npm test", icon: "play" }]);
   expect(pp["p-nsh"].model?.modelID).toBe("x/y");
   expect(pp["p-nsh"].worktreeCleanupMode).toBe("custom");
   const sc = parseSourceControlSettings(null);
@@ -1705,7 +1706,9 @@ test("projects/worktrees/source-control settings parse", async () => {
 test("settings projects/worktrees/source-control pages persist", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
-  await app.press("Projects");
+  await app.press("text:Projects");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose a project")));
+  await app.press("text:~/workspace/t1-code");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Automatically pull")));
   await app.press("Automatically pull");
   await app.waitUntil(() =>
@@ -1858,9 +1861,11 @@ test("sidebar row operations: rename, regenerate, delete via context menu", asyn
   await app.waitUntil(() => storedThread("t-desktop-rewrite") === undefined);
   await app.press("Settled");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Settled")));
-  await app.press("Projects");
-  await app.press("Add project");
-  await app.waitUntil(() => app.texts().some((x) => x.includes("New threads")));
+  await app.press("Settings");
+  await app.press("text:Projects");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose a project")));
+  await app.press("label:Add project");
+  await app.waitUntil(() => app.count("id:add-project-dialog") === 1);
 });
 
 test("sidebar row context menu: pin/unread/settle/copy/move/archive", async () => {
@@ -2384,8 +2389,6 @@ test("thread groups: add, collapse, pin group, dissolve", async () => {
   await app.rightClick("Fix sidebar thread grouping");
   await app.waitUntil(() => app.texts().includes("Add to group…"));
   await app.press("Add to group…");
-  await app.waitUntil(() => app.texts().includes("New group…"));
-  await app.press("New group…");
   await app.waitUntil(() => app.texts().includes("Cancel"));
   await app.type("label:Group name", "Trip");
   await app.press("Add to group");
@@ -2612,8 +2615,8 @@ test("thread snooze: preset, shelf, wake", async () => {
   await app.press("Snoozed");
   await app.waitUntil(() => app.texts().includes("Fix sidebar thread grouping"));
   await app.rightClick("Fix sidebar thread grouping");
-  await app.waitUntil(() => app.texts().includes("Wake thread now"));
-  await app.press("Wake thread now");
+  await app.waitUntil(() => app.texts().includes("Wake thread"));
+  await app.press("Wake thread");
   await app.waitUntil(() => storedThread(targetId)?.snoozedUntil == null);
 });
 
@@ -3109,7 +3112,9 @@ test("linked environments: create + forget; load balancing and PR routing persis
   await app.waitUntil(() => app.texts().some((x) => x.includes("Link This machine to Build box")));
   await app.press("Link >> nth=3");
   await app.waitUntil(() => storedLinks().some((l) => l.environmentId === "build-box"));
-  await app.waitUntil(() => app.texts().some((x) => x.includes("Full access")));
+  // Row rendered with target urls (status is the ssh probe failure in
+  // the test host; the composer permission chip is strip-hidden here).
+  await app.waitUntil(() => app.texts().includes("user@build.local"));
   // Forget flow with confirm dialog.
   await app.press("Forget");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Forget Build box?")));
@@ -4032,4 +4037,308 @@ test("settings project actions form adds, displays badges, and persists", async 
   await app.waitUntil(() =>
     app.texts().includes("Choose a project to manage its name, icon, checkouts and actions."),
   );
+});
+
+test("formatWorkingDuration matches original whole-unit labels", () => {
+  expect(formatWorkingDuration(0)).toBe("0s");
+  expect(formatWorkingDuration(4999)).toBe("4s");
+  expect(formatWorkingDuration(59999)).toBe("59s");
+  expect(formatWorkingDuration(60000)).toBe("1m");
+  expect(formatWorkingDuration(119000)).toBe("1m");
+  expect(formatWorkingDuration(3599000)).toBe("59m");
+  expect(formatWorkingDuration(3600000)).toBe("1h 0m");
+  expect(formatWorkingDuration(3900000)).toBe("1h 5m");
+  expect(formatWorkingDuration(Number.NaN)).toBe("0s");
+});
+
+test("sidebar running thread shows Working with elapsed duration", async () => {
+  // Replay showcase streams slowly, so the running window is observable
+  // (the instant demo fallback would flip back to idle between polls).
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "replay",
+            modelID: "showcase",
+            label: "Showcase",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Showcase")), {
+    timeout: 15000,
+  });
+  await app.type("Ask anything. @ files, $ skills, / commands", "working probe");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((x) => /^\d+[sm]$/.test(x) || /^\d+h \d+m$/.test(x)),
+    { timeout: 30000 },
+  );
+  // Shelf header + row status both read Working while the turn runs.
+  expect(app.texts().filter((x) => x === "Working").length).toBeGreaterThanOrEqual(2);
+});
+
+test("sidebar back/forward buttons navigate thread + settings history", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Fix sidebar thread grouping");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("Threads in a project should group by status")),
+  );
+  await app.press("Go back");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("Use nsh to rewrite t1-code, desktop only for now.")),
+  );
+  await app.press("Go forward");
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.includes("Threads in a project should group by status")),
+  );
+  // Settings locations join the same history. The settings modal covers
+  // the sidebar header buttons, so navigate back after closing: going
+  // back reopens settings at the recorded section (General).
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Restore defaults")));
+  await app.press("General");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Time format")));
+  await app.press("Close settings");
+  await app.waitUntil(() => !app.texts().some((t) => t.includes("Restore defaults")));
+  await app.press("Go back");
+  await app.waitUntil(() => app.texts().some((t) => t.includes("Time format")));
+});
+
+test("sidebar row menu Find in thread opens find bar", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  await app.rightClick("Fix sidebar thread grouping");
+  await app.waitUntil(() => app.texts().includes("Find in thread"));
+  await app.press("Find in thread");
+  await app.type("id:thread-find-input", "group by status");
+  await app.waitUntil(() => app.texts().some((x) => x === "1/1"));
+});
+
+test("composer context strip only on new thread; chat header drops extra icons", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  // Seeded demo thread already has messages: no checkout row by default.
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Worked for")));
+  expect(app.texts().includes("Current checkout")).toBe(false);
+  expect(app.count("label:Find in thread")).toBe(0);
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Current checkout"));
+});
+
+test("formatDayAwareTimestamp matches original day-aware labels", () => {
+  const now = new Date(2026, 11, 11, 15, 0).getTime();
+  const today = new Date(2026, 11, 11, 14, 13).getTime();
+  const yesterday = new Date(2026, 11, 10, 14, 13).getTime();
+  const older = new Date(2026, 11, 7, 14, 13).getTime();
+  const lastYear = new Date(2025, 11, 31, 14, 13).getTime();
+  expect(formatDayAwareTimestamp(today, "24-hour", now)).toBe("14:13");
+  expect(formatDayAwareTimestamp(yesterday, "24-hour", now)).toBe("yesterday at 14:13");
+  expect(formatDayAwareTimestamp(older, "24-hour", now)).toBe("12/7 14:13");
+  expect(formatDayAwareTimestamp(lastYear, "24-hour", now)).toContain("2025");
+  expect(formatDayAwareTimestamp(Number.NaN, "24-hour", now)).toBe("");
+});
+
+test("collapsed sidebar keeps an expand button in the chat header", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  await app.press("label:Toggle sidebar");
+  await app.waitUntil(() => app.count("text:Search") === 0);
+  await app.press("label:Toggle sidebar");
+  await app.waitUntil(() => app.count("text:Search") === 1);
+});
+
+test("message action rows are hover-only", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+  });
+  const copySel = "label:Copy message >> nth=1";
+  await app.waitUntil(() => (app.viewStyle(copySel)?.effectiveOpacity ?? -1) === 0);
+  await app.hover(copySel);
+  await app.waitUntil(() => (app.viewStyle(copySel)?.effectiveOpacity ?? -1) === 1);
+});
+
+test("sidebar thread hover card appears after rest", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+  });
+  await app.hover("text:Fix sidebar thread grouping");
+  await app.wait(900);
+  await app.waitUntil(
+    () => app.texts().filter((x) => x === "Fix sidebar thread grouping").length >= 2,
+    { timeout: 15000 },
+  );
+  expect(app.texts().includes("fix/sidebar-grouping")).toBe(true);
+});
+
+test("thread menu: auto-settle, filter by project, continue on another machine", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [
+          { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+        ],
+      }),
+      "t1code-nsh.peer-links.v1": JSON.stringify({
+        local: [
+          { environmentId: "build-box", label: "Build box", urls: ["user@build.local"], access: "full-access", linkedAt: 1, expiresAt: 9999999999999, lastReachedAt: 1, lastError: null },
+        ],
+      }),
+    },
+  });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((x: any) => x.id === id);
+  };
+  const { initialThreads } = await import("./src/data");
+  const targetId = initialThreads.find(
+    (x) => x.title === "Fix sidebar thread grouping",
+  )!.id;
+  const row = "Fix sidebar thread grouping";
+  await app.rightClick(row);
+  await app.waitUntil(() => app.texts().includes("Continue on another machine\u2026"));
+  await app.press("Auto-settle behavior");
+  await app.waitUntil(() => app.texts().includes("Follow settings"));
+  await app.press("Never");
+  await app.waitUntil(() => storedThread(targetId)?.autoSettleDisabled === true);
+  await app.rightClick(row);
+  await app.waitUntil(() => app.texts().includes("Filter by t1-code"));
+  await app.press("Filter by t1-code");
+  await app.waitUntil(() => app.count("text:Rewrite t1-code desktop in nsh") === 1);
+  await app.rightClick(row);
+  await app.waitUntil(() => app.texts().includes("Show all projects"));
+  await app.press("Show all projects");
+  await app.waitUntil(() => app.count("text:Rewrite t1-code desktop in nsh") === 2);
+  await app.rightClick(row);
+  await app.waitUntil(() => app.texts().includes("Continue on another machine\u2026"));
+  await app.press("Continue on another machine\u2026");
+  await app.waitUntil(() => app.texts().includes("Move thread"));
+  await app.press("Build box");
+  await app.press("label:Move thread");
+  await app.waitUntil(() => storedThread(targetId)?.projectId !== "p-t1code");
+  expect((app.storage()["t1code-nsh.user-projects.v1"] ?? "").includes('"envId":"build-box"')).toBe(true);
+});
+
+test("bot chat row menu is the short menu", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+    storage: {
+      [BOTS_KEY]: JSON.stringify([
+        { slug: "ada", title: "Ada", homeThreadId: "bot-home" },
+      ]),
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          { id: "bot-home", projectId: "bot:ada", botSlug: "ada", title: "Ada \u00b7 Home", status: "idle", updatedAt: "now", branch: "", model: "opencode (demo)", messages: [] },
+          { id: "bot-session", projectId: "bot:ada", botSlug: "ada", title: "Deep dive", status: "idle", updatedAt: "now", branch: "", model: "opencode (demo)", messages: [] },
+        ],
+        selectedId: "bot-home",
+      }),
+    },
+  });
+  await app.press("Bots >> nth=0");
+  await app.waitUntil(() => app.texts().includes("Deep dive"));
+  await app.rightClick("Deep dive");
+  await app.waitUntil(() => app.texts().includes("Pin thread"));
+  expect(app.texts().includes("Rename thread")).toBe(true);
+  expect(app.texts().includes("Archive thread")).toBe(true);
+  expect(app.texts().includes("Project settings")).toBe(false);
+  expect(app.texts().includes("Copy")).toBe(false);
+  await app.press("Escape").catch(() => {});
+  await app.rightClick("Ada \u00b7 Home >> nth=0");
+  await app.waitUntil(() => app.texts().includes("Pin thread"));
+  expect(app.texts().includes("Rename thread")).toBe(false);
+});
+
+test("composer paste attaches image file as thumbnail", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const { homedir } = await import("os");
+  const pngPath = homedir() + "/workspace/project/t1code-nsh/paste-nsh-test.png";
+  const pngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+  const { writeFile } = await import("fs/promises");
+  await writeFile(pngPath, Uint8Array.from(atob(pngB64), (c) => c.charCodeAt(0)));
+  await app.paste("id:composer-input", { files: [pngPath] });
+  await app.waitUntil(() => app.count("label:paste-nsh-test.png") >= 1, {
+    timeout: 15000,
+  });
+  await app.press("label:Preview image");
+  await app.waitUntil(() => app.texts().includes("paste-nsh-test.png"), {
+    timeout: 15000,
+  });
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("paste-nsh-test.png"));
+  await app.press("label:Remove attachment");
+  await app.waitUntil(() => app.count("label:paste-nsh-test.png") === 0);
+  await (await import("fs/promises")).unlink(pngPath);
+});
+
+test("sidebar row hover actions: snooze button reveals and presets", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  const storedThread = (id: string) => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    return threads.find((x: any) => x.id === id);
+  };
+  const { initialThreads } = await import("./src/data");
+  const targetId = initialThreads.find(
+    (x) => x.title === "Fix sidebar thread grouping",
+  )!.id;
+  await app.waitUntil(
+    () => (app.viewStyle("label:Settle >> nth=1")?.effectiveOpacity ?? -1) === 0,
+  );
+  await app.hover("text:Fix sidebar thread grouping");
+  await app.waitUntil(
+    () => (app.viewStyle("label:Settle >> nth=1")?.effectiveOpacity ?? -1) === 1,
+    { timeout: 15000 },
+  );
+  await app.press("label:Snooze thread >> nth=1");
+  await app.waitUntil(() => app.texts().includes("In 1 hour"));
+  await app.press("In 1 hour");
+  await app.waitUntil(() => (storedThread(targetId)?.snoozedUntil ?? 0) > Date.now());
+});
+
+test("model picker shows sub-provider source badges", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          { id: "opencode", name: "OpenCode API", models: [{ id: "big-pickle", label: "Big Pickle" }] },
+          { id: "opencode-go", name: "OpenCode Go", models: [{ id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" }] },
+        ],
+      }),
+    },
+  });
+  await app.press("Model picker");
+  await app.waitUntil(() => app.texts().includes("Big Pickle"), { timeout: 15000 });
+  expect(app.texts().includes("OpenCode API")).toBe(true);
+  expect(app.texts().includes("OpenCode Go")).toBe(true);
+  // Favorite star is hover-only for non-favorites; ⌘N jump labels
+  // sit at the row's right edge for the first nine visible models.
+  expect(
+    app.texts().some((x) => /1$/.test(x) && (x.includes("⌘") || x.includes("Ctrl"))),
+  ).toBe(true);
+  const starSel = "label:Favorite Big Pickle";
+  await app.waitUntil(() => (app.viewStyle(starSel)?.effectiveOpacity ?? -1) === 0);
+  await app.hover("text:Big Pickle");
+  await app.waitUntil(() => (app.viewStyle(starSel)?.effectiveOpacity ?? -1) === 1);
+  await app.keyboard.press("mod+2");
+  // Selecting a model (row press or jump key) keeps the popup open.
+  await app.waitUntil(() => app.texts().includes("Big Pickle"));
+  await app.press("Close model picker");
+  await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
 });

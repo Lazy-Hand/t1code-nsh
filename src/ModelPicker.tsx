@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import {
   catalogProviderVisible,
@@ -181,8 +181,49 @@ export function ModelPicker(props: {
   };
   const effortLevels = () => selEntry()?.efforts ?? [];
   const effortCurrent = () => props.selected?.effort ?? "default";
+  // Flattened visible rows in display order (original visibleModels);
+  // the first nine carry ⌘N jump labels and mod+1..9 selection.
+  const visibleRows = (): {
+    provider: ReturnType<typeof visibleProviders>[number];
+    model: { id: string; label: string };
+    jumpIndex: number;
+  }[] => {
+    const rail = effectiveRail();
+    const q = query().trim().toLowerCase();
+    const rows: ReturnType<typeof visibleRows> = [];
+    let jump = 0;
+    for (const provider of visibleProviders()) {
+      if (rail !== "favorites" && railKeyFor(provider.id) !== rail) continue;
+      for (const model of modelsForProvider(provider)) {
+        const key = `${provider.id}/${model.id}`;
+        if (rail === "favorites" && !props.favorites.includes(key)) continue;
+        if (
+          q &&
+          !model.label.toLowerCase().includes(q) &&
+          !provider.name.toLowerCase().includes(q) &&
+          !model.id.toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        rows.push({ provider, model, jumpIndex: jump < 9 ? jump : -1 });
+        jump += 1;
+      }
+    }
+    return rows;
+  };
+  for (let i = 1; i <= 9; i++) {
+    keymap.bind(`mod+${i}`, () => {
+      const row = visibleRows()[i - 1];
+      if (!row) return;
+      props.onSelect({
+        providerID: row.provider.id,
+        modelID: row.model.id,
+        label: row.model.label,
+      });
+    });
+  }
   return (
-    <View class="w-[420px] h-[460px] border border-border bg-popover rounded-2xl shadow-xl flex-row overflow-hidden">
+    <View class="w-[480px] h-[346px] border border-border bg-popover rounded-lg shadow-xl flex-row overflow-hidden">
       <View class="w-[52px] shrink-0 border-r border-border flex-col items-center py-2 gap-1">
         <Button
           class={`size-9 items-center justify-center rounded-lg ${
@@ -232,7 +273,7 @@ export function ModelPicker(props: {
           />
         </View>
         <Scroll class="flex-1">
-          <View class="p-1.5 gap-0.5">
+          <View class="py-1.5 pl-1.5 pr-3 gap-0.5">
             {serverDone() && catalog()?.offline ? (
               <Text class="text-xs text-muted-foreground px-2 pt-2">
                 {t("Server unavailable — replay models work offline.%{reasonSuffix}", {
@@ -253,94 +294,100 @@ export function ModelPicker(props: {
             ) : !catalog() ? (
               <Text class="text-sm text-muted-foreground px-2 py-3">{t("Loading models…")}</Text>
             ) : (
-              visibleProviders()
-                .filter(
-                  (p) =>
-                    effectiveRail() === "favorites" ||
-                    railKeyFor(p.id) === effectiveRail(),
-                )
-                .flatMap((provider) =>
-                  modelsForProvider(provider)
-                    .filter((m) => {
-                      const key = `${provider.id}/${m.id}`;
-                      if (
-                        effectiveRail() === "favorites" &&
-                        !props.favorites.includes(key)
-                      ) {
-                        return false;
-                      }
-                      const q = query().trim().toLowerCase();
-                      return (
-                        !q ||
-                        m.label.toLowerCase().includes(q) ||
-                        provider.name.toLowerCase().includes(q) ||
-                        m.id.toLowerCase().includes(q)
-                      );
-                    })
-                    .map((model) => {
-                      const sel: ModelSelection = {
-                        providerID: provider.id,
-                        modelID: model.id,
-                        label: model.label,
-                      };
-                      const key = favoriteKey(sel);
-                      const isFav = props.favorites.includes(key);
-                      const isSelected =
-                        props.selected?.providerID === sel.providerID &&
-                        props.selected?.modelID === sel.modelID;
-                      return (
-                        <View class="flex-row items-center">
-                          <Button
-                            class={`flex-1 flex-row items-center gap-2 rounded-lg px-2.5 h-9 ${
-                              isSelected ? "bg-accent" : "hover:bg-accent"
-                            }`}
-                            accessibilityLabel={model.label}
-                            onPress={() => {
-                              // Original handleModelSelect never closes the
-                              // popup; selection (and the effort bar) update
-                              // in place. Close via X, trigger toggle, or
-                              // outside press (NSH: X/trigger only for now).
-                              props.onSelect(sel);
-                            }}
+              visibleRows().map((row) => {
+                const provider = row.provider;
+                const model = row.model;
+                const sel: ModelSelection = {
+                  providerID: provider.id,
+                  modelID: model.id,
+                  label: model.label,
+                };
+                const key = favoriteKey(sel);
+                const isFav = props.favorites.includes(key);
+                const isSelected =
+                  props.selected?.providerID === sel.providerID &&
+                  props.selected?.modelID === sel.modelID;
+                // Source badge (original ModelListRow subProvider):
+                // the sub-provider's display name under the OpenCode
+                // instance, hidden when it is just "OpenCode".
+                const subLabel = isOpenCodeSubProvider(provider.id)
+                  ? provider.name.trim()
+                  : "";
+                const showSubBadge =
+                  subLabel !== "" && subLabel.toLowerCase() !== "opencode";
+                // Original: the favorite star shows on hover (or when
+                // favorited outside the Favorites rail); ⌘N jump
+                // labels sit right of it for the first nine rows.
+                const starVisible =
+                  isFav && effectiveRail() !== "favorites";
+                return (
+                  <View class="group flex-row items-center">
+                    <Button
+                      class={`flex-1 flex-row items-center gap-2 rounded-md px-2 h-7 ${
+                        isSelected ? "bg-accent" : "hover:bg-accent"
+                      }`}
+                      accessibilityLabel={model.label}
+                      onPress={() => {
+                        // Original handleModelSelect never closes the
+                        // popup; selection (and the effort bar) update
+                        // in place. Close via X, trigger toggle, or
+                        // outside press (NSH: X/trigger only for now).
+                        props.onSelect(sel);
+                      }}
+                    >
+                      <View class="size-[18px] items-center justify-center rounded-[5px] bg-muted shrink-0">
+                        {brandIconName(provider.id) ? (
+                          <Icon name={brandIconName(provider.id)!} size={12} scheme={props.scheme} />
+                        ) : (
+                          <Text class="text-[9px] font-bold text-muted-foreground">
+                            {provider.name.slice(0, 1)}
+                          </Text>
+                        )}
+                      </View>
+                      <Text class="flex-1 text-sm text-foreground">
+                        {model.label}
+                      </Text>
+                      {showSubBadge ? (
+                        <View class="shrink rounded-full border border-dashed border-border/80 bg-muted/40 px-1.5 py-0.5">
+                          <Text
+                            class="text-[10px] leading-none text-muted-foreground"
+                            style={{ numberOfLines: 1 }}
                           >
-                            <View class="size-[18px] items-center justify-center rounded-[5px] bg-muted shrink-0">
-                              {brandIconName(provider.id) ? (
-                                <Icon name={brandIconName(provider.id)!} size={12} scheme={props.scheme} />
-                              ) : (
-                                <Text class="text-[9px] font-bold text-muted-foreground">
-                                  {provider.name.slice(0, 1)}
-                                </Text>
-                              )}
-                            </View>
-                            <Text class="flex-1 text-sm text-foreground">
-                              {model.label}
-                            </Text>
-                            {isSelected ? (
-                              <Icon name="check" size={16} color="#16a34a" />
-                            ) : null}
-                          </Button>
-                          <Button
-                            class="size-8 items-center justify-center rounded-md hover:bg-accent shrink-0"
-                            accessibilityLabel={t("Favorite %{label}", { label: model.label })}
-                            onPress={() => props.onToggleFavorite(key)}
-                          >
-                            <Icon
-                              name="star"
-                              size={14}
-                              color={isFav ? "#d97706" : "#8e8e93"}
-                            />
-                          </Button>
+                            {subLabel}
+                          </Text>
                         </View>
-                      );
-                    }),
-                )
+                      ) : null}
+                    </Button>
+                    <Button
+                      class={`size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent ${
+                        starVisible ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                      }`}
+                      accessibilityLabel={t("Favorite %{label}", { label: model.label })}
+                      onPress={() => props.onToggleFavorite(key)}
+                    >
+                      <Icon
+                        name="star"
+                        size={14}
+                        color={isFav ? "#d97706" : "#8e8e93"}
+                      />
+                    </Button>
+                    {row.jumpIndex >= 0 ? (
+                      <Text class="min-w-4 shrink-0 px-0.5 text-right font-mono text-xs tabular-nums text-muted-foreground/80">
+                        {keymap.label(`mod+${row.jumpIndex + 1}`)}
+                      </Text>
+                    ) : null}
+                    {isSelected ? (
+                      <Icon name="check" size={16} color="#16a34a" />
+                    ) : null}
+                  </View>
+                );
+              })
             )}
-            {catalog() && !error() ? (
+            {catalog() && !error() && visibleRows().length === 0 ? (
               <Text class="text-xs text-muted-foreground px-2 py-2">
                 {effectiveRail() === "favorites"
-                  ? t("Star a model to pin it here.")
-                  : visibleProviders().find((p) => p.id === effectiveRail())
-                      ?.name}
+                  ? t("No favorites yet")
+                  : t("No models found")}
               </Text>
             ) : null}
           </View>
@@ -354,7 +401,7 @@ export function ModelPicker(props: {
                 accessibilityLabel={t("Reasoning")}
               >
                 <View
-                  class="absolute inset-y-0 left-0 bg-linear-to-r from-[#8b3dff] via-[#c038e8] to-[#ff5ca8]"
+                  class="absolute inset-y-0 left-0 rounded-full bg-linear-to-r from-[#8b3dff] via-[#c038e8] to-[#ff5ca8]"
                   style={{
                     width: `${Math.round(((effortLevels().indexOf(effortCurrent()) + 1) / effortLevels().length) * 100)}%`,
                   }}

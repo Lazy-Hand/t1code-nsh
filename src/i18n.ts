@@ -99,3 +99,44 @@ export function formatDuration(durationMs: number): string {
   if (minutes > 0) return `${h(hours)} ${m(minutes)} ${s(seconds)}`;
   return seconds > 0 ? `${h(hours)} ${s(seconds)}` : h(hours);
 }
+
+/** Sidebar working-duration label ported from the original's
+ * workingDurationShownMs + formatWorkingDurationLabel (models.ts):
+ * whole seconds under a minute, whole minutes under an hour, else Hh Mm. */
+/** Day-aware chat timestamp ported from the original's
+ * formatDayAwareTimestamp (timestampFormat.ts): today shows time only,
+ * yesterday is named, older shows numeric date + time (with year when
+ * the message is from another year). */
+export function formatDayAwareTimestamp(
+  ms: number,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+  nowMs: number = Date.now(),
+): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = date.toLocaleTimeString(locale(), {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
+  });
+  const dayIndex = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
+  const dayDiff = dayIndex(new Date(nowMs)) - dayIndex(date);
+  if (dayDiff <= 0) return time;
+  if (dayDiff === 1) return t("yesterday at %{time}", { time });
+  const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
+  const datePart = date.toLocaleDateString(
+    locale(),
+    sameYear ? { month: "numeric", day: "numeric" } : { month: "numeric", day: "numeric", year: "numeric" },
+  );
+  return `${datePart} ${time}`;
+}
+
+export function formatWorkingDuration(elapsedMs: number): string {
+  const zh = locale().toLowerCase().startsWith("zh");
+  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
+  if (seconds < 60) return zh ? `${seconds} 秒` : `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return zh ? `${minutes} 分钟` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return zh ? `${hours} 小时 ${minutes % 60} 分钟` : `${hours}h ${minutes % 60}m`;
+}

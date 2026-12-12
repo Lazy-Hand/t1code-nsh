@@ -22,6 +22,10 @@ export interface Message {
   attachments?: MessageAttachment[];
   label?: string;
   time?: string;
+  /** Epoch ms the message was sent (original createdAt); drives the row timestamp. */
+  createdAt?: number;
+  /** Epoch ms the assistant message last updated (original updatedAt; meta-row timestamp). */
+  updatedAt?: number;
   /** reasoning/tool rows: expanded detail shown. */
   expanded?: boolean;
   /** reasoning rows: turn still running (label Thinking vs Thought). */
@@ -52,12 +56,16 @@ export interface Thread {
   title: string;
   /** Display-only statuses for the demo shell; real ones will come from the agent process. */
   status: "idle" | "running" | "waiting";
+  /** Epoch ms when the current run started (original latestRun.startedAt); drives the sidebar Working duration. */
+  runStartedAt?: number;
   /** Archived threads leave the sidebar lists and live on the Archived settings page. */
   archived?: boolean;
   /** Pinned threads sort to the top of the sidebar list. */
   pinned?: boolean;
   /** Settled threads collect in the sidebar Settled shelf (original thread-settled state). */
   settled?: boolean;
+  /** Per-thread auto-settle opt-out (original autoSettleDisabledAt): true = Never. */
+  autoSettleDisabled?: boolean;
   /** Unread completion marker: cleared when the thread is selected. */
   unread?: boolean;
   /** Thread environment (original ThreadEnvMode): local checkout or a linked worktree. */
@@ -191,6 +199,9 @@ export function projectMonogramStyle(
   };
 }
 
+const seedTime = (month: number, day: number, hour: number, minute: number): number =>
+  new Date(2026, month - 1, day, hour, minute).getTime();
+
 export const projects: Project[] = [
   { id: "p-t1code", name: "t1-code", path: "~/workspace/t1-code", initials: "T1", badgeColor: "#0d9488" },
   { id: "p-nsh", name: "t1code-nsh", path: "~/workspace/project/t1code-nsh", initials: "NS", badgeColor: "#7c3aed" },
@@ -213,7 +224,7 @@ export const initialThreads: Thread[] = [
       "#6 refactor(nsh): persist threads",
     ],
     messages: [
-      { id: "m1", role: "user", text: "Use nsh to rewrite t1-code, desktop only for now." },
+      { id: "m1", role: "user", createdAt: seedTime(12, 7, 10, 34), text: "Use nsh to rewrite t1-code, desktop only for now." },
       {
         id: "m2",
         role: "tool",
@@ -223,7 +234,7 @@ export const initialThreads: Thread[] = [
       {
         id: "m3",
         role: "assistant",
-        time: "10:35 AM",
+        updatedAt: seedTime(12, 7, 10, 35),
         text: [
           "**Plan.** Native nsh desktop shell first, fake data only. Drop the Node server and RPC layers; wire OpenCode directly in a later milestone.",
           "",
@@ -249,8 +260,8 @@ export const initialThreads: Thread[] = [
     branch: "fix/sidebar-grouping",
     model: "opencode (demo)",
     messages: [
-      { id: "m4", role: "user", text: "Threads in a project should group by status, not by host." },
-      { id: "m5", role: "assistant", time: "9:12 AM", text: "Demo data only in this milestone — no agent is connected yet." },
+      { id: "m4", role: "user", createdAt: seedTime(12, 10, 9, 11), text: "Threads in a project should group by status, not by host." },
+      { id: "m5", role: "assistant", updatedAt: seedTime(12, 10, 9, 12), text: "Demo data only in this milestone — no agent is connected yet." },
     ],
   },
   {
@@ -262,8 +273,8 @@ export const initialThreads: Thread[] = [
     branch: "main",
     model: "opencode (demo)",
     messages: [
-      { id: "m6", role: "user", text: "Show me the permission modes again." },
-      { id: "m7", role: "assistant", time: "Yesterday", text: "Waiting state is demo-only here; approvals will come from the real agent process later." },
+      { id: "m6", role: "user", createdAt: seedTime(12, 9, 18, 0), text: "Show me the permission modes again." },
+      { id: "m7", role: "assistant", updatedAt: seedTime(12, 10, 9, 13), text: "Waiting state is demo-only here; approvals will come from the real agent process later." },
     ],
   },
 ];

@@ -4520,3 +4520,63 @@ _version: 2
 "Write %{name} to read a value from the environment's variables instead of saving it here.":
   en: "Write %{name} to read a value from the environment's variables instead of saving it here."
   zh: "写入 %{name} 即可从环境变量读取值，而不是保存在这里。"
+"yesterday at %{time}":
+  en: "yesterday at %{time}"
+  zh: "昨天 %{time}"
+"Auto-settle behavior":
+  en: "Auto-settle behavior"
+  zh: "自动标为已搞定"
+"Follow settings":
+  en: "Follow settings"
+  zh: "跟随设置"
+"Continue on another machine…":
+  en: "Continue on another machine…"
+  zh: "在另一台机器上继续…"
+"Continue on another machine":
+  en: "Continue on another machine"
+  zh: "在另一台机器上继续"
+"Wake thread":
+  en: "Wake thread"
+  zh: "唤醒会话"
+"Show all projects":
+  en: "Show all projects"
+  zh: "显示所有项目"
+"Filter by %{project}":
+  en: "Filter by %{project}"
+  zh: "按 %{project} 筛选"
+"Move to %{machine}":
+  en: "Move to %{machine}"
+  zh: "移到 %{machine}"
+"Move thread":
+  en: "Move thread"
+  zh: "移动会话"
+"Machine to continue on":
+  en: "Machine to continue on"
+  zh: "要继续使用的机器"
+"This machine has no linked machines.":
+  en: "This machine has no linked machines."
+  zh: "这台机器没有已关联的机器。"
+"Move to group":
+  en: "Move to group"
+  zh: "移动到分组"
+"The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.":
+  en: "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only."
+  zh: "会话会连同对话和代码一起移动，包括尚未推送的提交和未提交的更改。此副本将变为只读。"
+"Settle":
+  en: "Settle"
+  zh: "搞定"
+"Preview image":
+  en: "Preview image"
+  zh: "预览图片"
+"Snooze thread":
+  en: "Snooze thread"
+  zh: "稍后处理"
+"Un-settle":
+  en: "Un-settle"
+  zh: "取消搞定"
+"No favorites yet":
+  en: "No favorites yet"
+  zh: "暂无收藏"
+"No models found":
+  en: "No models found"
+  zh: "未找到模型"

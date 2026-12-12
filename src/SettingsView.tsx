@@ -1879,6 +1879,7 @@ export function SettingsView(props: {
   onBrowserSettingsChange: (patch: Partial<BrowserSettings>) => void;
   onDeleteArchivedThreads: () => void;
   onOpenSection: (id: string) => void;
+  onSectionChange?: (id: string) => void;
   initialSection?: string;
 }) {
   const section = signal(props.initialSection ?? "appearance");
@@ -1891,6 +1892,16 @@ export function SettingsView(props: {
   effect(() => {
     const s = props.initialSection;
     if (s) section.set(s);
+  });
+  // Mirror the visible section up so the app's back/forward history can
+  // record settings-page locations (guarded against the echo above).
+  let lastSentSection = section();
+  effect(() => {
+    const s = section();
+    if (s !== lastSentSection) {
+      lastSentSection = s;
+      props.onSectionChange?.(s);
+    }
   });
   const loginFor = signal<ProviderInstance | null>(null);
   const installFor = signal<ProviderInstance | null>(null);
