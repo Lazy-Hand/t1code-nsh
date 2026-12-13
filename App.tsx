@@ -1,5 +1,5 @@
 import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, token, View } from "nsh";
-import { Button, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
+import { Button, Checkbox, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
 import { Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
 import {
@@ -11,6 +11,8 @@ import {
   errorText,
   promptOpenCodeStreaming,
   applyServeConfig,
+  providerVersionAdvisory,
+  probeCurrentBranch,
   withPiProvider,
   withReplayProvider,
   withStdioProviders,
@@ -21,6 +23,9 @@ import {
   type ModelCatalog,
   isServerV2,
   steerOpenCode,
+  steerPi,
+  steerCodex,
+  steerClaude,
   replyPermission,
   setPermissionMode,
   stopGeneration,
@@ -41,6 +46,7 @@ import {
   buildPrPrompt,
   createGhPr,
   generateTextWithModel,
+  generateTextWithSelection,
   gitCommitFiles,
   gitCommitsAhead,
   gitDiffForPaths,
@@ -60,6 +66,10 @@ import {
   nextScheduledRunAt,
   orderThreadsForJump,
   probeLocalSimulators,
+  probeAvailableEditors,
+  brokenVersionDetail,
+  providerCompatibilityAdvisory,
+  EDITOR_DEFINITIONS,
   setKeepAwake,
   openInEditor,
   speakText,
@@ -71,7 +81,7 @@ import {
 import {
   DEFAULT_BOT_MAX_MEMORY_BYTES,
   botWorkspaceDir,
-  buildBotContextBlock,
+  planBotDelivery,
   buildConsolidationPrompt,
   defaultMemoryReadme,
   defaultMemoryTemplate,
@@ -80,18 +90,25 @@ import {
   readBotFiles,
   uniqueBotSlug,
   writeBotFiles,
+  botsLoaded,
+  flashSettingsToast,
   type BotTemplateId,
 } from "./src/bots";
+import { foldSearchQuery, foldInPlace, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
 import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, threadPendingApproval, type Message, type Project, type Thread } from "./src/data";
 import {
   DetailsCard,
   resolveThreadDetailsCardMode,
   RightColumn,
   THREAD_DETAILS_CARD_GAP,
-  THREAD_DETAILS_CARD_WIDTH,
   type RightTab,
 } from "./src/RightPanel";
-import { resolveThreadDetailsVisibility } from "./src/threadDetailsItems";
+import {
+  isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsVisibility,
+  setThreadDetailsItem,
+  THREAD_DETAILS_ITEMS,
+} from "./src/threadDetailsItems";
 import {
   BrowserMiniPlayer,
   openSeparateBrowserWindow,
@@ -106,6 +123,7 @@ import {
   DEFAULT_MODEL_PREFS,
   loadGeneralSettings,
   saveGeneralSettings,
+  LAST_EDITOR_STORAGE_KEY,
   loadProviderInstances,
   loadProviderProbes,
   loadUsageSources,
@@ -116,8 +134,10 @@ import {
   saveTextGenerators,
   DEFAULT_PROVIDER_INSTANCES,
   type ProviderInstance,
+  type CachedProviderProbe,
   loadModelPrefs,
   loadPersisted,
+  shouldAutoSettleThread,
   loadThreadPanelVisibility,
   saveModelPrefs,
   savePersisted,
@@ -167,14 +187,14 @@ import {
   saveBots,
   saveDeviceHosts,
   saveEnvironments,
-  saveUserProjects,
+  saveUserProjects, loadProjectOverrides, saveProjectOverrides,
   saveLabsSettings,
   saveSecretProviders,
   saveScheduledTasks,
   saveSnapShotSettings,
   saveSourceControlSettings,
   saveWorktreeSettings,
-  type ProjectAction,
+  type ProjectAction, type ProjectOverride, type ProjectOverridesMap,
   type ProjectDefaults,
   type ProjectSettingsMap,
   type SourceControlSettings,
@@ -197,7 +217,11 @@ import {
   type SnapShotSettings,
   type WorktreeSettings,
 } from "./src/persistence";
-import { TerminalPane } from "./src/TerminalPane";
+import {
+  killTerminalSession,
+  panelTerminalSessionKey,
+  TerminalPane,
+} from "./src/TerminalPane";
 import { SettingsView } from "./src/SettingsView";
 import {
   languageSetting,
@@ -218,7 +242,13 @@ import {
   HTML_PREVIEW_WIDTH_PX,
   type AppearanceSettings,
 } from "./src/theme";
-import { loadGitDiff, loadProjectFiles, loadFilePreview } from "./src/workspace";
+import {
+  countPatchLines,
+  loadBranchDiffResult,
+  loadGitDiffResult,
+  loadProjectFiles,
+  loadFilePreview,
+} from "./src/workspace";
 
 /** Tiny generated WAV beep for sound-mode notifications. */
 function makeBeepWav(): Uint8Array {
@@ -278,13 +308,8 @@ function App() {
   const providerInstances = signal<ProviderInstance[]>([
     ...DEFAULT_PROVIDER_INSTANCES,
   ]);
-  const providerProbes = signal<
-    Record<
-      string,
-      { path: string | null; version: string | null; authenticated: boolean | null; authDetail: string | null; at: number }
-    >
-  >({});
-  const usageSources = signal<{ id: string; kind: "relay" | "http"; name: string; url: string }[]>([]);
+  const providerProbes = signal<Record<string, CachedProviderProbe>>({});
+  const usageSources = signal<UsageSource[]>([]);
   const textGenerators = signal<Record<string, TextGeneratorEntry>>({});
   const applyProviderServe = (list: ProviderInstance[]) => {
     const oc = list.find((i) => i.id === "opencode");
@@ -408,6 +433,31 @@ function App() {
     }
     threadConfirmTarget.set({ kind: "delete", id: threadId });
   };
+  // Original ProjectSettingsPanel Danger row: always confirm (planProjectRemoval).
+  const requestRemoveProject = (projectId: string) => {
+    threadConfirmTarget.set({ kind: "remove-project", id: projectId });
+  };
+  const doRemoveProject = (projectId: string) => {
+    for (const t of threads().filter((x) => x.projectId === projectId)) {
+      deleteThread(t.id);
+    }
+    updateProjectOverride(projectId, { removed: true });
+    const ps = { ...projectSettings() };
+    if (projectId in ps) {
+      delete ps[projectId];
+      projectSettings.set(ps);
+      void saveProjectSettings(ps);
+    }
+    if (settingsScopeProject() === projectId) settingsScopeProject.set("");
+  };
+  const removeProjectConfirm = (projectId: string) => {
+    const proj = allProjects().find((p) => p.id === projectId);
+    return {
+      label: proj?.name ?? projectId,
+      path: proj?.path ?? "",
+      count: threads().filter((x) => x.projectId === projectId).length,
+    };
+  };
   const requestTogglePinThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
     if (thread?.pinned && general().confirmThreadUnpin) {
@@ -437,7 +487,9 @@ function App() {
   };
   const archiveThread = (threadId: string) => {
     const next = threads().map((t) =>
-      t.id === threadId ? { ...t, archived: true, status: "idle" as const } : t,
+      t.id === threadId
+        ? { ...t, archived: true, archivedAt: Date.now(), status: "idle" as const }
+        : t,
     );
     threads.set(next);
     if (selectedId() === threadId) {
@@ -447,7 +499,9 @@ function App() {
   };
   const unarchiveThread = (threadId: string) => {
     threads.set(
-      threads().map((t) => (t.id === threadId ? { ...t, archived: false } : t)),
+      threads().map((t) =>
+        t.id === threadId ? { ...t, archived: false, archivedAt: undefined } : t,
+      ),
     );
   };
   const deleteThread = (threadId: string) => {
@@ -494,6 +548,21 @@ function App() {
     threads.set(threads().map((t) => (t.id === threadId ? { ...t, title } : t)));
   };
   const sidebarOpen = signal(true);
+  const sidebarStateLoaded = signal(false);
+  const sidebarWidth = signal(256);
+  const sidebarMinWidth = () =>
+    Math.max(208, Math.round(13 * appearance().interfaceSize));
+  const persistSidebarWidth = (w: number) => {
+    sidebarWidth.set(w);
+    void Storage.setItem("t1code-nsh.sidebar-width.v1", String(Math.round(w)));
+  };
+  effect(() => {
+    if (!sidebarStateLoaded()) return;
+    void Storage.setItem(
+      "t1code-nsh.sidebar-open.v1",
+      sidebarOpen() ? "true" : "false",
+    );
+  });
   const settingsSection = signal("appearance");
   const openSettingsAt = (section: string) => {
     settingsSection.set(section);
@@ -533,12 +602,58 @@ function App() {
     ]);
     selectedId.set(id);
   };
+  const textGenTitleFor = (threadId: string) => {
+    const t = threads().find((x) => x.id === threadId);
+    if (!t) return null;
+    const envId = workspaceEnvForProject(t.projectId)?.id;
+    const td = effectiveThreadDefaults(envId, threadDefaults(), envSettings());
+    const sel = td.textGenerationModel;
+    if (!sel) return null;
+    const entry = scopedTextGenerators()[sel.providerID];
+    return entry && entry.enabled ? { sel, td } : null;
+  };
+  const generateThreadTitle = async (
+    threadId: string,
+    firstUserText: string,
+  ): Promise<string | null> => {
+    const hit = textGenTitleFor(threadId);
+    if (!hit) return null;
+    const t = threads().find((x) => x.id === threadId);
+    const proj = t ? allProjects().find((p) => p.id === t.projectId) : undefined;
+    const prompt = [
+      "Write a short title for a coding thread. Reply with the title only, no quotes.",
+      hit.td.titleInstructions ? "Instructions: " + hit.td.titleInstructions : "",
+      firstUserText.slice(0, 2000),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    try {
+      const out = await generateTextWithSelection({
+        selection: hit.sel,
+        generators: scopedTextGenerators(),
+        workspace: proj?.path ?? "",
+        prompt,
+      });
+      const title = out.split("\n")[0].trim().replace(/^"+|"+$/g, "");
+      return title || null;
+    } catch {
+      return null;
+    }
+  };
   const regenerateThreadTitle = (threadId: string) => {
     const t = threads().find((x) => x.id === threadId);
     const firstUser = t?.messages.find((m) => m.role === "user");
     if (!t || !firstUser) return;
     const title = deriveThreadTitle(firstUser.text);
     threads.set(threads().map((x) => (x.id === threadId ? { ...x, title } : x)));
+    if (textGenTitleFor(threadId)) {
+      void generateThreadTitle(threadId, firstUser.text).then((generated) => {
+        if (!generated) return;
+        threads.set(
+          threads().map((x) => (x.id === threadId ? { ...x, title: generated } : x)),
+        );
+      });
+    }
   };
   const discardThreadDraft = (threadId: string) => {
     drafts.set({ ...drafts(), [threadId]: "" });
@@ -591,6 +706,7 @@ function App() {
     const envId = workspaceEnvForProject(selected().projectId)?.id;
     return (
       effectiveSourceControl(envId, sourceControlSettings(), envSettings()).writerModel ??
+      effectiveThreadDefaults(envId, threadDefaults(), envSettings()).textGenerationModel ??
       modelPrefs().models[selected().id] ??
       projectDefaultsFor(selected().id)?.model ??
       effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
@@ -601,9 +717,28 @@ function App() {
     const summary = await gitStatusSummary(lastRootDir).catch(() => null);
     gitStatus.set(summary);
     try {
-      diffText.set(await loadGitDiff(lastRootDir, lastWorkspaceEnv));
+      const result = await loadGitDiffResult(lastRootDir, lastWorkspaceEnv);
+      diffText.set(result.patch);
+      diffTruncated.set(result.truncated);
+      diffTotals.set({ additions: result.additions, deletions: result.deletions });
+      branchDiffText.set(null);
       diffNote.set(`git diff HEAD — ${selected().projectId}`);
     } catch {}
+  };
+  const loadBranchDiff = () => {
+    if (branchDiffText() !== null || branchDiffLoading()) return;
+    if (!lastRootDir) return;
+    branchDiffLoading.set(true);
+    void loadBranchDiffResult(lastRootDir, lastWorkspaceEnv)
+      .then((result) => {
+        branchDiffText.set(result.patch);
+        branchDiffTruncated.set(result.truncated);
+        branchDiffTotals.set({ additions: result.additions, deletions: result.deletions });
+      })
+      .catch(() => {
+        branchDiffText.set("");
+      })
+      .finally(() => branchDiffLoading.set(false));
   };
   /** Run a git operation with busy state + agentNote result; always refreshes. */
   const runGitBusy = async (fn: () => Promise<string>) => {
@@ -632,8 +767,9 @@ function App() {
           ? readPrTemplate(cwd)
           : Promise.resolve(null),
       ]);
-      const generated = await generateTextWithModel({
-        model: generationModelFor(),
+      const generated = await generateTextWithSelection({
+        selection: generationModelFor(),
+        generators: scopedTextGenerators(),
         workspace: cwd,
         prompt: buildPrPrompt({
           styleMode: sc.writingStyleMode,
@@ -709,8 +845,9 @@ function App() {
           gitDiffForPaths(cwd, commitSelected()),
         ]);
         message = (
-          await generateTextWithModel({
-            model: generationModelFor(),
+          await generateTextWithSelection({
+            selection: generationModelFor(),
+            generators: scopedTextGenerators(),
             workspace: cwd,
             prompt: buildCommitPrompt({
               styleMode: sc.writingStyleMode,
@@ -773,8 +910,9 @@ function App() {
           userText: firstText,
         });
         if (prompt) {
-          const generated = await generateTextWithModel({
-            model: generationModelFor(),
+          const generated = await generateTextWithSelection({
+            selection: generationModelFor(),
+            generators: scopedTextGenerators(),
             workspace: proj.path,
             prompt,
           });
@@ -1155,10 +1293,38 @@ function App() {
     snoozeDialogThread.set(null);
   };
   const bots = signal<BotRecord[]>([]);
+  // Bot context delivery hashes (original BotContextService cache in
+  // miniature): direct/mentioned persona is re-sent only on change.
+  const botTurnDelivered = new Map<string, string>();
+  const botMentionDelivered = new Map<string, string>();
   const secretProviders = signal<SecretProviderEntry[]>([]);
   const deviceHosts = signal<DeviceHostsState>({ ssh: [], eas: [], simlock: [] });
   const environments = signal<EnvironmentRecord[]>([]);
   const userProjects = signal<UserProjectRecord[]>([]);
+  const projectOverrides = signal<ProjectOverridesMap>({});
+  const updateProjectOverride = (projectId: string, patch: Partial<ProjectOverride>) => {
+    const next = {
+      ...projectOverrides(),
+      [projectId]: { ...(projectOverrides()[projectId] ?? {}), ...patch },
+    };
+    projectOverrides.set(next);
+    void saveProjectOverrides(next);
+  };
+  const providerUpdateList = (): { name: string; latestVersion: string }[] => {
+    if (!threadDefaults().checkProviderUpdates) return [];
+    const probes = providerProbes();
+    const out: { name: string; latestVersion: string }[] = [];
+    for (const inst of providerInstances()) {
+      const adv = providerVersionAdvisory(inst, probes[inst.driver]);
+      if (adv) out.push({ name: inst.displayName, latestVersion: adv.latestVersion });
+    }
+    return out;
+  };
+  const renameProject = (projectId: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    updateProjectOverride(projectId, { name: trimmed });
+  };
   const envSettings = signal<EnvironmentSettingsMap>({});
   const peerLinks = signal<Record<string, PeerLinkRecord[]>>({});
   const settingsScopeEnv = signal<string>("all");
@@ -1182,9 +1348,31 @@ function App() {
         .join("") || "B",
     badgeColor: "#0284c7",
   });
+  const withProjectOverrides = (list: Project[]): Project[] => {
+    const ov = projectOverrides();
+    const merged: Project[] = [];
+    for (const p of list) {
+      const o = ov[p.id];
+      if (o?.removed) continue;
+      if (!o) {
+        merged.push(p);
+        continue;
+      }
+      merged.push({
+        ...p,
+        ...(o.name ? { name: o.name, initials: userProjectInitials(o.name) } : {}),
+        ...(o.pinned ? { pinned: true } : {}),
+        ...(o.archived ? { archived: true } : {}),
+        ...("icon" in o ? { icon: o.icon } : {}),
+      });
+    }
+    // Original: pinned projects come first in project pickers.
+    return [...merged.filter((p) => p.pinned), ...merged.filter((p) => !p.pinned)];
+  };
+  const mergedSettingsProjects = (): Project[] =>
+    withProjectOverrides([...projects, ...userProjects().map(userProjectOf)]);
   const allProjects = (): Project[] => [
-    ...projects,
-    ...userProjects().map(userProjectOf),
+    ...mergedSettingsProjects(),
     ...bots().map(botProjectOf),
   ];
   for (let i = 1; i <= 9; i++) {
@@ -1223,6 +1411,17 @@ function App() {
     if (settingsOpen()) settingsOpen.set(false);
     else if (columnOpen()) setColumnOpen(false);
   });
+  keymap.bind(
+    "escape",
+    () => {
+      if (paletteOpen()) paletteOpen.set(false);
+      else if (settingsOpen()) settingsOpen.set(false);
+      else if (activeStreams.has(selectedId())) {
+        void stopGeneration(selectedId(), workspaceEnvForProject(selected().projectId));
+      }
+    },
+    { when: "always" },
+  );
   keymap.bind("mod+[", () => navGo(-1));
   keymap.bind("mod+]", () => navGo(1));
   keymap.bind("mod+p", () => {
@@ -1236,9 +1435,53 @@ function App() {
       paletteSel.set(0);
     }
   });
+  // Remaining default keybindings (original DEFAULT_KEYBINDINGS subset
+  // wired to existing NSH surfaces; see docs/PLAN.md M30 for the rest).
+  const cycleThreadByKey = (delta: number) => {
+    const list = threads().filter((t) => !t.archived);
+    if (!list.length) return;
+    const idx = list.findIndex((t) => t.id === selectedId());
+    const next = list[(idx + delta + list.length) % list.length];
+    if (next) selectThread(next.id);
+  };
+  keymap.bind("mod+shift+b", () => toggleDetails());
+  keymap.bind("mod+alt+b", () => setColumnOpen(!columnOpen()));
+  keymap.bind("mod+t", () => {
+    openRightTab("terminal");
+    setColumnOpen(true);
+  });
+  keymap.bind("mod+n", () => newThread());
+  keymap.bind("mod+shift+o", () => newThread());
+  keymap.bind("mod+shift+[", () => cycleThreadByKey(-1));
+  keymap.bind("mod+shift+]", () => cycleThreadByKey(1));
+  keymap.bind("mod+shift+s", () => {
+    const s = selected();
+    setThreadSettled(s.id, s.settled !== true);
+  });
+  keymap.bind("mod+shift+p", () => togglePinThread(selected().id));
+  keymap.bind("mod+z", () => {
+    const t = selected();
+    if (activeStreams.has(t.id)) return;
+    const lastUser = [...t.messages].reverse().find((m) => m.role === "user");
+    if (lastUser) undoTurn(t.id, lastUser.id);
+  });
+  keymap.bind("mod+o", () => {
+    const def = preferredEditorDef();
+    const path =
+      selected().workspacePath ??
+      allProjects().find((p) => p.id === selected().projectId)?.path ??
+      "";
+    if (def && path) void openInEditor(def.app, path);
+  });
+  keymap.bind("mod+alt+shift+a", () => {
+    const order = ["system", "light", "dark"] as const;
+    const next = order[(order.indexOf(appearance().mode) + 1) % order.length];
+    appearance.set({ ...appearance(), mode: next });
+  });
+
   const requestedPreview = signal<{ seq: number; url: string } | null>(null);
   let previewReqSeq = 0;
-  const actionRun = signal<{ name: string; command: string; cwd: string } | null>(null);
+  const actionRun = signal<{ name: string; command: string; cwd: string; id: string } | null>(null);
   const runProjectAction = (projectId: string, action: ProjectAction) => {
     if (!action.command.trim()) return;
     const cwd = allProjects().find((p) => p.id === projectId)?.path ?? "";
@@ -1247,6 +1490,7 @@ function App() {
       name: action.name || action.command,
       command: action.command,
       cwd,
+      id: "action-" + Date.now(),
     });
     if (action.autoOpenPreview && action.previewUrl?.trim()) {
       requestedPreview.set({ seq: ++previewReqSeq, url: action.previewUrl.trim() });
@@ -1344,6 +1588,17 @@ function App() {
       requestTerminalClose(() => closeRightTab(tab, true));
       return;
     }
+    if (tab === "terminal") {
+      void killTerminalSession(
+        panelTerminalSessionKey(
+          selected().workspacePath ??
+            (selected().projectId
+              ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "")
+              : ""),
+          workspaceEnvForProject(selected().projectId)?.id,
+        ),
+      );
+    }
     const remaining = openRightTabs().filter((x) => x !== tab);
     openRightTabs.set(remaining);
     if (surfaceTab() === tab) {
@@ -1377,8 +1632,26 @@ function App() {
     detailsVisibility.set(map);
   };
   // Canvas height excludes the 52px thread header inside ThreadView.
+  const detailsCardWidth = () => Math.round(17.5 * appearance().interfaceSize);
   const detailsCardMode = () =>
-    resolveThreadDetailsCardMode(canvasSize().width, canvasSize().height - 52);
+    resolveThreadDetailsCardMode(
+      canvasSize().width,
+      canvasSize().height - 52,
+      detailsCardWidth(),
+    );
+  const detailsCardMaxHeight = () => {
+    const canvasHeight = canvasSize().height - 52;
+    if (canvasHeight <= 0) return 0;
+    const topInset = threadFindOpen() ? 36 + THREAD_DETAILS_CARD_GAP : 0;
+    return Math.max(
+      0,
+      canvasHeight - THREAD_DETAILS_CARD_GAP - topInset - THREAD_DETAILS_CARD_GAP,
+    );
+  };
+  const setThreadEnvMode = (mode: "local" | "worktree") => {
+    const id = selectedId();
+    threads.set(threads().map((t) => (t.id === id ? { ...t, envMode: mode } : t)));
+  };
   const detailsCardOpen = () => {
     const vis = detailsVisFor(selectedId());
     return detailsCardMode() === "inline" ? vis.inlineOpen : vis.popoverOpen;
@@ -1411,14 +1684,11 @@ function App() {
       position: "absolute",
       top: 52 + THREAD_DETAILS_CARD_GAP + topInset,
       right: THREAD_DETAILS_CARD_GAP,
-      width: THREAD_DETAILS_CARD_WIDTH,
+      width: detailsCardWidth(),
       zIndex: 20,
     };
     if (canvasHeight > 0) {
-      style.maxHeight = Math.max(
-        0,
-        canvasHeight - THREAD_DETAILS_CARD_GAP - topInset - THREAD_DETAILS_CARD_GAP,
-      );
+      style.maxHeight = detailsCardMaxHeight();
     }
     return style;
   };
@@ -1443,6 +1713,16 @@ function App() {
   });
   const bottomTerminalOpen = signal(false);
   const lastUsageByThread = signal<Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>>({});
+  const availableEditors = signal<string[] | undefined>(undefined);
+  const lastEditorId = signal<string | null>(null);
+  const preferredEditorDef = () => {
+    const avail = availableEditors() ?? [];
+    const stored = lastEditorId();
+    if (stored && avail.includes(stored)) {
+      return EDITOR_DEFINITIONS.find((d) => d.id === stored) ?? null;
+    }
+    return EDITOR_DEFINITIONS.find((d) => avail.includes(d.id)) ?? null;
+  };
   const settingsOpen = signal(false);
   // Record navigation locations (thread switches, settings open/page
   // changes) unless navGo is replaying one.
@@ -1494,7 +1774,7 @@ function App() {
   const paletteOpen = signal(false);
   const botDeleteTarget = signal<string | null>(null);
   const threadConfirmTarget = signal<{
-    kind: "delete" | "archive" | "unpin" | "terminal-close";
+    kind: "delete" | "archive" | "unpin" | "terminal-close" | "remove-project";
     id: string;
     proceed?: () => void;
   } | null>(null);
@@ -1548,6 +1828,12 @@ function App() {
   const filesNote = signal("Demo file tree (loading real files…)");
   const diffText = signal(demoPatch);
   const diffNote = signal("Demo patch (loading git diff…)");
+  const diffTruncated = signal(false);
+  const diffTotals = signal(countPatchLines(demoPatch));
+  const branchDiffText = signal<string | null>(null);
+  const branchDiffTruncated = signal(false);
+  const branchDiffTotals = signal({ additions: 0, deletions: 0 });
+  const branchDiffLoading = signal(false);
 
   // Milestone 4: load persisted threads once, then save on every change.
   // `persistenceReady` guards the race where the save effect would
@@ -1561,6 +1847,11 @@ function App() {
     languageSetting.set(lang);
     applyLanguageSetting(lang);
     general.set(await loadGeneralSettings());
+    try {
+      const lastEditor = await Storage.getItem(LAST_EDITOR_STORAGE_KEY);
+      if (lastEditor) lastEditorId.set(lastEditor);
+    } catch {}
+    void probeAvailableEditors().then((ids) => availableEditors.set(ids));
     const loadedProviders = await loadProviderInstances();
     providerInstances.set(loadedProviders);
     providerProbes.set(await loadProviderProbes());
@@ -1592,10 +1883,12 @@ function App() {
         b.workspaceRoot ? b : { ...b, workspaceRoot: botWorkspaceDir(b.slug) },
       ),
     );
+    botsLoaded.set(true);
     secretProviders.set(await loadSecretProviders());
     deviceHosts.set(await loadDeviceHosts());
     environments.set(await loadEnvironments());
     userProjects.set(await loadUserProjects());
+    projectOverrides.set(await loadProjectOverrides());
     envSettings.set(await loadEnvironmentSettings());
     peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
@@ -1610,6 +1903,16 @@ function App() {
         collapsedGroups.set(parsed.filter((x): x is string => typeof x === "string"));
       }
     } catch {}
+    try {
+      const rawWidth = await Storage.getItem("t1code-nsh.sidebar-width.v1");
+      const w = rawWidth ? parseInt(rawWidth, 10) : NaN;
+      if (Number.isFinite(w)) {
+        sidebarWidth.set(Math.max(208, w));
+      }
+      const rawOpen = await Storage.getItem("t1code-nsh.sidebar-open.v1");
+      if (rawOpen === "false") sidebarOpen.set(false);
+    } catch {}
+    sidebarStateLoaded.set(true);
     // Startup auto-pull for projects that opted in (original runs at
     // startup and on the fetch interval; NSH: startup only).
     for (const proj of projects) {
@@ -1655,6 +1958,31 @@ function App() {
       threads.set(threads().map((t) => (t.status === "running" ? { ...t, status: "idle" as const } : t)));
     }
     persistenceReady = true;
+    // Auto-settle sweep (original ThreadSettlementService): persisted
+    // threads idle beyond sidebarAutoSettleAfterDays settle on load.
+    // Demo seeds never reach this branch (saved is null for them).
+    if (saved) {
+      const tdNow = threadDefaults();
+      const days = tdNow.sidebarAutoSettleAfterDays;
+      if (days !== null) {
+        const nowMs = Date.now();
+        threads.set(
+          threads().map((t) =>
+            shouldAutoSettleThread({
+              thread: t,
+              nowMs,
+              afterDays: days,
+              keepPullRequests: tdNow.sidebarAutoSettleKeepPullRequests,
+              hasPullRequest: false,
+              isRunning: t.status === "running",
+              hasQueued: false,
+            })
+              ? { ...t, settled: true }
+              : t,
+          ),
+        );
+      }
+    }
     processSnoozeWakes();
   })();
   effect(() => {
@@ -1764,16 +2092,19 @@ function App() {
     lastWorkspaceEnv = wsEnv;
     void (async () => {
       try {
-        const [list, diff, summary] = await Promise.all([
+        const [list, diffResult, summary] = await Promise.all([
           loadProjectFiles(rootDir, 2, 200, wsEnv),
-          loadGitDiff(rootDir, wsEnv),
+          loadGitDiffResult(rootDir, wsEnv),
           gitStatusSummary(rootDir),
         ]);
         if (token !== loadToken) return;
         files.set(list.length ? list : ["(empty directory)"]);
         previewFile.set(null);
         filesNote.set(`${project.name} — ${rootDir}`);
-        diffText.set(diff);
+        diffText.set(diffResult.patch);
+        diffTruncated.set(diffResult.truncated);
+        diffTotals.set({ additions: diffResult.additions, deletions: diffResult.deletions });
+        branchDiffText.set(null);
         diffNote.set(`git diff HEAD — ${project.name}`);
         gitStatus.set(summary);
       } catch (e) {
@@ -1782,6 +2113,9 @@ function App() {
         previewFile.set(null);
         filesNote.set(`Demo file tree — real read failed (${errorText(e)})`);
         diffText.set(demoPatch);
+        diffTruncated.set(false);
+        diffTotals.set(countPatchLines(demoPatch));
+        branchDiffText.set(null);
         diffNote.set(`Demo patch — git diff failed (${errorText(e)})`);
         gitStatus.set(null);
       }
@@ -2076,6 +2410,16 @@ function App() {
         threads.set(
           threads().map((x) => (x.id === threadId ? { ...x, title: derived } : x)),
         );
+        if (textGenTitleFor(threadId)) {
+          void generateThreadTitle(threadId, text).then((generated) => {
+            if (!generated) return;
+            threads.set(
+              threads().map((x) =>
+                x.id === threadId && x.title === derived ? { ...x, title: generated } : x,
+              ),
+            );
+          });
+        }
       }
     };
     const landAssistant = (
@@ -2171,6 +2515,7 @@ function App() {
             ? t("%{name} · connected", { name: stdioLabel })
             : t("OpenCode · connected"),
       );
+      let botDeliveryRollback: (() => void) | null = null;
       try {
         const tdForEnv = effectiveThreadDefaults(
           workspaceEnvForProject(threads().find((t) => t.id === threadId)?.projectId ?? "")?.id,
@@ -2181,8 +2526,36 @@ function App() {
         const botRecordForThread = botSlugForThread
           ? bots().find((b) => b.slug === botSlugForThread)
           : undefined;
-        const promptText = botRecordForThread
-          ? buildBotContextBlock(botRecordForThread) + "\n\n" + text
+        const prevMentionHashes: Record<string, string> = {};
+        for (const [key, value] of botMentionDelivered) {
+          if (key.startsWith(threadId + ":")) {
+            prevMentionHashes[key.slice(threadId.length + 1)] = value;
+          }
+        }
+        const prevTurnHash = botTurnDelivered.get(threadId) ?? null;
+        const deliveryPlan = planBotDelivery({
+          turnBot: botRecordForThread ?? null,
+          text,
+          bots: bots(),
+          deliveredTurnHash: prevTurnHash,
+          deliveredMentionHashes: prevMentionHashes,
+          currentProjectId: threads().find((t) => t.id === threadId)?.projectId ?? "",
+        });
+        botTurnDelivered.set(threadId, deliveryPlan.turnHash ?? "");
+        for (const [slug, hash] of Object.entries(deliveryPlan.mentionHashes)) {
+          botMentionDelivered.set(threadId + ":" + slug, hash);
+        }
+        botDeliveryRollback = () => {
+          botTurnDelivered.set(threadId, prevTurnHash ?? "");
+          for (const key of [...botMentionDelivered.keys()]) {
+            if (key.startsWith(threadId + ":")) botMentionDelivered.delete(key);
+          }
+          for (const [slug, hash] of Object.entries(prevMentionHashes)) {
+            botMentionDelivered.set(threadId + ":" + slug, hash);
+          }
+        };
+        const promptText = deliveryPlan.context
+          ? deliveryPlan.context + String.fromCharCode(10, 10) + text
           : text;
         const reply = await promptOpenCodeStreaming(threadId, title, promptText, {
           onText: (full) => {
@@ -2201,6 +2574,9 @@ function App() {
           },
           onUsage: (usage) => {
             lastUsageByThread.set({ ...lastUsageByThread(), [threadId]: usage });
+            threads.set(
+              threads().map((t) => (t.id === threadId ? { ...t, lastUsage: usage } : t)),
+            );
           },
           onReasoning: (full) => {
             if (!reasoningId) {
@@ -2293,6 +2669,7 @@ function App() {
         landAssistant(reply || "(empty response)");
         autoTitle();
       } catch (e) {
+        botDeliveryRollback?.();
         turnFailed = true;
         turnError = errorText(e);
         finalizeReasoning();
@@ -2326,6 +2703,25 @@ function App() {
   };
 
   /** Dispatch a composer send: start a turn, steer the running one, or queue it. */
+  // Broken provider versions refuse new turns (original
+  // brokenRuntimeError at session open); queued follow-ups to a
+  // running turn are unaffected.
+  const brokenProviderBlock = (): string | null => {
+    const sel = modelPrefs().models[selectedId()];
+    if (!sel) return null;
+    const inst =
+      providerInstances().find((i) => i.id === sel.providerID || i.driver === sel.providerID) ??
+      (sel.providerID.startsWith("acp:")
+        ? providerInstances().find(
+            (i) => i.driver === "acpRegistry" && i.agentId === sel.providerID.slice(4),
+          )
+        : undefined);
+    if (!inst) return null;
+    const pr = providerProbes()[inst.id + "|" + inst.executable];
+    if (!pr?.version) return null;
+    const advisory = providerCompatibilityAdvisory(inst.driver, pr.version, pr.latestVersion ?? null, null);
+    return brokenVersionDetail({ name: inst.displayName, version: pr.version, advisory }) ?? null;
+  };
   const send = (text: string, flip = false) => {
     const threadId = selectedId();
     const atts = attachmentsByThread()[threadId] ?? [];
@@ -2335,6 +2731,11 @@ function App() {
       }
     };
     if (!activeStreams.has(threadId)) {
+      const block = brokenProviderBlock();
+      if (block) {
+        agentNote.set(block);
+        return;
+      }
       clearAtts();
       startTurn(threadId, text, atts);
       return;
@@ -2374,15 +2775,11 @@ function App() {
     clearAtts();
     const steerModel = modelPrefs().models[threadId] ?? null;
     const steerPid = steerModel?.providerID;
-    if (
-      steerPid === "claudeAgent" ||
-      steerPid === "codex" ||
-      isAcpProviderID(steerPid)
-    ) {
-      // Stdio transports run one turn at a time per session: hold the
-      // follow-up as a queued chip until the running turn drains it.
+    if (isAcpProviderID(steerPid)) {
+      // ACP has no steer primitive: hold the follow-up as a queued
+      // chip until the running turn drains it.
       const item: QueuedMessage = {
-        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
         text,
         attachments: atts,
       };
@@ -2392,46 +2789,54 @@ function App() {
       });
       return;
     }
-    if (steerPid === "replay" || steerPid === "pi" || !isServerV2()) {
+    const isStdioSteer =
+      steerPid === "pi" || steerPid === "codex" || steerPid === "claudeAgent";
+    if (steerPid === "replay" || (!isStdioSteer && !isServerV2())) {
       // Legacy concurrent-loop steer (replay provider / v1 transport).
       startTurn(threadId, text, atts);
       return;
     }
-    // True steer (v2): the user row lands now and the running stream
-    // loop stays open until the server sights the steer prompt. If the
-    // steer POST fails, the row is replaced by a queued chip.
+    // True steer (OpenCode v2 / pi / codex / claude): the user row
+    // lands now and the running stream loop stays open. If the steer
+    // fails, the row is replaced by a queued chip.
     const steerMsgId = appendToThread(threadId, "user", text, "running");
     const steerTitle =
       threads().find((x) => x.id === threadId)?.title ?? "";
-    void steerOpenCode(threadId, steerTitle, text, {
-        attachments: atts,
-        env: workspaceEnvForProject(
-          threads().find((t) => t.id === threadId)?.projectId ?? "",
+    const steerPromise: Promise<boolean> =
+      steerPid === "pi"
+        ? Promise.resolve(steerPi(threadId, text, atts))
+        : steerPid === "codex"
+          ? steerCodex(threadId, text, atts)
+          : steerPid === "claudeAgent"
+            ? Promise.resolve(steerClaude(threadId, text, atts))
+            : steerOpenCode(threadId, steerTitle, text, {
+                attachments: atts,
+                env: workspaceEnvForProject(
+                  threads().find((t) => t.id === threadId)?.projectId ?? "",
+                ),
+              });
+    void steerPromise.then((ok) => {
+      if (ok) return;
+      threads.set(
+        threads().map((x) =>
+          x.id !== threadId
+            ? x
+            : {
+                ...x,
+                messages: x.messages.filter((m) => m.id !== steerMsgId),
+              },
         ),
-      }).then(
-      (ok) => {
-        if (ok) return;
-        threads.set(
-          threads().map((x) =>
-            x.id !== threadId
-              ? x
-              : {
-                  ...x,
-                  messages: x.messages.filter((m) => m.id !== steerMsgId),
-                },
-          ),
-        );
-        const item: QueuedMessage = {
-          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          text,
-          attachments: atts,
-        };
-        queuedByThread.set({
-          ...queuedByThread(),
-          [threadId]: [...(queuedByThread()[threadId] ?? []), item],
-        });
-      },
-    );
+      );
+      const item: QueuedMessage = {
+        id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
+        text,
+        attachments: atts,
+      };
+      queuedByThread.set({
+        ...queuedByThread(),
+        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+      });
+    });
   };
 
   /** Fork: clone the thread up to (and including) the given message. */
@@ -2498,7 +2903,7 @@ function App() {
     const record: BotRecord = {
       slug,
       title: input.name.trim().slice(0, 128),
-      purpose: input.purpose,
+      purpose: input.purpose.trim(),
       template: input.template,
       workspaceRoot: botWorkspaceDir(slug),
       homeThreadId: null,
@@ -2506,6 +2911,8 @@ function App() {
       memory: defaultMemoryTemplate({ name: input.name.trim(), purpose: input.purpose }),
       memoryFiles: [{ relativePath: "README.md", content: defaultMemoryReadme() }],
       model: input.model,
+      maxSoulBytes: 8192,
+      maxMemoryBytes: 8192,
       createdAt: now,
       updatedAt: now,
     };
@@ -2519,7 +2926,7 @@ function App() {
       const updated: BotRecord = {
         ...b,
         ...(patch.title !== undefined ? { title: patch.title.trim().slice(0, 128) } : {}),
-        ...(patch.purpose !== undefined ? { purpose: patch.purpose } : {}),
+        ...(patch.purpose !== undefined ? { purpose: patch.purpose.trim() } : {}),
         ...(patch.model !== undefined ? { model: patch.model } : {}),
         updatedAt: Date.now(),
       };
@@ -2528,7 +2935,10 @@ function App() {
     });
     setBots(next);
   };
-  const saveBotFiles = (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => {
+  const saveBotFiles = (
+    slug: string,
+    files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"]; purpose?: string },
+  ) => {
     const next = bots().map((b) => {
       if (b.slug !== slug) return b;
       const updated: BotRecord = { ...b, ...files, updatedAt: Date.now() };
@@ -2559,6 +2969,11 @@ function App() {
     if (botEditTarget() === slug) botEditTarget.set(null);
     if (deleteFiles) void deleteBotFiles(bot);
   };
+  effect(() => {
+    if (botsLoaded()) {
+      for (const b of bots()) void refreshBotFromDisk(b.slug);
+    }
+  });
   const setSecretProviders = (next: SecretProviderEntry[]) => {
     secretProviders.set(next);
     void saveSecretProviders(next);
@@ -2873,7 +3288,7 @@ function App() {
       ),
     );
   };
-  const settingsProjects = (): Project[] => [...projects, ...userProjects().map(userProjectOf)];
+  const settingsProjects = (): Project[] => mergedSettingsProjects();
   /** SSH transport target for a project, or undefined for local reads. A
    * deleted environment resolves to a target-less record so reads fail
    * visibly instead of silently falling back to the local filesystem. */
@@ -2910,7 +3325,7 @@ function App() {
         projectId: "bot:" + slug,
         botSlug: slug,
         envMode: "local",
-        title: bot.title + " · Home",
+        title: bot.title,
         status: "idle",
         updatedAt: "now",
         branch: "",
@@ -2970,39 +3385,34 @@ function App() {
     selectedId.set(id);
     send(prompt);
   };
-  const paletteCommands = (): { label: string; hint: string; run: () => void }[] => {
+  type PaletteItem = {
+    label: string;
+    hint: string;
+    icon?: string;
+    ranges?: SearchRange[];
+    run: () => void;
+  };
+  type PaletteGroup = { id: string; label: string; items: PaletteItem[]; start: number };
+  const paletteCoreItems = (): PaletteItem[] => {
     const sel = threads().find((t) => t.id === selectedId());
-    const sectionCmds = [
-      ["Appearance", "appearance"],
-      ["General", "general"],
-      ["Chat", "chat"],
-      ["Diffs", "diffs"],
-      ["Providers", "providers"],
-      ["Bots", "bots"],
-      ["Tools", "tools"],
-      ["Threads", "threads"],
-      ["Browser", "browser"],
-      ["Devices", "devices"],
-      ["Scheduled tasks", "scheduled-tasks"],
-      ["Projects", "projects"],
-      ["Source control", "source-control"],
-      ["Worktrees", "worktrees"],
-      ["Connections", "connections"],
-      ["Access", "access"],
-      ["Secrets", "secrets"],
-      ["Diagnostics", "diagnostics"],
-      ["Maintenance", "maintenance"],
-      ["Labs", "labs"],
-      ["Archived threads", "archived"],
-      ["About", "about"],
-    ] as const;
     return [
-      { label: t("New thread"), hint: "", run: () => newThread() },
-      { label: t("Toggle sidebar"), hint: "mod+b", run: () => sidebarOpen.set(!sidebarOpen()) },
-      { label: t("Toggle terminal"), hint: "mod+j", run: () => bottomTerminalOpen.set(!bottomTerminalOpen()) },
+      { label: t("New thread"), hint: "", icon: "square-pen", run: () => newThread() },
+      {
+        label: t("Toggle sidebar"),
+        hint: "mod+b",
+        icon: "panel-left",
+        run: () => sidebarOpen.set(!sidebarOpen()),
+      },
+      {
+        label: t("Toggle terminal"),
+        hint: "mod+j",
+        icon: "terminal",
+        run: () => bottomTerminalOpen.set(!bottomTerminalOpen()),
+      },
       {
         label: t("Toggle diff"),
         hint: "mod+d",
+        icon: "file-diff",
         run: () => {
           if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
           else openRightTab("diff");
@@ -3011,54 +3421,245 @@ function App() {
       {
         label: t("Toggle browser preview"),
         hint: "mod+shift+j",
+        icon: "globe",
         run: () => {
           if (surfaceTab() === "preview" && columnOpen()) setColumnOpen(false);
           else openRightTab("preview");
         },
       },
-      { label: t("Go back"), hint: "mod+[", run: () => navGo(-1) },
-      { label: t("Go forward"), hint: "mod+]", run: () => navGo(1) },
+      { label: t("Go back"), hint: "mod+[", icon: "chevron-left", run: () => navGo(-1) },
+      { label: t("Go forward"), hint: "mod+]", icon: "chevron-right", run: () => navGo(1) },
       ...(sel
         ? [
-            { label: t("Archive thread"), hint: sel.title, run: () => archiveThread(sel.id) },
+            {
+              label: t("Archive thread"),
+              hint: sel.title,
+              icon: "archive",
+              run: () => archiveThread(sel.id),
+            },
             {
               label: sel.pinned ? t("Unpin thread") : t("Pin thread"),
               hint: sel.title,
+              icon: "pin",
               run: () => togglePinThread(sel.id),
             },
             {
               label: sel.settled ? t("Unsettle thread") : t("Settle thread"),
               hint: sel.title,
+              icon: "check",
               run: () => setThreadSettled(sel.id, !sel.settled),
             },
           ]
         : []),
-      ...sectionCmds.map(([label, id]) => ({
-        label: t(label),
-        hint: t("Settings"),
-        run: () => openSettingsAt(id),
-      })),
-      ...threads()
-        .filter((th) => !th.archived)
-        .map((th) => ({
-          label: th.title,
-          hint: t("Threads"),
-          run: () => {
-            settingsOpen.set(false);
-            selectThread(th.id);
-          },
-        })),
     ];
   };
-  const paletteFiltered = () => {
-    const q = paletteQuery().trim().toLowerCase();
-    const all = paletteCommands();
-    const items = q
-      ? all.filter((c) => (c.label + " " + c.hint).toLowerCase().includes(q))
-      : all;
-    return { items: items.slice(0, 100), sel: Math.min(paletteSel(), Math.max(0, items.length - 1)) };
+  const paletteSectionCmds = (): PaletteItem[] =>
+    (
+      [
+        ["Appearance", "appearance"],
+        ["General", "general"],
+        ["Chat", "chat"],
+        ["Diffs", "diffs"],
+        ["Providers", "providers"],
+        ["Bots", "bots"],
+        ["Tools", "tools"],
+        ["Threads", "threads"],
+        ["Browser", "browser"],
+        ["Devices", "devices"],
+        ["Scheduled tasks", "scheduled-tasks"],
+        ["Projects", "projects"],
+        ["Source control", "source-control"],
+        ["Worktrees", "worktrees"],
+        ["Connections", "connections"],
+        ["Access", "access"],
+        ["Secrets", "secrets"],
+        ["Diagnostics", "diagnostics"],
+        ["Maintenance", "maintenance"],
+        ["Labs", "labs"],
+        ["Archived threads", "archived"],
+        ["About", "about"],
+      ] as const
+    ).map(([label, id]) => ({
+      label: t(label),
+      hint: t("Settings"),
+      icon: "settings",
+      run: () => openSettingsAt(id),
+    }));
+  const paletteThreadItems = (): PaletteItem[] =>
+    threads()
+      .filter((th) => !th.archived)
+      .map((th) => ({
+        label: th.title,
+        hint: allProjects().find((p) => p.id === th.projectId)?.name ?? "",
+        icon: "message-square",
+        run: () => {
+          settingsOpen.set(false);
+          selectThread(th.id);
+        },
+      }));
+  const paletteRecentThreadItems = (): PaletteItem[] =>
+    [...threads().filter((th) => !th.archived)]
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+      .slice(0, RECENT_THREAD_LIMIT)
+      .map((th) => ({
+        label: th.title,
+        hint: allProjects().find((p) => p.id === th.projectId)?.name ?? "",
+        icon: "message-square",
+        run: () => {
+          settingsOpen.set(false);
+          selectThread(th.id);
+        },
+      }));
+  const paletteProjectItems = (): PaletteItem[] =>
+    allProjects().map((p) => ({
+      label: p.name,
+      hint: p.path,
+      icon: "folder",
+      run: () => {
+        settingsOpen.set(false);
+        const th = threads()
+          .filter((x) => x.projectId === p.id && !x.archived)
+          .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+        if (th) selectThread(th.id);
+        else newThread(p.id);
+      },
+    }));
+  const paletteGroups = (): PaletteGroup[] => {
+    const raw = paletteQuery();
+    const trimmed = raw.trim();
+    const actionsOnly = trimmed.startsWith(">");
+    const folded = foldSearchQuery(actionsOnly ? trimmed.slice(1) : raw);
+    const withStarts = (groups: PaletteGroup[]): PaletteGroup[] => {
+      let start = 0;
+      return groups.map((g) => {
+        const out = { ...g, start };
+        start += g.items.length;
+        return out;
+      });
+    };
+    if (!folded) {
+      const groups: PaletteGroup[] = [
+        { id: "actions", label: t("Actions"), items: paletteCoreItems(), start: 0 },
+      ];
+      if (!actionsOnly) {
+        const recent = paletteRecentThreadItems();
+        if (recent.length) {
+          groups.push({ id: "recent-threads", label: t("Recent Threads"), items: recent, start: 0 });
+        }
+      }
+      return withStarts(groups.filter((g) => g.items.length > 0));
+    }
+    const rank = (items: PaletteItem[]): { item: PaletteItem; score: number }[] =>
+      rankPaletteItems(items, folded, (i) => i.label).map((r) => ({
+        item: { ...r.item, ranges: r.ranges },
+        score: r.score,
+      }));
+    const core = rank(paletteCoreItems());
+    const candidates: { id: string; label: string; items: PaletteItem[]; best: number; order: number }[] = [
+      { id: "actions", label: t("Actions"), items: core.map((r) => r.item), best: core[0]?.score ?? -1, order: 0 },
+    ];
+    if (!actionsOnly) {
+      const allThreads = paletteThreadItems();
+      const threadRanked = rank(allThreads);
+      const matchedLabels = new Set(threadRanked.map((r) => r.item.label));
+      for (const item of allThreads) {
+        if (matchedLabels.has(item.label) || !item.hint) continue;
+        const byProject = rankPaletteItems([item], folded, (i) => i.hint);
+        if (byProject[0]) {
+          threadRanked.push({ item, score: byProject[0].score - 5 });
+          matchedLabels.add(item.label);
+        }
+      }
+      threadRanked.sort((a, b) => b.score - a.score);
+      const threadItems = threadRanked.slice(0, PALETTE_THREAD_LIMIT).map((r) => r.item);
+      candidates.push({
+        id: "threads-search",
+        label: t("Threads"),
+        items: threadItems,
+        best: threadRanked[0]?.score ?? -1,
+        order: 1,
+      });
+      const projects = rank(paletteProjectItems());
+      candidates.push({
+        id: "projects-search",
+        label: t("Projects"),
+        items: projects.map((r) => r.item),
+        best: projects[0]?.score ?? -1,
+        order: 2,
+      });
+      const settings = rank(paletteSectionCmds());
+      candidates.push({
+        id: "settings-search",
+        label: t("Settings"),
+        items: settings.map((r) => r.item),
+        best: settings[0]?.score ?? -1,
+        order: 3,
+      });
+      const phrase = folded.replace(/^"/, "").replace(/"$/, "");
+      const messageItems: PaletteItem[] = [];
+      if (phrase) {
+        for (const th of threads()) {
+          if (th.archived || matchedLabels.has(th.title)) continue;
+          for (const msg of th.messages) {
+            const idx = foldInPlace(msg.text).indexOf(phrase);
+            if (idx < 0) continue;
+            const from = Math.max(0, idx - 30);
+            const snippet =
+              (from > 0 ? "..." : "") +
+              msg.text.slice(from, idx + phrase.length + 30).replace(/ +/g, " ").trim() +
+              "...";
+            messageItems.push({
+              label: th.title,
+              hint: snippet,
+              icon: "message-square",
+              run: () => {
+                settingsOpen.set(false);
+                selectThread(th.id);
+              },
+            });
+            break;
+          }
+          if (messageItems.length >= PALETTE_MESSAGE_LIMIT) break;
+        }
+      }
+      if (messageItems.length) {
+        candidates.push({
+          id: "threads-messages",
+          label: t("In messages"),
+          items: messageItems,
+          best: -1,
+          order: 4,
+        });
+      }
+    }
+    const groups = candidates
+      .filter((c) => c.items.length > 0)
+      .sort((a, b) => b.best - a.best || a.order - b.order)
+      .map(({ id, label, items }) => ({ id, label, items, start: 0 }));
+    return withStarts(groups);
   };
-  const runPaletteCommand = (item: { label: string; hint: string; run: () => void } | undefined) => {
+  const paletteFiltered = () => {
+    const groups = paletteGroups();
+    const items = groups.flatMap((g) => g.items);
+    return {
+      groups,
+      items,
+      sel: items.length ? Math.min(paletteSel(), items.length - 1) : 0,
+    };
+  };
+  const paletteSegments = (item: PaletteItem): { text: string; hit: boolean }[] => {
+    const segs: { text: string; hit: boolean }[] = [];
+    let pos = 0;
+    const ranges = [...(item.ranges ?? [])].sort((a, b) => a.start - b.start);
+    for (const r of ranges) {
+      if (r.start > pos) segs.push({ text: item.label.slice(pos, r.start), hit: false });
+      if (r.end > pos) segs.push({ text: item.label.slice(r.start, r.end), hit: true });
+      pos = Math.max(pos, r.end);
+    }
+    if (pos < item.label.length) segs.push({ text: item.label.slice(pos), hit: false });
+    return segs;
+  };
+  const runPaletteCommand = (item: PaletteItem | undefined) => {
     if (!item) return;
     paletteOpen.set(false);
     paletteQuery.set("");
@@ -3069,10 +3670,12 @@ function App() {
     const filtered = paletteFiltered();
     runPaletteCommand(filtered.items[filtered.sel]);
   };
-  const newThread = () => {
+  const newThread = (pidOverride?: string) => {
     const id = `t-new-${Date.now()}`;
     const pid =
-      threads().find((t) => t.id === selectedId())?.projectId ?? projects[1].id;
+      pidOverride ??
+      threads().find((t) => t.id === selectedId())?.projectId ??
+      projects[1].id;
     const envMode =
       projectSettings()[pid]?.envMode ?? threadDefaults().envMode;
     threads.set([
@@ -3100,7 +3703,19 @@ function App() {
           handleClass="bg-border"
           handleAccessibilityLabel="Resize panel"
         >
-          <ResizablePanel size={256} minSize={208} fixed visible={sidebarOpen()} class="border-r border-sidebar-border">
+          <ResizablePanel
+            size={sidebarWidth()}
+            minSize={sidebarMinWidth()}
+            maxSize={
+              canvasSize().width > 0
+                ? Math.max(sidebarMinWidth(), canvasSize().width - 640)
+                : undefined
+            }
+            onResize={(e) => persistSidebarWidth(e.size)}
+            fixed
+            visible={sidebarOpen()}
+            class="border-r border-sidebar-border"
+          >
             <Sidebar
               projects={allProjects()}
               threads={threads().filter((t) => !t.archived)}
@@ -3120,6 +3735,19 @@ function App() {
               onRegenerateTitle={regenerateThreadTitle}
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
+              onToggleProjectPin={(p) =>
+                updateProjectOverride(p.id, { pinned: p.pinned !== true })
+              }
+              onOpenProviders={() => openSettingsAt("providers")}
+              onProbeCurrentBranch={(p) =>
+                p.path && (!p.envId || p.envId === LOCAL_ENVIRONMENT_ID)
+                  ? probeCurrentBranch(p.path)
+                  : Promise.resolve(null)
+              }
+              environmentLabel={(id) =>
+                environments().find((e) => e.id === id)?.label
+              }
+              providerUpdates={providerUpdateList()}
               groupsEnabled={labsSettings().threadGroupsEnabled}
               bots={bots()}
               onOpenBotHomeChat={openBotHomeChat}
@@ -3209,6 +3837,7 @@ function App() {
               }}
             >
               <ThreadView
+                bots={bots().map((b) => ({ slug: b.slug, title: b.title }))}
                 thread={selected()}
                 project={
                   allProjects().find((p) => p.id === selected().projectId) ?? projects[0]
@@ -3230,13 +3859,7 @@ function App() {
                 onOpenProjectActions={() => openSettingsAt("projects")}
                 lastUsage={lastUsageByThread()[selected().id] ?? null}
                 workspacePath={selected().workspacePath}
-                onEnvModeChange={(mode) => {
-                  threads.set(
-                    threads().map((t) =>
-                      t.id === selected().id ? { ...t, envMode: mode } : t,
-                    ),
-                  );
-                }}
+                onEnvModeChange={setThreadEnvMode}
                 onToggleRightPanel={() => setColumnOpen(!columnOpen())}
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
@@ -3286,6 +3909,21 @@ function App() {
                 }
                 onFork={(messageId) => forkThread(selected().id, messageId)}
                 onUndo={(messageId) => undoTurn(selected().id, messageId)}
+                onEditFromHere={(messageId) => undoTurn(selected().id, messageId)}
+                onOpenLink={(urlRaw) => {
+                  const url = urlRaw.trim();
+                  if (!url || url.startsWith("#")) return;
+                  if (/^https?:\/\//i.test(url)) {
+                    requestedPreview.set({ seq: ++previewReqSeq, url });
+                    openRightTab("preview");
+                    return;
+                  }
+                  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return;
+                  const clean = url.split("#")[0].split("?")[0];
+                  if (!clean || clean.startsWith("/")) return;
+                  selectFile(clean.replace(/^\.\//, ""));
+                  openRightTab("files");
+                }}
                 attachments={attachmentsByThread()[selected().id] ?? []}
                 onAttachmentsChange={(list) =>
                   attachmentsByThread.set({
@@ -3338,7 +3976,16 @@ function App() {
                 modelLabel={
                   modelPrefs().models[selected().id]?.label ?? selected().model
                 }
-                modelSelection={modelPrefs().models[selected().id] ?? null}
+                modelSelection={
+                  modelPrefs().models[selected().id] ??
+                  projectDefaultsFor(selected().id)?.model ??
+                  effectiveThreadDefaults(
+                    workspaceEnvForProject(selected().projectId)?.id,
+                    threadDefaults(),
+                    envSettings(),
+                  ).model ??
+                  null
+                }
                 favorites={modelPrefs().favorites}
                 permissionMode={
                   modelPrefs().modes[selected().id] ?? threadDefaults().permissionMode
@@ -3388,7 +4035,6 @@ function App() {
                     prs={selected().prs ?? []}
                     diffText={diffText()}
                     onOpenDiff={openDiff}
-                    machineName={homedir().split("/").filter(Boolean).pop() ?? "This machine"}
                     editorPath={
                       selected().workspacePath ??
                       allProjects().find((p) => p.id === selected().projectId)?.path ??
@@ -3402,7 +4048,72 @@ function App() {
                           "",
                       );
                     }}
-                    onOpenFiles={() => openRightTab("files")}
+                    availableHeight={detailsCardMaxHeight()}
+                    contentKey={(() => {
+                      const v = resolveThreadDetailsVisibility(general().threadDetailsItems);
+                      return THREAD_DETAILS_ITEMS.filter((i) => v[i.id])
+                        .map((i) => i.id)
+                        .join();
+                    })()}
+                    envMode={selected().envMode ?? "local"}
+                    workspacePath={selected().workspacePath ?? null}
+                    envLocked={selected().messages.length > 0}
+                    onEnvModeChange={setThreadEnvMode}
+                    availableEditors={availableEditors()}
+                    preferredEditorId={preferredEditorDef()?.id ?? null}
+                    onPreferredEditorChange={(id) => {
+                      lastEditorId.set(id);
+                      void Storage.setItem(LAST_EDITOR_STORAGE_KEY, id).catch(() => {});
+                    }}
+                    automations={scheduledState().tasks.filter(
+                      (task) => task.threadId === selected().id,
+                    )}
+                    timestampFormat={general().timestampFormat}
+                    onRunAutomation={(id) => runScheduledTask(id, true)}
+                    onToggleAutomation={setTaskEnabled}
+                    onOpenAutomations={() => {
+                      dismissDetailsPopover();
+                      openSettingsAt("scheduled-tasks");
+                    }}
+                    onEditAutomation={() => {
+                      dismissDetailsPopover();
+                      openSettingsAt("scheduled-tasks");
+                    }}
+                    contextUsage={(() => {
+                      const usage =
+                        lastUsageByThread()[selected().id] ?? selected().lastUsage;
+                      if (!usage) return null;
+                      const sel = modelPrefs().models[selected().id];
+                      const model = sel
+                        ? catalogCache()
+                            ?.providers.find((p) => p.id === sel.providerID)
+                            ?.models.find((m) => m.id === sel.modelID)
+                        : undefined;
+                      return {
+                        usedTokens:
+                          usage.input + usage.cacheRead + usage.cacheWrite + usage.output,
+                        maxTokens: model?.contextWindow ?? null,
+                        inputTokens: usage.input,
+                        cachedInputTokens: usage.cacheRead,
+                        outputTokens: usage.output,
+                      };
+                    })()}
+                    onToggleDetailsItem={(id, visible) => {
+                      const item = THREAD_DETAILS_ITEMS.find((i) => i.id === id);
+                      if (item) {
+                        updateGeneral({
+                          threadDetailsItems: setThreadDetailsItem(
+                            general().threadDetailsItems,
+                            item,
+                            visible,
+                          ),
+                        });
+                      }
+                    }}
+                    onResetDetailsItems={() => updateGeneral({ threadDetailsItems: {} })}
+                    detailsIsDefault={isDefaultThreadDetailsVisibility(
+                      resolveThreadDetailsVisibility(general().threadDetailsItems),
+                    )}
                     projectActions={activeProjectActions()}
                     onRunProjectAction={(a) => {
                       runProjectAction(selected().projectId, a);
@@ -3458,6 +4169,8 @@ function App() {
               browserRestoreTabs={browserSettings().restoreTabs}
               browserSearchTemplate={browserSearchTemplate(browserSettings())}
               browserDefaultZoomFactor={browserSettings().defaultZoomFactor}
+              browserDefaultAppearance={browserSettings().appearance}
+              browserDefaultViewport={browserSettings().viewport}
               requestedPreview={requestedPreview()}
               onOpenBrowserMiniPlayer={(payload) => {
                 miniPlayer.set(payload);
@@ -3478,7 +4191,21 @@ function App() {
               diffLayout={general().diffLayout === "split" ? "split" : "unified"}
               diffIgnoreWhitespace={general().diffIgnoreWhitespace}
               diffExpandAll={!general().diffFilesCollapsed}
+              diffTruncated={diffTruncated()}
+              diffTotals={diffTotals()}
+              branchDiffText={branchDiffText()}
+              branchDiffTruncated={branchDiffTruncated()}
+              branchDiffTotals={branchDiffTotals()}
+              onRequestBranchDiff={loadBranchDiff}
+              onRefreshDiff={() => refreshGit()}
+              onDiffLayoutChange={(layout) => updateGeneral({ diffLayout: layout })}
+              fileEditorLabel={preferredEditorDef()?.label ?? null}
+              onOpenFileInEditor={(absPath) => {
+                const def = preferredEditorDef();
+                if (def) void openInEditor(def.app, absPath);
+              }}
               cwd={selected().workspacePath ?? (selected().projectId ? (allProjects().find((p) => p.id === selected().projectId)?.path ?? "") : "")}
+              terminalEnv={workspaceEnvForProject(selected().projectId)}
               branch={selected().branch}
               prs={selected().prs ?? []}
               changedFiles={selected().changedFiles}
@@ -3910,14 +4637,15 @@ function App() {
                   paletteSel.set(0);
                 }}
                 onKeyPress={(e) => {
-                  if (e.key === "down") {
-                    paletteSel.set(Math.min(paletteSel() + 1, Math.max(0, paletteFiltered().items.length - 1)));
-                  } else if (e.key === "up") {
-                    paletteSel.set(Math.max(0, paletteSel() - 1));
+                  const count = paletteFiltered().items.length;
+                  if (e.key === "down" && count) {
+                    paletteSel.set((paletteFiltered().sel + 1) % count);
+                  } else if (e.key === "up" && count) {
+                    paletteSel.set((paletteFiltered().sel - 1 + count) % count);
                   }
                 }}
                 onSubmit={() => runPaletteItem()}
-                placeholder={t("Type a command or search threads...")}
+                placeholder={t("Search commands, projects, and threads...")}
                 accessibilityLabel={t("Command palette")}
                 class="flex-1 text-sm px-1 py-1.5"
               />
@@ -3931,20 +4659,59 @@ function App() {
             </View>
             <Scroll class="max-h-[340px]">
               <View class="p-1 gap-0.5">
-                {paletteFiltered().items.map((item, idx) => (
-                  <Button
-                    class={`h-8 flex-row items-center gap-2 rounded-md px-2 ${idx === paletteFiltered().sel ? "bg-accent" : "hover:bg-accent"}`}
-                    accessibilityLabel={item.label}
-                    onPress={() => runPaletteCommand(item)}
-                  >
-                    <Text class="flex-1 text-sm text-foreground">{item.label}</Text>
-                    {item.hint ? (
-                      <Text class="text-xs text-muted-foreground">{item.hint}</Text>
-                    ) : null}
-                  </Button>
+                {paletteFiltered().groups.map((group) => (
+                  <View class="gap-0.5">
+                    <Text class="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                      {group.label}
+                    </Text>
+                    {group.items.map((item, idx) => (
+                      <Button
+                        class={
+                          "h-8 flex-row items-center gap-2 rounded-md px-2 " +
+                          (group.start + idx === paletteFiltered().sel ? "bg-accent" : "hover:bg-accent")
+                        }
+                        accessibilityLabel={item.label}
+                        onPress={() => runPaletteCommand(item)}
+                      >
+                        {item.icon ? <Icon name={item.icon} size={16} /> : null}
+                        {item.ranges && item.ranges.length ? (
+                          <View class="flex-1 min-w-0 flex-row items-center">
+                            {paletteSegments(item).map((seg) => (
+                              <Text
+                                class={
+                                  seg.hit
+                                    ? "text-sm font-semibold text-foreground"
+                                    : "text-sm text-foreground"
+                                }
+                                style={{ numberOfLines: 1 }}
+                              >
+                                {seg.text}
+                              </Text>
+                            ))}
+                          </View>
+                        ) : (
+                          <Text
+                            class="flex-1 text-sm text-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {item.label}
+                          </Text>
+                        )}
+                        {item.hint ? (
+                          <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                            {item.hint}
+                          </Text>
+                        ) : null}
+                      </Button>
+                    ))}
+                  </View>
                 ))}
                 {paletteFiltered().items.length ? null : (
-                  <Text class="px-2 py-3 text-sm text-muted-foreground">{t("No matching commands.")}</Text>
+                  <Text class="px-2 py-10 text-center text-sm text-muted-foreground">
+                    {paletteQuery().trim().startsWith(">")
+                      ? t("No matching actions.")
+                      : t("No matching commands, projects, or threads.")}
+                  </Text>
                 )}
               </View>
             </Scroll>
@@ -3999,7 +4766,16 @@ function App() {
           <View class="w-[440px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="px-4 py-3 gap-2">
               <Text class="text-sm font-medium text-foreground">
-                {threadConfirmTarget()!.kind === "terminal-close"
+                {threadConfirmTarget()!.kind === "remove-project"
+                  ? (() => {
+                      const c = removeProjectConfirm(threadConfirmTarget()!.id);
+                      return c.count === 1
+                        ? t('Remove project "%{label}" and delete its %{count} thread?', c)
+                        : c.count > 1
+                          ? t('Remove project "%{label}" and delete its %{count} threads?', c)
+                          : t('Remove project "%{label}"?', c);
+                    })()
+                  : threadConfirmTarget()!.kind === "terminal-close"
                   ? t(`Close terminal "%{label}"?`, { label: t("Terminal") })
                   : threadConfirmTarget()!.kind === "delete"
                   ? t(`Delete thread "%{title}"?`, {
@@ -4021,6 +4797,31 @@ function App() {
                 <Text class="text-xs text-muted-foreground">
                   {t("This stops the running process and clears its history.")}
                 </Text>
+              ) : threadConfirmTarget()!.kind === "remove-project" ? (
+                <View class="gap-1">
+                  {removeProjectConfirm(threadConfirmTarget()!.id).path ? (
+                    <Text class="text-xs text-muted-foreground">
+                      {t("Path: %{path}", {
+                        path: removeProjectConfirm(threadConfirmTarget()!.id).path,
+                      })}
+                    </Text>
+                  ) : null}
+                  <Text class="text-xs text-muted-foreground">
+                    {removeProjectConfirm(threadConfirmTarget()!.id).count > 0
+                      ? t(
+                          "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept.",
+                        )
+                      : t(
+                          "Any archived threads are deleted from T3 Code. Provider sessions are kept.",
+                        )}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {t("This removes only the project entries, not the files on disk.")}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {t("This action cannot be undone.")}
+                  </Text>
+                </View>
               ) : null}
             </View>
             <View class="flex-row items-center gap-2 justify-end px-4 py-3 border-t border-border">
@@ -4042,6 +4843,18 @@ function App() {
                   }}
                 >
                   <Text class="text-sm font-medium text-white">{t("Delete")}</Text>
+                </Button>
+              ) : threadConfirmTarget()!.kind === "remove-project" ? (
+                <Button
+                  class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                  accessibilityLabel={t("Remove project")}
+                  onPress={() => {
+                    const target = threadConfirmTarget();
+                    threadConfirmTarget.set(null);
+                    if (target) doRemoveProject(target.id);
+                  }}
+                >
+                  <Text class="text-sm font-medium text-white">{t("Remove project")}</Text>
                 </Button>
               ) : threadConfirmTarget()!.kind === "unpin" ? (
                 <Button
@@ -4100,14 +4913,16 @@ function App() {
             </View>
             <View class="px-4 py-3">
               <View class="flex-row items-center gap-2">
-                <Switch
-                  trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
-                  thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
+                <Checkbox
                   checked={botDeleteFiles()}
-                  accessibilityLabel={t("Also delete bot files on disk")}
                   onChange={(e) => botDeleteFiles.set(e.checked)}
-                />
-                <Text class="text-sm text-foreground">{t("Also delete bot files on disk")}</Text>
+                  accessibilityLabel={t("Also delete bot files on disk")}
+                  class="flex-row items-center gap-2 shrink-0"
+                  indicatorClass="size-4 rounded border border-border items-center justify-center checked:bg-primary opacity-100"
+                  indicator={<Icon name="check" size={11} />}
+                >
+                  <Text class="text-sm text-foreground">{t("Also delete bot files on disk")}</Text>
+                </Checkbox>
               </View>
             </View>
             <View class="flex-row items-center gap-2 justify-end px-4 py-3 border-t border-border">
@@ -4124,7 +4939,10 @@ function App() {
                 onPress={() => {
                   const slug = botDeleteTarget();
                   botDeleteTarget.set(null);
-                  if (slug) deleteBot(slug, botDeleteFiles());
+                  if (slug) {
+                    deleteBot(slug, botDeleteFiles());
+                    flashSettingsToast(t("Bot removed"));
+                  }
                 }}
               >
                 <Text class="text-sm font-medium text-white">{t("Delete bot")}</Text>
@@ -4310,6 +5128,10 @@ function App() {
                     onSourceControlChange={updateSourceControl}
                     catalog={catalogCache()}
                     onRunProjectAction={runProjectAction}
+                    onRenameProject={renameProject}
+                    onProjectOverrideChange={updateProjectOverride}
+                    onRemoveProject={requestRemoveProject}
+                    projectOverrides={projectOverrides()}
                     threadDefaults={scopedThreadDefaults()}
                     onThreadDefaultsChange={updateThreadDefaults}
                     threads={threads()}
@@ -4414,6 +5236,7 @@ function App() {
               note=""
               toolbar={false}
               cwd={actionRun()!.cwd}
+              sessionKey={"action:" + actionRun()!.id}
               initialInput={`${actionRun()!.command}\n`}
             />
           </View>

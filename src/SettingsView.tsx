@@ -1,12 +1,15 @@
 import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
-import { AlertDialog, Button, Checkbox, DiffView, Input, Menu, MenuItem, MenuSeparator, Popover, Select, Slider, Switch } from "nsh/base";
-import { brandIconName, Icon } from "./Icon";
+import { AlertDialog, Button, Checkbox, ContextMenu, DiffView, Input, Menu, MenuItem, MenuSeparator, Popover, Select, Slider, Switch } from "nsh/base";
+import { Menu as DesktopMenu } from "nsh/desktop";
+import { brandIconName, Icon, lucideIconNames } from "./Icon";
 import {
   CATALOG_STORAGE_KEY,
   PERMISSION_MODE_LABELS,
   describeSchedule,
+  scheduledNextRunLabel,
+  resolvePastedPath,
   resolveSnoozePreset,
   resolveSnoozePresets,
   discoverMcpServers,
@@ -15,6 +18,11 @@ import {
   fetchAcpRegistry,
   type AcpRegistryAgent,
   probeProviderBinary,
+  acpAuthenticateOnce,
+  providerLogoutArgs,
+  runProviderLogout,
+  probeServeProcesses,
+  type ServeProcessInfo,
   updateProviderCli,
   type LocalSimulatorProbe,
   type SshProbeResult,
@@ -28,6 +36,9 @@ import {
   summarizeProviderStatus,
   providerVersionAdvisory,
   listTextGeneratorModels,
+  fetchUsageLimitSource,
+  type UsageLimitSourceFetch,
+  testTextGeneratorModel,
   machineName,
   type ProviderStatusKey,
 } from "./agent";
@@ -92,7 +103,7 @@ import {
   type McpServerDraftProblem,
   type McpVariableDraft,
 } from "./mcpServerForm";
-import {
+import { formatRelativeElapsedLabel,
   nativeLanguageName,
   SUPPORTED_LOCALES,
   SYSTEM_LANGUAGE,
@@ -127,13 +138,16 @@ import type {
   NavigationEntries,
 } from "./persistence";
 import type { CachedProviderProbe, CustomModelDefinition, CustomModelDescriptor, TextGeneratorEntry, UsageSource } from "./persistence";
-import { projectMonogramStyle, type Project, type Thread } from "./data";
+import { sourceIdFromUrl } from "./persistence";
+import { PROJECT_ICON_COLORS, projectIconColorHex, projectMonogramStyle, type Project, type ProjectIconColor, type ProjectIconOverride, type Thread } from "./data";
 import {
   BROWSER_SETTINGS_KEY,
   DEFAULT_BROWSER_SETTINGS,
   GENERAL_STORAGE_KEY,
   loadMcpServers,
+  loadDisabledAgentMcpServers,
   saveMcpServers,
+  saveDisabledAgentMcpServers,
   LABS_SETTINGS_KEY,
   MODEL_PREFS_KEY,
   PROJECT_SETTINGS_KEY,
@@ -154,6 +168,10 @@ import {
   type EnvironmentRecord,
   type UserProjectRecord,
   type PeerLinkRecord,
+  type LinkBackOffer,
+  linkBackOffer,
+  linkThroughRoutes,
+  worseLinkHealth,
   type PeerLinkAccess,
   type PeerLinkHealth,
   peerLinkHealth,
@@ -171,12 +189,14 @@ import {
   isSourceControlProviderOffered,
   PROJECT_ACTION_ICON_NAMES,
   resolveWizardNavigation,
-  SOURCE_CONTROL_PROVIDERS,
+  SOURCE_CONTROL_PROVIDERS, type ProjectOverride, type ProjectOverridesMap,
+  PREVIEW_ZOOM_LEVELS, PREVIEW_VIEWPORT_PRESETS, isValidSearchUrlTemplate,
+  redactedPlaceholder, type BrowserViewportSetting,
   validateInstanceId,
 } from "./persistence";
 import { listRemoteDirectory, loadT3ProjectScripts, type RemoteDirEntry } from "./workspace";
-import { TerminalPane } from "./TerminalPane";
-import { BOT_TEMPLATES, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, formatByteCount, utf8ByteLength, type BotTemplateId } from "./bots";
+import { killTerminalSession, TerminalPane } from "./TerminalPane";
+import { BOT_TEMPLATES, botsLoaded, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, flashSettingsToast, formatByteCount, settingsToast, utf8ByteLength, type BotTemplateId } from "./bots";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
@@ -451,6 +471,62 @@ function canAuthenticateDriver(driver: ProviderInstance["driver"]): boolean {
     driver === "cursor" ||
     driver === "acpRegistry"
   );
+}
+
+/** Pure: CLI logout argv per driver joined for display/gating. */
+export function logoutCommandFor(inst: ProviderInstance): string {
+  const args = providerLogoutArgs(inst.driver);
+  return args ? args.join(" ") : "";
+}
+
+export function usesAntigravityCredentials(inst: ProviderInstance): boolean {
+  if (inst.driver !== "antigravity") return false;
+  const method = readRuntimeField(inst, "authMethod", "oauth-personal");
+  return method === "gemini-api-key" || method === "agent-platform";
+}
+
+export type AccountKind = "signedIn" | "terminal" | "credentials" | "acp" | "none";
+
+/** Pure: which Account-row flow applies (original ProviderAuthenticationSection
+ * state subset NSH can run: terminal CLI login, antigravity credentials,
+ * ACP authenticate; cursor has no NSH transport). */
+export function accountKindFor(
+  inst: ProviderInstance,
+  probe: ProviderProbe | null | undefined,
+): AccountKind {
+  if (!canAuthenticateDriver(inst.driver)) return "none";
+  if (inst.driver === "cursor") return "none";
+  if (probe?.authenticated === true) return "signedIn";
+  if (inst.driver === "antigravity") {
+    return usesAntigravityCredentials(inst) ? "credentials" : "acp";
+  }
+  if (inst.driver === "acpRegistry") {
+    return probe?.path ? "acp" : "none";
+  }
+  if (!probe?.path) return "none";
+  return loginCommandFor(inst) ? "terminal" : "none";
+}
+
+/** Re-run one instance probe and publish it through onChange. */
+export async function reprobeProviderInstance(
+  inst: ProviderInstance,
+  base: Record<string, CachedProviderProbe>,
+  onChange: (next: Record<string, CachedProviderProbe>) => void,
+): Promise<void> {
+  const key = inst.id + "|" + inst.executable;
+  try {
+    const pr = await probeProviderBinary(
+      inst.driver,
+      inst.driver === "acpRegistry" ? inst.executable || inst.agentId || "" : inst.executable,
+      inst.env,
+    );
+    onChange({ ...base, [key]: { ...pr, at: Date.now() } });
+  } catch {
+    onChange({
+      ...base,
+      [key]: { path: null, version: null, authenticated: null, authDetail: null, email: null, at: Date.now() },
+    });
+  }
 }
 
 interface ProviderRuntimeFieldSpec {
@@ -801,7 +877,7 @@ const SECTIONS: NavEntry[] = [
   { id: "connections", label: "Environments", icon: "server", group: "Connections" },
   { id: "access", label: "Sharing & access", icon: "shield-check" },
   { id: "secrets", label: "Secrets", icon: "key-round" },
-  { id: "maintenance", label: "Maintenance", icon: "wrench" },
+  { id: "maintenance", label: "Maintenance", icon: "wrench", group: "More" },
   { id: "labs", label: "Labs", icon: "flask-conical" },
   { id: "about", label: "About", icon: "info" },
   { id: "archived", label: "Archive", icon: "archive" },
@@ -906,7 +982,7 @@ function SettingsModalDialog(props: {
             <Icon name="x" size={15} />
           </Button>
         </View>
-        <Scroll class="max-h-[640px]">
+        <Scroll class="flex-1 min-h-0 max-h-[640px]">
           <View class="px-5 py-4 gap-3">{props.children}</View>
         </Scroll>
         <View class="px-5 py-3 border-t border-border/60 flex-row items-center justify-end gap-2">
@@ -954,6 +1030,7 @@ function SettingsSwitch(props: {
   checked: boolean;
   label: string;
   onChange: (checked: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
     <View class="flex-row justify-end">
@@ -961,6 +1038,7 @@ function SettingsSwitch(props: {
         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
         checked={props.checked}
+        disabled={props.disabled}
         accessibilityLabel={props.label}
         onChange={(e) => props.onChange(e.checked)}
       />
@@ -1772,8 +1850,9 @@ function McpVariableRow(props: {
 function McpServerDialogView(props: {
   mode: McpDialogMode;
   takenNames: ReadonlySet<string>;
+  serverExists: boolean;
   onClose: () => void;
-  onSave: (name: string, config: McpServerConfig) => void;
+  onSave: (name: string, config: McpServerConfig) => Promise<boolean>;
 }) {
   const mode = props.mode;
   const initialDraft: McpServerDraft =
@@ -1784,17 +1863,25 @@ function McpServerDialogView(props: {
         : draftOf(mode.name, mode.server.transport);
   const draft = signal<McpServerDraft>(initialDraft);
   const attempted = signal(false);
+  const saveError = signal<string | null>(null);
+  const removed = mode.kind === "edit" && !props.serverExists;
   const problem = () => (attempted() ? draftProblem(draft(), props.takenNames) : undefined);
   const update = (patch: Partial<McpServerDraft>) => draft.set({ ...draft(), ...patch });
   const updateVariable = (id: number, patch: Partial<McpVariableDraft>) =>
     update({
       variables: draft().variables.map((v) => (v.id === id ? { ...v, ...patch } : v)),
     });
-  const submit = () => {
+  const submit = async () => {
     attempted.set(true);
+    if (removed) return;
     if (draftProblem(draft(), props.takenNames) !== undefined) return;
     const name = draft().name.trim();
-    props.onSave(name, configOf(draft(), mode.kind === "edit" ? mode.config : undefined));
+    const ok = await props.onSave(
+      name,
+      configOf(draft(), mode.kind === "edit" ? mode.config : undefined),
+    );
+    if (ok) props.onClose();
+    else saveError.set(t("Could not save MCP server."));
   };
   const http = draft().kind === "http";
   const title =
@@ -1802,7 +1889,7 @@ function McpServerDialogView(props: {
       ? t("Add an MCP server")
       : mode.kind === "edit"
         ? t("Edit %{server}", { server: mode.name })
-        : t("Add %{server} to T3 Code", { server: mode.server.name });
+        : t("Add %{server} to T3 Code", { server: mode.name });
   const description =
     mode.kind === "import"
       ? t("Every agent gets it from T3 Code. The agent's own config stays as it is.")
@@ -1826,7 +1913,8 @@ function McpServerDialogView(props: {
           <Button
             class="h-8 px-3 items-center justify-center rounded-md bg-primary"
             accessibilityLabel={mode.kind === "edit" ? t("Save") : t("Add server")}
-            onPress={submit}
+            disabled={removed}
+            onPress={() => void submit()}
           >
             <Text class="text-sm font-medium text-primary-foreground">
               {mode.kind === "edit" ? t("Save") : t("Add server")}
@@ -1836,6 +1924,17 @@ function McpServerDialogView(props: {
       }
     >
       <View class="gap-4">
+        {mode.kind === "import" && mode.server.dropped?.length ? (
+          <Text class="text-xs text-muted-foreground">
+            {t("T3 Code doesn't keep these settings: %{dropped}.", {
+              dropped: mode.server.dropped.join(", "),
+            })}
+          </Text>
+        ) : null}
+        {removed ? (
+          <Text class="text-xs text-red-600">{t("This MCP server no longer exists.")}</Text>
+        ) : null}
+        {saveError() ? <Text class="text-xs text-red-600">{saveError()}</Text> : null}
         <McpField label={t("Name")} problem={problem()?.field === "name" ? problem() : undefined}>
           <Input
             value={draft().name}
@@ -2027,7 +2126,7 @@ export function SettingsView(props: {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string; path?: string; envId?: string }[];
+  projects: { id: string; name: string; path?: string; envId?: string; pinned?: boolean; archived?: boolean; icon?: ProjectIconOverride | null }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -2036,6 +2135,10 @@ export function SettingsView(props: {
   onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
   catalog: ModelCatalog | null;
   onRunProjectAction: (projectId: string, action: ProjectAction) => void;
+  onRenameProject: (projectId: string, name: string) => void;
+  onProjectOverrideChange: (projectId: string, patch: Partial<ProjectOverride>) => void;
+  onRemoveProject: (projectId: string) => void;
+  projectOverrides: ProjectOverridesMap;
   threadDefaults: ThreadDefaults;
   onThreadDefaultsChange: (patch: Partial<ThreadDefaults>) => void;
   threads: Thread[];
@@ -2054,7 +2157,7 @@ export function SettingsView(props: {
   onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
   onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
   onDeleteBot: (slug: string) => void;
-  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => void;
+  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"]; purpose?: string }) => void;
   onOpenBotHomeChat: (slug: string) => void;
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
@@ -2136,7 +2239,7 @@ export function SettingsView(props: {
     { section: "appearance", label: "Font smoothing" },
     { section: "appearance", label: "Environment identification" },
     { section: "appearance", label: "Effort display" },
-    { section: "appearance", label: "Keep composer context" },
+    { section: "appearance", label: "Composer context" },
     { section: "appearance", label: "Thread details" },
     { section: "appearance", label: "Sidebar thread rows" },
     { section: "appearance", label: "Panel animations" },
@@ -2166,7 +2269,7 @@ export function SettingsView(props: {
     { section: "general", label: "Language" },
     { section: "diffs", label: "Diff layout" },
     { section: "diffs", label: "Diff colors" },
-    { section: "diffs", label: "Hide whitespace changes by default" },
+    { section: "diffs", label: "Hide whitespace changes" },
     { section: "diffs", label: "Default diff file state" },
     { section: "voice", label: "Dictation shortcut" },
     { section: "providers", label: "Executable path" },
@@ -2206,8 +2309,11 @@ export function SettingsView(props: {
     { section: "browser", label: "Default zoom factor" },
     { section: "browser", label: "Restore previous tabs" },
     { section: "snap-shot", label: "Enable snapshots" },
-    { section: "snap-shot", label: "Snapshot shortcut" },
-    { section: "snap-shot", label: "Play sound" },
+    { section: "snap-shot", label: "Include app text" },
+    { section: "snap-shot", label: "Capture shortcut" },
+    { section: "snap-shot", label: "Capture sound" },
+    { section: "snap-shot", label: "Capture flash" },
+    { section: "snap-shot", label: "Capture animations" },
     { section: "secrets", label: "Secret providers", keywords: "1password credentials" },
     { section: "devices", label: "Device sources" },
     { section: "devices", label: "Local simulators" },
@@ -2228,6 +2334,13 @@ export function SettingsView(props: {
     { section: "labs", label: "Agent feedback" },
     { section: "labs", label: "MCP gateway" },
     { section: "archived", label: "Archived threads" },
+    { section: "appearance", label: "Color scheme" },
+    { section: "appearance", label: "Themes" },
+    { section: "appearance", label: "Render math" },
+    { section: "general", label: "Show usage consumed", keywords: "usage limits bars direction used remaining quota percent" },
+    { section: "general", label: "Quit shortcut", keywords: "confirmation desktop app exit direct hold double click press twice" },
+    { section: "diffs", label: "Open subagents, pull requests, and changes panels proactively" },
+    { section: "diffs", label: "Open pull requests in T3 Code", keywords: "pr commit links github browser external click default pull request view panel" },
   ];
   const settingsSearchResults = () => {
     const q = query().trim().toLowerCase();
@@ -2239,8 +2352,13 @@ export function SettingsView(props: {
         (entry.keywords ?? "").includes(q),
     ).slice(0, 24);
   };
+  const searchActiveClamped = () => {
+    const r = settingsSearchResults();
+    return r.length ? Math.min(searchActive(), r.length - 1) : 0;
+  };
   const sectionLabelOf = (id: string) => SECTIONS.find((x) => x.id === id)?.label ?? id;
   const query = signal("");
+  const searchActive = signal(0);
   return (
     <View class="flex-1 bg-background flex-row" style={{ position: "relative" }}>
       <View class="w-[256px] shrink-0 border-r border-border bg-sidebar">
@@ -2252,71 +2370,132 @@ export function SettingsView(props: {
                 settingsSearchRef = r;
               }}
               value={query()}
-              onChange={(e) => query.set(e.value)}
-              placeholder={props.language ? t("Search settings") : t("Search settings")}
+              onChange={(e) => {
+                query.set(e.value);
+                searchActive.set(0);
+              }}
+              onKeyPress={(e) => {
+                const results = settingsSearchResults();
+                if (e.key === "down" && results.length) {
+                  searchActive.set((searchActiveClamped() + 1) % results.length);
+                } else if (e.key === "up" && results.length) {
+                  searchActive.set(
+                    (searchActiveClamped() - 1 + results.length) % results.length,
+                  );
+                } else if (e.key === "escape" || e.key === "esc") {
+                  query.set("");
+                  searchActive.set(0);
+                }
+              }}
+              onSubmit={() => {
+                const r = settingsSearchResults()[searchActiveClamped()];
+                if (r) section.set(r.section);
+              }}
+              placeholder={t("Search")}
               class="flex-1 text-sm py-1.5"
               accessibilityLabel={t("Search settings")}
             />
-            <View class="border border-border rounded px-1.5 py-0.5 bg-muted">
-              <Text class="text-[10px] text-muted-foreground">/</Text>
-            </View>
+            {query() ? (
+              <Button
+                class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Clear settings search")}
+                onPress={() => {
+                  query.set("");
+                  searchActive.set(0);
+                  settingsSearchRef?.focus();
+                }}
+              >
+                <Icon name="x" size={12} />
+              </Button>
+            ) : (
+              <View class="border border-border rounded px-1.5 py-0.5 bg-muted">
+                <Text class="text-[10px] text-muted-foreground">/</Text>
+              </View>
+            )}
           </View>
         </View>
         <Scroll class="flex-1">
-          <View class="px-2 pb-2 gap-0.5">
-            {query() ? (
-              <View class="pb-2 gap-0.5">
-                {settingsSearchResults().map((entry) => (
-                  <Button
-                    class="h-8 flex-row items-center gap-2 rounded-md px-2.5 hover:bg-accent"
-                    accessibilityLabel={entry.label}
-                    onPress={() => section.set(entry.section)}
-                  >
-                    <Text class="flex-1 text-sm text-foreground">{t(entry.label)}</Text>
-                    <Text class="text-xs text-muted-foreground">{t(sectionLabelOf(entry.section) as TranslationKey)}</Text>
-                  </Button>
-                ))}
+                    <View class="px-2 pb-2 gap-1">
+            {query().trim() ? (
+              <View class="flex flex-col gap-1">
+                {settingsSearchResults().map((entry, idx) => {
+                  const sec = SECTIONS.find((s) => s.id === entry.section);
+                  const active = idx === searchActiveClamped();
+                  return (
+                    <Button
+                      class={
+                        "flex-row items-center gap-2.5 rounded-md px-2.5 py-1.5 min-h-10 " +
+                        (active ? "bg-accent" : "hover:bg-accent/60")
+                      }
+                      accessibilityLabel={entry.label}
+                      onPress={() => section.set(entry.section)}
+                    >
+                      {sec ? <Icon name={sec.icon} size={16} /> : null}
+                      <View class="flex-1 min-w-0">
+                        <Text
+                          class="text-sm font-medium text-foreground"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {t(entry.label)}
+                        </Text>
+                        <Text
+                          class="text-[10px] text-muted-foreground"
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {t(sectionLabelOf(entry.section) as TranslationKey)}
+                        </Text>
+                      </View>
+                    </Button>
+                  );
+                })}
                 {settingsSearchResults().length ? null : (
-                  <Text class="px-2.5 py-1 text-xs text-muted-foreground">{t("No matching settings.")}</Text>
+                  <Text class="px-2 py-6 text-center text-xs text-muted-foreground">
+                    {t("No settings found")}
+                  </Text>
                 )}
               </View>
-            ) : null}
-            {SECTIONS.filter((s) => {
-              const q = query().trim().toLowerCase();
-              return (
-                t(s.label).toLowerCase().includes(q) ||
-                s.label.toLowerCase().includes(q)
-              );
-            }).map((item) => {
-              const selected = item.id === section();
-              return (
-                <View class="gap-0.5">
-                  {item.group ? (
-                    <Text class="text-[11px] font-medium text-muted-foreground px-2.5 pt-3 pb-1">
-                      {t(item.group)}
-                    </Text>
-                  ) : null}
-                  <Button
-                    class={`flex-row items-center gap-2.5 rounded-md px-2.5 h-8 ${
-                      selected ? "bg-accent" : "hover:bg-accent/60"
-                    }`}
-                    accessibilityLabel={t(item.label)}
-                    onPress={() => section.set(item.id)}
-                  >
-                    <Icon name={item.icon} size={16} />
-                    <Text
-                      class={`flex-1 text-sm ${
-                        selected
-                          ? "font-medium text-foreground"
-                          : "text-foreground/80"
-                      }`}
+            ) : (
+              SECTIONS.filter((s) => {
+                const q = query().trim().toLowerCase();
+                return (
+                  t(s.label).toLowerCase().includes(q) ||
+                  s.label.toLowerCase().includes(q)
+                );
+              }).map((item) => {
+                const selected = item.id === section();
+                return (
+                  <View class="flex flex-col gap-1">
+                    {item.group ? (
+                      item.group === "More" ? (
+                        <View class="h-3" />
+                      ) : (
+                        <Text class="px-2 pt-3 text-xs font-medium text-muted-foreground">
+                          {t(item.group)}
+                        </Text>
+                      )
+                    ) : null}
+                    <Button
+                      class={
+                        "flex-row items-center gap-2.5 rounded-md px-2.5 h-8 " +
+                        (selected ? "bg-accent" : "hover:bg-accent/60")
+                      }
+                      accessibilityLabel={t(item.label)}
+                      onPress={() => section.set(item.id)}
                     >
-                      {t(item.label)}
-                    </Text>
-                  </Button>
-                </View>
-              );
-            })}
+                      <Icon name={item.icon} size={16} />
+                      <Text
+                        class={
+                          "flex-1 text-sm " +
+                          (selected ? "font-medium text-foreground" : "text-foreground/80")
+                        }
+                      >
+                        {t(item.label)}
+                      </Text>
+                    </Button>
+                  </View>
+                );
+              })
+            )}
           </View>
         </Scroll>
       </View>
@@ -2341,6 +2520,10 @@ export function SettingsView(props: {
           onSourceControlChange={props.onSourceControlChange}
           catalog={props.catalog}
           onRunProjectAction={props.onRunProjectAction}
+          onRenameProject={props.onRenameProject}
+          onProjectOverrideChange={props.onProjectOverrideChange}
+          onRemoveProject={props.onRemoveProject}
+          projectOverrides={props.projectOverrides}
           threadDefaults={props.threadDefaults}
           onThreadDefaultsChange={props.onThreadDefaultsChange}
           threads={props.threads}
@@ -2428,6 +2611,10 @@ export function SettingsView(props: {
           onSourceControlChange={props.onSourceControlChange}
           catalog={props.catalog}
           onRunProjectAction={props.onRunProjectAction}
+          onRenameProject={props.onRenameProject}
+          onProjectOverrideChange={props.onProjectOverrideChange}
+          onRemoveProject={props.onRemoveProject}
+          projectOverrides={props.projectOverrides}
           threadDefaults={props.threadDefaults}
           onThreadDefaultsChange={props.onThreadDefaultsChange}
           threads={props.threads}
@@ -2532,9 +2719,33 @@ export function SettingsView(props: {
                 {t("Sign in to %{name}", { name: loginFor()!.displayName })}
               </Text>
               <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                accessibilityLabel={t("Cancel sign-in")}
+                onPress={() => {
+                  const inst = loginFor()!;
+                  void killTerminalSession("auth:" + inst.id);
+                  loginFor.set(null);
+                  void reprobeProviderInstance(
+                    inst,
+                    props.providerProbes,
+                    props.onProviderProbesChange,
+                  );
+                }}
+              >
+                <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
                 class="size-8 items-center justify-center rounded-md hover:bg-accent"
                 accessibilityLabel={t("Close")}
-                onPress={() => loginFor.set(null)}
+                onPress={() => {
+                  const inst = loginFor()!;
+                  loginFor.set(null);
+                  void reprobeProviderInstance(
+                    inst,
+                    props.providerProbes,
+                    props.onProviderProbesChange,
+                  );
+                }}
               >
                 <Icon name="x" size={16} />
               </Button>
@@ -2542,6 +2753,8 @@ export function SettingsView(props: {
             <TerminalPane
               note=""
               toolbar={false}
+              sessionKey={"auth:" + loginFor()!.id}
+              label={t("Sign in to %{name}", { name: loginFor()!.displayName })}
               initialInput={loginCommandFor(loginFor()!)}
             />
           </View>
@@ -2562,7 +2775,7 @@ type SettingsContentProps = {
   onGeneralChange: (patch: Partial<GeneralSettings>) => void;
   providers: ProviderInstance[];
   onProvidersChange: (list: ProviderInstance[]) => void;
-  projects: { id: string; name: string; path?: string; envId?: string }[];
+  projects: { id: string; name: string; path?: string; envId?: string; pinned?: boolean; archived?: boolean; icon?: ProjectIconOverride | null }[];
   projectSettings: ProjectSettingsMap;
   onProjectChange: (projectId: string, patch: Partial<ProjectDefaults>) => void;
   worktree: WorktreeSettings;
@@ -2571,6 +2784,10 @@ type SettingsContentProps = {
   onSourceControlChange: (patch: Partial<SourceControlSettings>) => void;
   catalog: ModelCatalog | null;
   onRunProjectAction: (projectId: string, action: ProjectAction) => void;
+  onRenameProject: (projectId: string, name: string) => void;
+  onProjectOverrideChange: (projectId: string, patch: Partial<ProjectOverride>) => void;
+  onRemoveProject: (projectId: string) => void;
+  projectOverrides: ProjectOverridesMap;
   threadDefaults: ThreadDefaults;
   onThreadDefaultsChange: (patch: Partial<ThreadDefaults>) => void;
   threads: Thread[];
@@ -2589,7 +2806,7 @@ type SettingsContentProps = {
   onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
   onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
   onDeleteBot: (slug: string) => void;
-  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"] }) => void;
+  onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"]; purpose?: string }) => void;
   onOpenBotHomeChat: (slug: string) => void;
   onConsolidateBot: (slug: string) => void;
   onOpenBotMemory: (slug: string) => void;
@@ -3261,7 +3478,7 @@ function SettingsContent(props: SettingsContentProps) {
               <Text class="flex-1 text-sm text-foreground">{t("All projects")}</Text>
               {props.settingsScopeProject === "" ? <Icon name="check" size={13} /> : null}
             </MenuItem>
-            {props.projects.map((p) => (
+            {props.projects.filter((p) => !p.archived).map((p) => (
               <MenuItem
                 class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
                 accessibilityLabel={p.name}
@@ -3353,20 +3570,21 @@ function SettingsContent(props: SettingsContentProps) {
           ["dev-artwork", "Dev artwork"],
         ];
   const permMsg = signal<string | null>(null);
+  const modifierLabel = platform === "macos" ? "⌘" : "Ctrl";
   const followDesc = () =>
     props.general.sendShortcut === "mod-enter-multiline"
       ? t(
           "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter for single-line prompts or %{modifier} + Shift + Enter for multiline prompts to do the opposite for one message.",
-          { modifier: "⌘" },
+          { modifier: modifierLabel },
         )
       : props.general.sendShortcut === "mod-enter"
         ? t(
             "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Shift + Enter to do the opposite for one message.",
-            { modifier: "⌘" },
+            { modifier: modifierLabel },
           )
         : t(
             "Queue follow-ups while the agent runs or steer the current run. Press %{modifier} + Enter to do the opposite for one message.",
-            { modifier: "⌘" },
+            { modifier: modifierLabel },
           );
   const createBotOpen = signal(false);
   const createBotName = signal("");
@@ -3375,8 +3593,9 @@ function SettingsContent(props: SettingsContentProps) {
   const createBotModel = signal<ModelSelection | null>(null);
   const editBotSlug = signal<string | null>(null);
   const editBotName = signal("");
-  const editBotPurpose = signal("");
-  const editBotModel = signal<ModelSelection | null>(null);
+  const purposeDraft = signal("");
+  const memoryTab = signal<"soul" | "memory" | "archive">("soul");
+  const consolidatingSlug = signal<string | null>(null);
   const memorySlug = signal<string | null>(null);
   const soulDraft = signal("");
   const memoryDraft = signal("");
@@ -3387,6 +3606,8 @@ function SettingsContent(props: SettingsContentProps) {
   const memoryDirty = signal(false);
   const memorySyncedFor = signal("");
   const syncMemoryDrafts = (bot: BotRecord) => {
+    purposeDraft.set(bot.purpose ?? "");
+    memoryTab.set("soul");
     soulDraft.set(bot.soul);
     memoryDraft.set(bot.memory);
     const map: Record<string, string> = {};
@@ -3414,8 +3635,6 @@ function SettingsContent(props: SettingsContentProps) {
       if (bot) {
         editBotSlug.set(editTarget);
         editBotName.set(bot.title);
-        editBotPurpose.set(bot.purpose);
-        editBotModel.set(bot.model);
       }
       props.onConsumeBotTargets();
     }
@@ -3432,10 +3651,16 @@ function SettingsContent(props: SettingsContentProps) {
   const secretEditId = signal<string | null>(null);
   const secretNameDraft = signal("");
   const secretAccountDraft = signal("");
-  const secretError = signal("");
+  const secretNameError = signal("");
+  const secretAccountError = signal("");
   const revealedSecretId = signal<string | null>(null);
   const deviceEdit = signal<{ kind: DeviceHost["kind"]; id: string | null } | null>(null);
   const devLabel = signal("");
+  const devTestProbe = signal<{ testing: boolean; ok: boolean | null; detail: string }>({
+    testing: false,
+    ok: null,
+    detail: "",
+  });
   const devTarget = signal("");
   const devIdentityFile = signal("");
   const devPort = signal("");
@@ -3487,35 +3712,104 @@ function SettingsContent(props: SettingsContentProps) {
   // Read-only subset: only shortcuts actually wired in NSH (ThreadView
   // keymap bindings). Keystroke labels follow the Chat send-shortcut
   // mode, mirroring the original's resolveShortcutForComposerModifier.
-  const kbRows = () => {
+  const kbGroups = () => {
     const q = kbQuery().trim().toLowerCase();
     const mode = props.general.sendShortcut;
-    const rows = [
+    const groups: { title: TranslationKey; rows: { label: string; keys: string }[] }[] = [
       {
-        label: t("Send message"),
-        keys:
-          mode === "mod-enter"
-            ? keymap.label("mod+enter")
-            : mode === "mod-enter-multiline"
-              ? `${keymap.label("enter")} / ${keymap.label("mod+enter")}`
-              : keymap.label("enter"),
+        title: "Navigation",
+        rows: [
+          { label: t("Sidebar: Toggle"), keys: keymap.label("mod+b") },
+          { label: t("Navigation: Back"), keys: keymap.label("mod+[") },
+          { label: t("Navigation: Forward"), keys: keymap.label("mod+]") },
+          { label: t("Right Panel: Close"), keys: keymap.label("mod+w") },
+          { label: t("Command Palette: Toggle"), keys: keymap.label("mod+k") },
+          { label: t("File Picker: Toggle"), keys: keymap.label("mod+p") },
+          { label: t("Right Panel: Toggle"), keys: keymap.label("mod+alt+b") },
+          { label: t("Right Panel: New"), keys: keymap.label("mod+t") },
+          { label: t("Thread Panel: Toggle"), keys: keymap.label("mod+shift+b") },
+          { label: t("Editor: Open Favorite"), keys: keymap.label("mod+o") },
+          { label: t("Appearance: Cycle"), keys: keymap.label("mod+alt+shift+a") },
+        ],
       },
       {
-        label: t("Composer: Opposite Queue or Steer Action"),
-        keys:
-          mode === "mod-enter"
-            ? keymap.label("mod+shift+enter")
-            : mode === "mod-enter-multiline"
-              ? `${keymap.label("mod+enter")} / ${keymap.label("mod+shift+enter")}`
-              : keymap.label("mod+enter"),
+        title: "Threads",
+        rows: [
+          {
+            label: t("Thread: Jump: %{range}", { range: "1-9" }),
+            keys: keymap.label("mod+1") + "-" + keymap.label("mod+9"),
+          },
+          { label: t("Chat: Find"), keys: keymap.label("mod+f") },
+          {
+            label: t("Chat: New"),
+            keys: keymap.label("mod+n") + " / " + keymap.label("mod+shift+o"),
+          },
+          { label: t("Thread: Previous"), keys: keymap.label("mod+shift+[") },
+          { label: t("Thread: Next"), keys: keymap.label("mod+shift+]") },
+          { label: t("Thread: Settle"), keys: keymap.label("mod+shift+s") },
+          { label: t("Thread: Pin"), keys: keymap.label("mod+shift+p") },
+          { label: t("Thread: Undo"), keys: keymap.label("mod+z") },
+        ],
+      },
+      {
+        title: "Composer",
+        rows: [
+          {
+            label: t("Send message"),
+            keys:
+              mode === "mod-enter"
+                ? keymap.label("mod+enter")
+                : mode === "mod-enter-multiline"
+                  ? keymap.label("enter") + " / " + keymap.label("mod+enter")
+                  : keymap.label("enter"),
+          },
+          {
+            label: t("Composer: Opposite Queue or Steer Action"),
+            keys:
+              mode === "mod-enter"
+                ? keymap.label("mod+shift+enter")
+                : mode === "mod-enter-multiline"
+                  ? keymap.label("mod+enter") + " / " + keymap.label("mod+shift+enter")
+                  : keymap.label("mod+enter"),
+          },
+          {
+            label: t("Model Picker: Jump: %{range}", { range: "1-9" }),
+            keys: keymap.label("mod+1") + "-" + keymap.label("mod+9"),
+          },
+          {
+            label: t("Model Picker: Previous Provider"),
+            keys: keymap.label("mod+shift+arrowup"),
+          },
+          {
+            label: t("Model Picker: Next Provider"),
+            keys: keymap.label("mod+shift+arrowdown"),
+          },
+        ],
+      },
+      {
+        title: "Terminal",
+        rows: [{ label: t("Terminal: Toggle"), keys: keymap.label("mod+j") }],
+      },
+      {
+        title: "Preview & diff",
+        rows: [
+          { label: t("Diff: Toggle"), keys: keymap.label("mod+d") },
+          { label: t("Preview: Toggle"), keys: keymap.label("mod+shift+j") },
+        ],
       },
     ];
-    return rows.filter(
-      (r) =>
-        !q ||
-        r.label.toLowerCase().includes(q) ||
-        r.keys.toLowerCase().includes(q),
-    );
+    if (!q) return groups;
+    return groups
+      .map((g) => ({
+        title: g.title,
+        rows: g.rows.filter(
+          (r) =>
+            r.label.toLowerCase().includes(q) ||
+            r.keys.toLowerCase().includes(q) ||
+            t(g.title).toLowerCase().includes(q),
+        ),
+      }))
+      .filter((g) => g.rows.length);
   };
   const speechAvail = signal<boolean | null>(null);
   effect(() => {
@@ -3542,10 +3836,45 @@ function SettingsContent(props: SettingsContentProps) {
   const customEditError = signal("");
   const advisoryOpenFor = signal<string | null>(null);
   const modelFilter = signal("");
-  const usageAdding = signal<"" | "relay" | "http">("");
-  const usageNameDraft = signal("");
+  const usageAdding = signal<"" | "cliproxy" | "http">("");
   const usageUrlDraft = signal("");
-  const usageFormError = signal("");
+  const usageKeyDraft = signal("");
+  const usageLabelDraft = signal("");
+  const usageRemoving = signal<string | null>(null);
+  const usageSnapshots = signal<Record<string, UsageLimitSourceFetch>>({});
+  const usageFetchNonce = signal(0);
+  const usageCacheKey = (src: UsageSource) =>
+    [src.id, src.kind, src.url, src.key].join(String.fromCharCode(10));
+  effect(() => {
+    usageFetchNonce();
+    for (const src of props.usageSources) {
+      if (!src.enabled) continue;
+      const key = usageCacheKey(src);
+      if (usageSnapshots()[key]) continue;
+      usageSnapshots.set({
+        ...usageSnapshots(),
+        [key]: { sourceId: src.id, checkedAt: "", accounts: [] },
+      });
+      void fetchUsageLimitSource(src).then((res) => {
+        usageSnapshots.set({ ...usageSnapshots(), [key]: res });
+      });
+    }
+  });
+  const usageSnapshotOf = (src: UsageSource) => usageSnapshots()[usageCacheKey(src)];
+  const usageSourceLabelOf = (src: UsageSource) => src.label?.trim() || src.url;
+  const usageCanSave = (): boolean => {
+    const kind = usageAdding();
+    const url = usageUrlDraft().trim();
+    if (kind === "http") {
+      try {
+        const u = new URL(url);
+        return (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
+      } catch {
+        return false;
+      }
+    }
+    return url.length > 0 && usageKeyDraft().trim() !== "";
+  };
   const updatingAll = signal(false);
   const exeDraft = signal("");
   const serverUrlDraft = signal("");
@@ -3711,6 +4040,125 @@ function SettingsContent(props: SettingsContentProps) {
       props.providers.map((i) => (i.id === id ? { ...i, ...patch } : i)),
     );
   const probeOf = (inst: ProviderInstance) => props.providerProbes[probeKey(inst)];
+  const authNotes = signal<Record<string, string>>({});
+  const authBusyFor = signal<string | null>(null);
+  const emailVisibleFor = signal<string | null>(null);
+  const signOutForId = signal<string | null>(null);
+  const showAccountFor = (inst: ProviderInstance) => accountKindFor(inst, probeOf(inst)) !== "none";
+  const reprobeInst = (inst: ProviderInstance) =>
+    reprobeProviderInstance(inst, props.providerProbes, props.onProviderProbesChange);
+  const runAcpAuth = async (inst: ProviderInstance) => {
+    if (authBusyFor()) return;
+    authBusyFor.set(inst.id);
+    try {
+      const result = await acpAuthenticateOnce({
+        providerID: inst.driver === "antigravity" ? "antigravity" : "acp:" + (inst.agentId ?? ""),
+        instance: {
+          driver: inst.driver,
+          executable: inst.executable,
+          env: inst.env,
+          agentId: inst.agentId,
+          launchArgs: inst.launchArgs,
+        },
+        workspace: props.projects.find((p) => p.path)?.path ?? "",
+      });
+      authNotes.set({
+        ...authNotes(),
+        [inst.id]: result.ok
+          ? t("Signed in.")
+          : result.message || t("Provider sign-in failed. Try again."),
+      });
+      await reprobeInst(inst);
+    } finally {
+      authBusyFor.set(null);
+    }
+  };
+  const signOutInstance = (inst: ProviderInstance) => {
+    signOutForId.set(inst.id);
+  };
+  const confirmSignOut = async (inst: ProviderInstance) => {
+    signOutForId.set(null);
+    await runProviderLogout(inst.driver, inst.executable, inst.env);
+    await reprobeInst(inst);
+  };
+  const accountDescriptionNode = (inst: ProviderInstance) => {
+    const kind = accountKindFor(inst, probeOf(inst));
+    const email = probeOf(inst)?.email?.trim();
+    if (kind === "signedIn" && email) {
+      const shown = emailVisibleFor() === inst.id;
+      return (
+        <View class="flex-row items-center gap-1">
+          <Text class="text-xs text-muted-foreground">{t("Signed in as")}</Text>
+          <Button
+            accessibilityLabel={t("Toggle account email visibility")}
+            tooltip={shown ? t("Click to hide email") : t("Click to reveal email")}
+            onPress={() => emailVisibleFor.set(shown ? null : inst.id)}
+          >
+            <Text class="text-xs font-mono text-muted-foreground">
+              {shown ? email : redactedPlaceholder(email)}
+            </Text>
+          </Button>
+        </View>
+      );
+    }
+    const note = authNotes()[inst.id];
+    const text =
+      kind === "signedIn"
+        ? t("Signed in.")
+        : note
+          ? note
+          : kind === "credentials"
+            ? t("Connect on %{environment} to load models.", {
+                environment: machineName() ?? t("This machine"),
+              })
+            : t("Sign in on %{environment}.", {
+                environment: machineName() ?? t("This machine"),
+              });
+    return <Text class="text-xs text-muted-foreground">{text}</Text>;
+  };
+  const primaryAccountButton = (inst: ProviderInstance) => {
+    const kind = accountKindFor(inst, probeOf(inst));
+    const btnClass =
+      "h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0";
+    if (kind === "terminal" || kind === "signedIn") {
+      if (!loginCommandFor(inst)) return null;
+      return (
+        <Button
+          class={btnClass}
+          accessibilityLabel={t("Sign in")}
+          onPress={() => props.onLoginRequest(inst)}
+        >
+          <Text class="text-xs font-medium text-foreground">
+            {kind === "signedIn" ? t("Change account") : t("Sign in")}
+          </Text>
+        </Button>
+      );
+    }
+    if (kind === "credentials") {
+      return (
+        <Button
+          class={btnClass}
+          accessibilityLabel={t("Connect")}
+          onPress={() => void reprobeInst(inst)}
+        >
+          <Text class="text-xs font-medium text-foreground">{t("Connect")}</Text>
+        </Button>
+      );
+    }
+    if (kind === "acp") {
+      return (
+        <Button
+          class={btnClass}
+          accessibilityLabel={t("Sign in")}
+          disabled={authBusyFor() === inst.id}
+          onPress={() => void runAcpAuth(inst)}
+        >
+          <Text class="text-xs font-medium text-foreground">{t("Sign in")}</Text>
+        </Button>
+      );
+    }
+    return null;
+  };
   // --- Text generators + Advanced (Providers page lower sections) ---
   const tgEditing = signal<{ id: string } | "new" | null>(null);
   const tgPreset = signal("openai");
@@ -3725,6 +4173,62 @@ function SettingsContent(props: SettingsContentProps) {
   const tgModelsError = signal("");
   const tgRefreshing = signal(false);
   const tgSearchDraft = signal("");
+  const tgModelCache = signal<Record<string, { id: string; name: string }[]>>({});
+  const tgTestResult = signal<{ key: string; error: string | null } | null>(null);
+  const tgTesting = signal(false);
+  const tgCacheKey = (id: string, entry: TextGeneratorEntry) =>
+    [id, entry.kind, entry.baseUrl, entry.apiKey].join(String.fromCharCode(10));
+  effect(() => {
+    const gens = props.textGenerators;
+    for (const [id, entry] of Object.entries(gens)) {
+      if (!entry.enabled) continue;
+      const key = tgCacheKey(id, entry);
+      if (tgModelCache()[key]) continue;
+      tgModelCache.set({ ...tgModelCache(), [key]: [] });
+      void listTextGeneratorModels(entry.baseUrl, entry.apiKey, entry.kind).then((models) => {
+        tgModelCache.set({ ...tgModelCache(), [key]: models ?? [] });
+      });
+    }
+  });
+  const tgModelsOf = (id: string) => {
+    const entry = props.textGenerators[id];
+    if (!entry) return [];
+    return tgModelCache()[tgCacheKey(id, entry)] ?? [];
+  };
+  // Text generation targets (original useTextGenerationTargets): catalog
+  // providers plus enabled text generators as picker stand-ins. A
+  // generator replaces a catalog provider with the same id; a selected
+  // model missing from the loaded list keeps its row while loading.
+  const textGenCatalog = (): ModelCatalog => {
+    const gens = props.textGenerators;
+    const base = props.catalog;
+    const providers = (base?.providers ?? []).filter((p) => !(p.id in gens));
+    const selectedSlugs = (providerId: string): string[] => {
+      const slugs: string[] = [];
+      const sels = [
+        props.threadDefaults.textGenerationModel,
+        props.sourceControl.writerModel,
+        props.sourceControl.reviewGuideModel,
+        props.general.speechPostProcessingModel,
+      ];
+      for (const s of sels) {
+        if (s && s.providerID === providerId && s.modelID && !slugs.includes(s.modelID)) {
+          slugs.push(s.modelID);
+        }
+      }
+      return slugs;
+    };
+    for (const [id, entry] of Object.entries(gens)) {
+      if (!entry.enabled) continue;
+      const models = tgModelsOf(id).map((m) => ({ id: m.id, label: m.name }));
+      for (const slug of selectedSlugs(id)) {
+        if (!models.some((m) => m.id === slug)) models.push({ id: slug, label: slug });
+      }
+      providers.push({ id, name: tgDisplayName(entry), models });
+    }
+    return { providers, connected: base?.connected ?? [], defaults: base?.defaults ?? {} };
+  };
+
   const healthIntervalDraft = signal<string | null>(null);
   const TG_PRESETS: {
     id: string;
@@ -3793,6 +4297,68 @@ function SettingsContent(props: SettingsContentProps) {
     let id = base;
     for (let suffix = 2; taken.has(id); suffix += 1) id = base + "-" + String(suffix);
     return id;
+  };
+  // One wizard "Use it" task row (original TextGenerationTaskPicker):
+  // label + follows/test status, picker over text generation targets,
+  // and a Test button when the effective selection is a generator.
+  const renderTgTaskRow = (row: {
+    label: string;
+    own: ModelSelection | null;
+    effective: ModelSelection | null;
+    noneLabel: string;
+    onChange: (sel: ModelSelection | null) => void;
+  }) => {
+    const testKey = row.effective
+      ? row.effective.providerID + ":" + row.effective.modelID
+      : "";
+    const entry = row.effective ? props.textGenerators[row.effective.providerID] : undefined;
+    const shown = tgTestResult() && tgTestResult()!.key === testKey ? tgTestResult() : null;
+    return (
+      <View class="flex-row items-start justify-between gap-3">
+        <View class="flex-1 min-w-0 gap-0.5">
+          <Text class="text-sm text-foreground">{row.label}</Text>
+          {shown?.error ? (
+            <Text class="text-xs text-red-600">{shown.error}</Text>
+          ) : shown && row.effective ? (
+            <Text class="text-xs text-muted-foreground">
+              {t("%{model} answered. It works.", { model: row.effective.modelID })}
+            </Text>
+          ) : row.own === null && row.effective ? (
+            <Text class="text-xs text-muted-foreground">
+              {t("Follows the text generation model")}
+            </Text>
+          ) : null}
+        </View>
+        <View class="w-56 shrink-0">
+          <ModelSelect
+            catalog={textGenCatalog()}
+            value={row.effective}
+            noneLabel={row.noneLabel}
+            accessibilityLabel={row.label}
+            onChange={(sel) => row.onChange(sel)}
+          />
+        </View>
+        {entry && row.effective ? (
+          <Button
+            class="h-8 px-3 shrink-0 items-center justify-center rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Test")}
+            disabled={tgTesting()}
+            onPress={() => {
+              const ent = entry!;
+              const model = row.effective!.modelID;
+              const key = testKey;
+              tgTesting.set(true);
+              void testTextGeneratorModel(ent, model).then((error) => {
+                tgTesting.set(false);
+                tgTestResult.set({ key, error });
+              });
+            }}
+          >
+            <Text class="text-xs font-medium text-foreground">{t("Test")}</Text>
+          </Button>
+        ) : null}
+      </View>
+    );
   };
   const openTgEditor = (target: { id: string; entry: TextGeneratorEntry } | null) => {
     tgFormError.set("");
@@ -4310,6 +4876,16 @@ function SettingsContent(props: SettingsContentProps) {
 const storageInfo = signal<{ key: string; bytes: number }[]>([]);
 const diagProbes = signal<Record<string, ProviderProbe>>({});
 const diagLoaded = signal(false);
+const diagProcesses = signal<{
+  rootPid: number | null;
+  processes: ServeProcessInfo[];
+} | null>(null);
+const loadDiagProcesses = () => {
+  diagProcesses.set(null);
+  void probeServeProcesses()
+    .then((r) => diagProcesses.set(r))
+    .catch(() => diagProcesses.set({ rootPid: null, processes: [] }));
+};
 const formatBytes = (n: number) =>
   n < 1024
     ? `${n} B`
@@ -4365,6 +4941,9 @@ effect(() => {
   if ((sec === "diagnostics" || sec === "maintenance" || sec === "connections") && !diagLoaded()) {
     void loadDiagnostics();
   }
+  if (sec === "diagnostics" && diagProcesses() === null) {
+    loadDiagProcesses();
+  }
 });
 const storageRows = () => (
   <View class="border border-border rounded-lg px-4">
@@ -4384,44 +4963,46 @@ const storageRows = () => (
     </View>
   </View>
 );
-const renderAbout = () => (
-  <View class="gap-6">
-    <View class="gap-3">
-      <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
-      <View class="border border-border rounded-lg px-4">
-        <SettingRow
-          first
-          label={t("Version")}
-          description={`${appInfo().name ?? "t1code-nsh"} ${appInfo().version ?? ""}`}
-        />
-        <SettingRow label={t("Platform")} description={platform} />
+const renderAbout = () => {
+  const version = appInfo().version ?? "";
+  return (
+    <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={version ? t("Version") + " " + version : t("Version")}
+            description={t("Current version of the application.")}
+          />
+        </View>
       </View>
-    </View>
-    <View class="gap-3">
-      <Text class="text-base font-semibold text-foreground">{t("Legal")}</Text>
-      <View class="border border-border rounded-lg px-4">
-        <SettingRow
-          first
-          label={t("Open source licenses")}
-          description={t("Notices for dependencies, assets, and optional tools used by T3 Code.")}
-        />
-        <View class="border-t border-border/60 py-2 gap-1">
-          <Text class="text-xs text-muted-foreground">
-            Native Shell (nsh) · nsh-extra · nsh-core · nsh-base · t1code-nsh-native
-          </Text>
-          <Text class="text-xs text-muted-foreground">
-            {t("Dependency notices are listed by name; full texts ship with each package.")}
-          </Text>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Legal")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Privacy policy")}
+            description={t(
+              "How we handle your data, including the pseudonymous product usage data T3 Code collects.",
+            )}
+          />
+          <SettingRow
+            label={t("Open source licenses")}
+            description={t("Notices for dependencies, assets, and optional tools used by T3 Code.")}
+          />
         </View>
       </View>
     </View>
-  </View>
-);
+  );
+};
+
 const renderLabs = () => {
   const labs = props.labsSettings;
   const setLabs = (patch: Partial<LabsSettings>) => props.onLabsChange(patch);
-  const feedbackDesc =
-    labs.agentFeedbackMode === "on-request"
+  const feedbackDesc = props.settingsMixed["labs.agentFeedbackMode"]
+    ? t("The selected machines use different agent feedback modes.")
+    : labs.agentFeedbackMode === "on-request"
       ? t(
           "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve.",
         )
@@ -4437,6 +5018,32 @@ const renderLabs = () => {
         <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
+            label={t("Boring sidebar (group by project)")}
+            description={t(
+              "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+            )}
+          >
+            <SettingsSwitch
+              checked={labs.boringSidebarEnabled}
+              label={t("Boring sidebar (group by project)")}
+              onChange={(v) => setLabs({ boringSidebarEnabled: v })}
+            />
+          </SettingRow>
+          {labs.boringSidebarEnabled ? (
+            <SettingRow
+              label={t("Two-line folder rows")}
+              description={t(
+                "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
+              )}
+            >
+              <SettingsSwitch
+                checked={labs.boringSidebarMultilineRows}
+                label={t("Two-line folder rows")}
+                onChange={(v) => setLabs({ boringSidebarMultilineRows: v })}
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
             label={t("Thread groups")}
             description={t(
               "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them.",
@@ -4450,9 +5057,97 @@ const renderLabs = () => {
             />
           </SettingRow>
           <SettingRow
+            label={t("Thread pop-out windows")}
+            description={t("Right-click a thread to open it in its own window.")}
+          >
+            <SettingsSwitch
+              checked={labs.threadPopoutWindowsEnabled}
+              label={t("Thread pop-out windows")}
+              onChange={(v) => setLabs({ threadPopoutWindowsEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Guest links")}
+            description={t(
+              "Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in Sharing & access. Turning it off stops every guest link.",
+            )}
+          >
+            <ScopedSettingsSwitch
+              checked={labs.guestSharingEnabled}
+              mixed={props.settingsMixed["labs.guestSharingEnabled"] === true}
+              label={t("Guest links")}
+              onChange={(v) => setLabs({ guestSharingEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Workflows")}
+            description={t(
+              "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
+            )}
+          >
+            <ScopedSettingsSwitch
+              checked={labs.workflowsEnabled}
+              mixed={props.settingsMixed["labs.workflowsEnabled"] === true}
+              label={t("Workflows")}
+              onChange={(v) => setLabs({ workflowsEnabled: v })}
+            />
+          </SettingRow>
+          {labs.workflowsEnabled ? (
+            <SettingRow
+              label={t("Skipped runs kept")}
+              description={t(
+                "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
+              )}
+              onReset={
+                props.settingsMixed["labs.workflowSkippedRunsKept"] ||
+                labs.workflowSkippedRunsKept !== 500
+                  ? () => setLabs({ workflowSkippedRunsKept: 500 })
+                  : undefined
+              }
+              resetLabel={t("Reset skipped runs kept to default")}
+            >
+              {props.settingsMixed["labs.workflowSkippedRunsKept"] ? (
+                <MixedSelectBox label={t("Skipped runs kept")} />
+              ) : (
+              <RetentionInput
+                label={t("Skipped runs kept")}
+                value={labs.workflowSkippedRunsKept}
+                min={0}
+                onChange={(n) => setLabs({ workflowSkippedRunsKept: n ?? 500 })}
+              />
+              )}
+            </SettingRow>
+          ) : null}
+          <SettingRow
+            label={t("MCP gateway")}
+            description={t(
+              "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
+            )}
+          >
+            <ScopedSettingsSwitch
+              checked={labs.mcpGatewayEnabled}
+              mixed={props.settingsMixed["labs.mcpGatewayEnabled"] === true}
+              label={t("MCP gateway")}
+              onChange={(v) => setLabs({ mcpGatewayEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Simlock device hosts (alpha)")}
+            description={t(
+              "Let the Device panel lease simulators and emulators from your own Simlock pool, added in Devices. An alpha that may change or break. T3 Code never installs Simlock.",
+            )}
+          >
+            <ScopedSettingsSwitch
+              checked={labs.simlockDeviceHostsEnabled}
+              mixed={props.settingsMixed["labs.simlockDeviceHostsEnabled"] === true}
+              label={t("Simlock device hosts")}
+              onChange={(v) => setLabs({ simlockDeviceHostsEnabled: v })}
+            />
+          </SettingRow>
+          <SettingRow
             label={t("Fast worktree checkout")}
             description={t(
-              "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
+              "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
             )}
           >
             <ScopedSettingsSwitch
@@ -4483,49 +5178,6 @@ const renderLabs = () => {
             />
             )}
           </SettingRow>
-          <SettingRow
-            label={t("Suggest next prompt")}
-            description={t(
-              "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
-            )}
-          >
-            <ScopedSettingsSwitch
-              checked={labs.promptSuggestionsEnabled}
-              mixed={props.settingsMixed["labs.promptSuggestionsEnabled"] === true}
-              label={t("Suggest next prompt")}
-              onChange={(v) => setLabs({ promptSuggestionsEnabled: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("MCP gateway")}
-            description={t(
-              "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
-            )}
-          >
-            <ScopedSettingsSwitch
-              checked={labs.mcpGatewayEnabled}
-              mixed={props.settingsMixed["labs.mcpGatewayEnabled"] === true}
-              label={t("MCP gateway")}
-              onChange={(v) => setLabs({ mcpGatewayEnabled: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Skipped runs kept")}
-            description={t(
-              "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
-            )}
-          >
-            {props.settingsMixed["labs.workflowSkippedRunsKept"] ? (
-              <MixedSelectBox label={t("Skipped runs kept")} />
-            ) : (
-            <RetentionInput
-              label={t("Skipped runs kept")}
-              value={labs.workflowSkippedRunsKept}
-              min={0}
-              onChange={(n) => setLabs({ workflowSkippedRunsKept: n ?? 500 })}
-            />
-            )}
-          </SettingRow>
         </View>
       </View>
       <Text class="text-xs text-muted-foreground">
@@ -4534,56 +5186,93 @@ const renderLabs = () => {
     </View>
   );
 };
+
 const renderDiagnostics = () => {
-  const copied = signal(false);
-  const providerRows = props.providers.filter((i) => i.enabled);
+  const diag = diagProcesses();
+  const procs = diag?.processes ?? [];
+  const rootPid = diag?.rootPid ?? null;
+  const children = procs.filter((p) => p.pid !== rootPid);
+  const cpuTotal = children.reduce((a, p) => a + p.cpu, 0);
+  const rssTotal = children.reduce((a, p) => a + p.rssKb, 0);
+  const procName = (command: string) => {
+    const first = command.split(" ")[0] ?? command;
+    const base = first.split("/").pop() ?? first;
+    return base || command;
+  };
   return (
     <View class="gap-6">
       <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Providers")}</Text>
+        <View class="flex-row items-center gap-2">
+          <Text class="flex-1 text-base font-semibold text-foreground">
+            {t("Live Processes")}
+          </Text>
+          <Button
+            class="size-8 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Refresh process diagnostics")}
+            tooltip={t("Refresh process diagnostics")}
+            onPress={() => loadDiagProcesses()}
+          >
+            <Icon name="rotate-cw" size={14} />
+          </Button>
+        </View>
         <View class="border border-border rounded-lg px-4">
-          {providerRows.map((inst, idx) => {
-            const pr = diagProbes()[inst.driver];
-            const status = !pr
-              ? ""
-              : !pr.path
-                ? t("Not installed")
-                : pr.authenticated
-                  ? t("Authenticated")
-                  : pr.authenticated === false
-                    ? t("Not signed in")
-                    : t("Enabled");
-            return (
+          {diag === null ? (
+            <SettingRow first label={t("Loading live processes...")} description={""} />
+          ) : procs.length === 0 ? (
+            <SettingRow
+              first
+              label={t("No live descendant processes found.")}
+              description={""}
+            />
+          ) : (
+            <>
               <SettingRow
-                first={idx === 0}
-                label={inst.displayName}
-                description={
-                  [pr?.version ? `v${pr.version}` : "", status].filter(Boolean).join(" · ") ||
-                  t("Checking…")
-                }
+                first
+                label={t("Child Processes")}
+                description={String(children.length)}
               />
-            );
-          })}
+              <SettingRow
+                label={t("CPU")}
+                description={cpuTotal.toFixed(1) + "%"}
+              />
+              <SettingRow
+                label={t("Memory")}
+                description={formatBytes(rssTotal * 1024)}
+              />
+              <SettingRow
+                label={t("Server PID")}
+                description={rootPid !== null ? String(rootPid) : ""}
+              />
+              {procs.map((p) => (
+                <SettingRow
+                  label={procName(p.command)}
+                  description={
+                    "PID " +
+                    String(p.pid) +
+                    " · " +
+                    p.cpu.toFixed(1) +
+                    "% CPU · " +
+                    formatBytes(p.rssKb * 1024)
+                  }
+                />
+              ))}
+            </>
+          )}
         </View>
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Storage")}</Text>
         {storageRows()}
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("App")}</Text>
-        <View class="border border-border rounded-lg px-4">
-          <SettingRow
-            first
-            label={t("Version")}
-            description={`${appInfo().name ?? "t1code-nsh"} ${appInfo().version ?? ""}`}
-          />
-          <SettingRow label={t("Platform")} description={platform} />
-        </View>
-      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "Resource history and trace diagnostics need the T3 server process sampler and trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.",
+        )}
+      </Text>
     </View>
   );
 };
+
 const renderMaintenance = () => {
   const archivedCount = props.threads.filter((x) => x.archived).length;
   const note = signal("");
@@ -4591,6 +5280,18 @@ const renderMaintenance = () => {
     note.set(text);
     setTimeout(() => note.set(""), 3000);
   };
+  const td = () => props.threadDefaults;
+  const setTdRow = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
+  const profileDesc =
+    td().backgroundActivityProfile === "performance"
+      ? t(
+          "Allows scoped background probes while any subscribed client remains connected.",
+        )
+      : td().backgroundActivityProfile === "battery-saver"
+        ? t(
+            "Also pauses background probes when the host or client is on battery.",
+          )
+        : t("Pauses probes for idle clients, locked hosts, or low power mode.");
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -4602,12 +5303,18 @@ const renderMaintenance = () => {
             description={t(
               "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
             )}
+            onReset={
+              !td().checkProviderUpdates
+                ? () => setTdRow({ checkProviderUpdates: true })
+                : undefined
+            }
+            resetLabel={t("Reset provider update checks to default")}
           >
             <ScopedSettingsSwitch
-              checked={props.threadDefaults.checkProviderUpdates}
+              checked={td().checkProviderUpdates}
               mixed={props.settingsMixed["threadDefaults.checkProviderUpdates"] === true}
               label={t("Check provider versions")}
-              onChange={(v) => props.onThreadDefaultsChange({ checkProviderUpdates: v })}
+              onChange={(v) => setTdRow({ checkProviderUpdates: v })}
             />
           </SettingRow>
           <SettingRow
@@ -4615,12 +5322,18 @@ const renderMaintenance = () => {
             description={t(
               "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.",
             )}
+            onReset={
+              !td().continueAfterRestarts
+                ? () => setTdRow({ continueAfterRestarts: true })
+                : undefined
+            }
+            resetLabel={t("Reset continue threads after restarts to default")}
           >
             <ScopedSettingsSwitch
-              checked={props.threadDefaults.continueAfterRestarts}
+              checked={td().continueAfterRestarts}
               mixed={props.settingsMixed["threadDefaults.continueAfterRestarts"] === true}
               label={t("Continue threads after restarts")}
-              onChange={(v) => props.onThreadDefaultsChange({ continueAfterRestarts: v })}
+              onChange={(v) => setTdRow({ continueAfterRestarts: v })}
             />
           </SettingRow>
         </View>
@@ -4632,22 +5345,88 @@ const renderMaintenance = () => {
         <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
+            label={t("Background activity")}
+            description={profileDesc}
+            onReset={
+              td().backgroundActivityProfile !== "balanced"
+                ? () => setTdRow({ backgroundActivityProfile: "balanced" })
+                : undefined
+            }
+            resetLabel={t("Reset background activity to default")}
+          >
+            {props.settingsMixed["threadDefaults.backgroundActivityProfile"] ? (
+              <MixedSelectBox label={t("Background activity profile")} />
+            ) : (
+            <MiniSelect
+              value={td().backgroundActivityProfile}
+              options={[
+                { value: "balanced", label: t("Balanced") },
+                { value: "performance", label: t("Performance") },
+                { value: "battery-saver", label: t("Battery saver") },
+              ]}
+              accessibilityLabel={t("Background activity profile")}
+              onChange={(v) =>
+                setTdRow({
+                  backgroundActivityProfile:
+                    v === "performance" || v === "battery-saver" ? v : "balanced",
+                })
+              }
+            />
+            )}
+          </SettingRow>
+          <SettingRow
             label={t("Keep awake while agents work")}
             description={t(
               "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
             )}
+            onReset={
+              !td().keepAwake ? () => setTdRow({ keepAwake: true }) : undefined
+            }
+            resetLabel={t("Reset keep awake while agents work to default")}
           >
             <ScopedSettingsSwitch
-              checked={props.threadDefaults.keepAwake}
+              checked={td().keepAwake}
               mixed={props.settingsMixed["threadDefaults.keepAwake"] === true}
               label={t("Keep awake while agents work")}
-              onChange={(v) => props.onThreadDefaultsChange({ keepAwake: v })}
+              onChange={(v) => setTdRow({ keepAwake: v })}
             />
           </SettingRow>
         </View>
       </View>
       <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Storage cleanup")}</Text>
+        <Text class="text-base font-semibold text-foreground">{t("Artifacts and logs")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Delete old browser artifacts")}
+            description={t(
+              "Delete saved browser captures after this many days. Older capture links will no longer open.",
+            )}
+          >
+            <RetentionInput
+              label={t("Delete old browser artifacts")}
+              value={td().storageBrowserArtifactsAfterDays}
+              min={1}
+              onChange={(n) => setTdRow({ storageBrowserArtifactsAfterDays: n })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Delete old rotated logs")}
+            description={t(
+              "Delete inactive rotated log files after this many days. Current logs are kept.",
+            )}
+          >
+            <RetentionInput
+              label={t("Delete old rotated logs")}
+              value={td().storageLogsAfterDays}
+              min={1}
+              onChange={(n) => setTdRow({ storageLogsAfterDays: n })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Cleanup")}</Text>
         <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
@@ -4675,7 +5454,9 @@ const renderMaintenance = () => {
                   .catch(() => {});
               }}
             >
-              <Text class="text-sm text-foreground">{`${t("Delete")} (${archivedCount})`}</Text>
+              <Text class="text-sm text-foreground">
+                {t("Delete") + " (" + String(archivedCount) + ")"}
+              </Text>
             </Button>
           </SettingRow>
           <SettingRow
@@ -4743,9 +5524,11 @@ const renderMaintenance = () => {
           <SettingRow
             first
             label={t("Diagnostics")}
-            description={t(
-              "Inspect provider status, storage use, and app information on this device.",
-            )}
+            description={
+              props.settingsScopeEnv !== "all"
+                ? t("Inspect processes, resource use, and logs on this environment.")
+                : t("Inspect processes, resource use, and logs on one environment at a time.")
+            }
           >
             <Button
               class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
@@ -4757,16 +5540,33 @@ const renderMaintenance = () => {
           </SettingRow>
         </View>
       </View>
-      <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Storage")}</Text>
-        {storageRows()}
-      </View>
+      <Text class="text-xs text-muted-foreground">
+        {t(
+          "The background activity profile and the artifact/log retention days are stored for now — NSH has no server-side sweep or probe gating yet.",
+        )}
+      </Text>
     </View>
   );
 };
+
 const renderSnapShot = () => {
   const snap = props.snapShotSettings;
   const setSnap = (patch: Partial<SnapShotSettings>) => props.onSnapShotChange(patch);
+  const appleModifierLabels =
+    platform === "macos"
+      ? [
+          { value: "shift", label: "Shift" },
+          { value: "meta", label: "Command" },
+          { value: "control", label: "Control" },
+          { value: "alt", label: "Option" },
+        ]
+      : [
+          { value: "shift", label: "Shift" },
+          { value: "meta", label: "Super" },
+          { value: "control", label: "Ctrl" },
+          { value: "alt", label: "Alt" },
+        ];
+  const soundSelection = snap.playSound ? snap.sound : "off";
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -4775,7 +5575,7 @@ const renderSnapShot = () => {
           <SettingRow
             first
             label={t("Enable snapshots")}
-            description={t("Capture snapshots with the shortcut below.")}
+            description={t("Capture a window and attach it to your current draft.")}
           >
             <SettingsSwitch
               checked={snap.enabled}
@@ -4783,95 +5583,88 @@ const renderSnapShot = () => {
               onChange={(v) => setSnap({ enabled: v })}
             />
           </SettingRow>
-          <SettingRow
-            label={t("Include app text in snapshots")}
-            description={t("Include app text in captured snapshots.")}
-          >
-            <SettingsSwitch
-              checked={snap.includeAccessibility}
-              label={t("Include app text in snapshots")}
-              onChange={(v) => setSnap({ includeAccessibility: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Snapshot shortcut")}
-            description={t("Modifier pair that captures a snapshot.")}
-          >
-            <View class="gap-2">
-              <MiniSelect
-                value={snap.shortcutKind}
-                options={[
-                  { value: "both-shift-keys", label: t("Both Shift keys") },
-                  { value: "modifier-pair", label: t("Modifier pair") },
-                ]}
-                accessibilityLabel={t("Snapshot shortcut")}
-                onChange={(v) =>
-                  setSnap({
-                    shortcutKind: v === "modifier-pair" ? "modifier-pair" : "both-shift-keys",
-                  })
-                }
-              />
-              {snap.shortcutKind === "modifier-pair" ? (
-                <MiniSelect
-                  value={snap.shortcutModifier}
-                  options={["shift", "meta", "control", "alt"].map((m) => ({
-                    value: m,
-                    label: m.charAt(0).toUpperCase() + m.slice(1),
-                  }))}
-                  accessibilityLabel={t("Snapshot shortcut")}
-                  onChange={(v) => setSnap({ shortcutModifier: v })}
+          {snap.enabled ? (
+            <>
+              <SettingRow
+                label={t("Include app text")}
+                description={t("Include text and controls when the app makes them available.")}
+              >
+                <SettingsSwitch
+                  checked={snap.includeAccessibility}
+                  label={t("Include app text in snapshots")}
+                  onChange={(v) => setSnap({ includeAccessibility: v })}
                 />
-              ) : null}
-            </View>
-          </SettingRow>
-          <SettingRow
-            label={t("Play sound")}
-            description={t("Play a sound when a snapshot is captured.")}
-          >
-            <SettingsSwitch
-              checked={snap.playSound}
-              label={t("Play sound")}
-              onChange={(v) => setSnap({ playSound: v })}
-            />
-          </SettingRow>
-          {snap.playSound ? (
-            <SettingRow
-              label={t("Snapshot sound")}
-              description={t("Sound played when a snapshot is captured.")}
-            >
-              <MiniSelect
-                value={snap.sound}
-                options={[
-                  { value: "soft-pop", label: t("Soft pop") },
-                  { value: "camera-shutter", label: t("Camera shutter") },
-                ]}
-                accessibilityLabel={t("Snapshot sound")}
-                onChange={(v) =>
-                  setSnap({ sound: v === "camera-shutter" ? "camera-shutter" : "soft-pop" })
-                }
-              />
-            </SettingRow>
+              </SettingRow>
+              <SettingRow
+                label={t("Capture shortcut")}
+                description={t("Capture the window you're using without switching apps.")}
+              >
+                <View class="gap-2">
+                  <MiniSelect
+                    value={snap.shortcutKind}
+                    options={[
+                      { value: "both-shift-keys", label: t("Both Shift keys") },
+                      { value: "modifier-pair", label: t("Modifier pair") },
+                    ]}
+                    accessibilityLabel={t("Capture shortcut")}
+                    onChange={(v) =>
+                      setSnap({
+                        shortcutKind: v === "modifier-pair" ? "modifier-pair" : "both-shift-keys",
+                      })
+                    }
+                  />
+                  {snap.shortcutKind === "modifier-pair" ? (
+                    <MiniSelect
+                      value={snap.shortcutModifier}
+                      options={appleModifierLabels}
+                      accessibilityLabel={t("Capture shortcut")}
+                      onChange={(v) => setSnap({ shortcutModifier: v })}
+                    />
+                  ) : null}
+                </View>
+              </SettingRow>
+              <SettingRow
+                label={t("Capture sound")}
+                description={t("Choose the sound played when capture starts.")}
+              >
+                <MiniSelect
+                  value={soundSelection}
+                  options={[
+                    { value: "off", label: t("Off") },
+                    { value: "soft-pop", label: t("Whoosh (Default)") },
+                    { value: "camera-shutter", label: t("Click") },
+                  ]}
+                  accessibilityLabel={t("Capture sound")}
+                  onChange={(v) => {
+                    if (v === "off") setSnap({ playSound: false });
+                    else if (v === "camera-shutter")
+                      setSnap({ playSound: true, sound: "camera-shutter" });
+                    else setSnap({ playSound: true, sound: "soft-pop" });
+                  }}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Capture flash")}
+                description={t("Show a gentle cue on the captured window.")}
+              >
+                <SettingsSwitch
+                  checked={snap.flash}
+                  label={t("Flash captured window")}
+                  onChange={(v) => setSnap({ flash: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Capture animations")}
+                description={t("Animate captured windows into your draft.")}
+              >
+                <SettingsSwitch
+                  checked={snap.animations}
+                  label={t("Animate snapshots")}
+                  onChange={(v) => setSnap({ animations: v })}
+                />
+              </SettingRow>
+            </>
           ) : null}
-          <SettingRow
-            label={t("Flash captured window")}
-            description={t("Flash the captured window when a snapshot is taken.")}
-          >
-            <SettingsSwitch
-              checked={snap.flash}
-              label={t("Flash captured window")}
-              onChange={(v) => setSnap({ flash: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Animate snapshots")}
-            description={t("Animate snapshot capture.")}
-          >
-            <SettingsSwitch
-              checked={snap.animations}
-              label={t("Animate snapshots")}
-              onChange={(v) => setSnap({ animations: v })}
-            />
-          </SettingRow>
         </View>
       </View>
       <Text class="text-xs text-muted-foreground">
@@ -4883,13 +5676,188 @@ const renderSnapShot = () => {
 const renderBrowserSettings = () => {
   const bs = props.browserSettings;
   const setBs = (patch: Partial<BrowserSettings>) => props.onBrowserSettingsChange(patch);
+  const zoomLabel = (level: number) => String(Math.round(level * 100)) + "%";
+  const viewport = bs.viewport;
+  const viewportValue =
+    viewport.kind === "fill"
+      ? "__fill"
+      : viewport.presetId
+        ? viewport.presetId
+        : "__responsive";
+  const selectViewport = (value: string) => {
+    if (value === "__fill") {
+      setBs({ viewport: { kind: "fill" } });
+      return;
+    }
+    if (value === "__responsive") {
+      setBs({
+        viewport:
+          viewport.kind === "sized"
+            ? { kind: "sized", width: viewport.width, height: viewport.height }
+            : { kind: "sized", width: 1280, height: 800 },
+      });
+      return;
+    }
+    const preset = PREVIEW_VIEWPORT_PRESETS.find((p) => p.id === value);
+    if (preset) {
+      setBs({
+        viewport: {
+          kind: "sized",
+          width: preset.width,
+          height: preset.height,
+          presetId: preset.id,
+        },
+      });
+    }
+  };
+  const commitDimension = (axis: "width" | "height", raw: string) => {
+    if (viewport.kind !== "sized") return;
+    const n = Number(raw.trim());
+    if (!Number.isInteger(n)) return;
+    const next = {
+      width: axis === "width" ? n : viewport.width,
+      height: axis === "height" ? n : viewport.height,
+    };
+    if (
+      next.width < 240 || next.width > 3840 ||
+      next.height < 240 || next.height > 3840 ||
+      next.width * next.height > 3840 * 2160
+    ) {
+      return;
+    }
+    setBs({ viewport: { kind: "sized", width: next.width, height: next.height } });
+  };
+  const customUrlInvalid =
+    bs.searchEngine === "custom" && !isValidSearchUrlTemplate(bs.customSearchUrl);
   return (
     <View class="gap-6">
       <View class="gap-3">
-        <Text class="text-base font-semibold text-foreground">{t("Browser")}</Text>
+        <Text class="text-base font-semibold text-foreground">{t("Agent access")}</Text>
         <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
+            label={t("Agent browser access")}
+            description={
+              props.settingsScopeProject
+                ? t(
+                    "Allow agents in this project to use the shared browser. Applies when the agent session next starts.",
+                  )
+                : t("Allow agents to use the shared browser. Projects can override it.")
+            }
+            onReset={
+              !bs.agentBrowserAccess
+                ? () => setBs({ agentBrowserAccess: true })
+                : undefined
+            }
+            resetLabel={t("Reset default browser access to default")}
+          >
+            <SettingsSwitch
+              checked={bs.agentBrowserAccess}
+              label={t("Agent browser access")}
+              onChange={(v) => setBs({ agentBrowserAccess: v })}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Browsing")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Open links in")}
+            description={t(
+              "Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way.",
+            )}
+            onReset={
+              bs.linkTarget !== "system" ? () => setBs({ linkTarget: "system" }) : undefined
+            }
+            resetLabel={t("Reset link target to default")}
+          >
+            <MiniSelect
+              value={bs.linkTarget}
+              options={[
+                { value: "system", label: t("Your default browser") },
+                { value: "app", label: "T3 Code" },
+              ]}
+              accessibilityLabel={t("Open links in")}
+              onChange={(v) => setBs({ linkTarget: v === "app" ? "app" : "system" })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Auto-show floating preview")}
+            description={t(
+              "Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.",
+            )}
+            onReset={
+              !bs.autoShowFloatingPreview
+                ? () => setBs({ autoShowFloatingPreview: true })
+                : undefined
+            }
+            resetLabel={t("Reset auto-show floating preview to default")}
+          >
+            <SettingsSwitch
+              checked={bs.autoShowFloatingPreview}
+              label={t("Auto-show floating preview")}
+              onChange={(v) => setBs({ autoShowFloatingPreview: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Search engine")}
+            description={t(
+              "What the address bar searches when you type something that isn't a URL.",
+            )}
+            onReset={
+              bs.searchEngine !== "duckduckgo" || bs.customSearchUrl !== ""
+                ? () => setBs({ searchEngine: "duckduckgo", customSearchUrl: "" })
+                : undefined
+            }
+            resetLabel={t("Reset search engine to default")}
+          >
+            <MiniSelect
+              value={bs.searchEngine}
+              options={[
+                { value: "duckduckgo", label: "DuckDuckGo" },
+                { value: "google", label: "Google" },
+                { value: "bing", label: "Bing" },
+                { value: "brave", label: "Brave Search" },
+                { value: "kagi", label: "Kagi" },
+                { value: "ecosia", label: "Ecosia" },
+                { value: "custom", label: t("Custom") },
+              ]}
+              accessibilityLabel={t("Search engine")}
+              onChange={(v) =>
+                setBs({
+                  searchEngine:
+                    v === "google" || v === "bing" || v === "brave" ||
+                    v === "kagi" || v === "ecosia" || v === "custom"
+                      ? v
+                      : "duckduckgo",
+                })
+              }
+            />
+          </SettingRow>
+          {bs.searchEngine === "custom" ? (
+            <SettingRow
+              label={t("Custom search URL")}
+              description={
+                t("Use %s where the search terms go.") +
+                (customUrlInvalid
+                  ? " " +
+                    t(
+                      "Enter an http or https URL containing %s. Searches use DuckDuckGo until then.",
+                    )
+                  : "")
+              }
+            >
+              <DraftInput
+                value={bs.customSearchUrl}
+                onChange={(v) => setBs({ customSearchUrl: v })}
+                placeholder="https://example.com/search?q=%s"
+                accessibilityLabel={t("Custom search URL")}
+              />
+            </SettingRow>
+          ) : null}
+          <SettingRow
             label={t("Homepage")}
             description={t("Opened in new browser tabs.")}
           >
@@ -4910,61 +5878,189 @@ const renderBrowserSettings = () => {
               onChange={(v) => setBs({ restoreTabs: v })}
             />
           </SettingRow>
+          <AdvancedSettings>
+            <View>
+              <SettingRow
+                controlWidth={320}
+                label={t("Default browser viewport")}
+                description={t(
+                  "Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar.",
+                )}
+                onReset={
+                  viewport.kind !== "fill"
+                    ? () => setBs({ viewport: { kind: "fill" } })
+                    : undefined
+                }
+                resetLabel={t("Reset default browser viewport to default")}
+              >
+                <View class="gap-2 items-end">
+                  <MiniSelect
+                    value={viewportValue}
+                    options={[
+                      { value: "__fill", label: t("Fill panel") },
+                      { value: "__responsive", label: t("Responsive") },
+                      ...PREVIEW_VIEWPORT_PRESETS.map((p) => ({
+                        value: p.id,
+                        label: p.label + " (" + p.detail + ")",
+                      })),
+                    ]}
+                    accessibilityLabel={t("Default browser viewport")}
+                    onChange={selectViewport}
+                  />
+                  {viewport.kind === "sized" ? (
+                    <View class="flex-row items-center gap-1 justify-end">
+                      <DraftInput
+                        value={String(viewport.width)}
+                        onChange={(v) => commitDimension("width", v)}
+                        accessibilityLabel={t("Default viewport width")}
+                        class="w-20 text-sm px-2 py-1.5 border border-border rounded-md"
+                      />
+                      <Text class="text-xs text-muted-foreground">{"×"}</Text>
+                      <DraftInput
+                        value={String(viewport.height)}
+                        onChange={(v) => commitDimension("height", v)}
+                        accessibilityLabel={t("Default viewport height")}
+                        class="w-20 text-sm px-2 py-1.5 border border-border rounded-md"
+                      />
+                      <Button
+                        class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={
+                          viewport.height >= viewport.width
+                            ? t("Rotate to landscape")
+                            : t("Rotate to portrait")
+                        }
+                        tooltip={t("Rotate")}
+                        onPress={() =>
+                          setBs({
+                            viewport: {
+                              kind: "sized",
+                              width: viewport.height,
+                              height: viewport.width,
+                            },
+                          })
+                        }
+                      >
+                        <Icon name="rotate-cw" size={14} />
+                      </Button>
+                    </View>
+                  ) : null}
+                </View>
+              </SettingRow>
+              <SettingRow
+                label={t("Default browser zoom")}
+                description={t("Page zoom applied to new browser tabs.")}
+                onReset={
+                  bs.defaultZoomFactor !== 1
+                    ? () => setBs({ defaultZoomFactor: 1 })
+                    : undefined
+                }
+                resetLabel={t("Reset default browser zoom to default")}
+              >
+                <MiniSelect
+                  value={String(bs.defaultZoomFactor)}
+                  options={PREVIEW_ZOOM_LEVELS.map((level) => ({
+                    value: String(level),
+                    label: zoomLabel(level),
+                  }))}
+                  accessibilityLabel={t("Default browser zoom")}
+                  onChange={(v) => {
+                    const n = Number(v);
+                    if (Number.isFinite(n)) setBs({ defaultZoomFactor: n });
+                  }}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Default browser appearance")}
+                description={t(
+                  "The color scheme pages are told to prefer. System follows your OS setting.",
+                )}
+                onReset={
+                  bs.appearance !== "system"
+                    ? () => setBs({ appearance: "system" })
+                    : undefined
+                }
+                resetLabel={t("Reset default browser appearance to default")}
+              >
+                <MiniSelect
+                  value={bs.appearance}
+                  options={[
+                    { value: "system", label: t("System") },
+                    { value: "light", label: t("Light") },
+                    { value: "dark", label: t("Dark") },
+                  ]}
+                  accessibilityLabel={t("Default browser appearance")}
+                  onChange={(v) =>
+                    setBs({
+                      appearance: v === "light" || v === "dark" ? v : "system",
+                    })
+                  }
+                />
+              </SettingRow>
+            </View>
+          </AdvancedSettings>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Recordings")}</Text>
+        <View class="border border-border rounded-lg px-4">
           <SettingRow
-            label={t("Search engine")}
-            description={t("Used when the address bar text is not a URL.")}
+            first
+            label={t("Browser recording frame rate")}
+            description={t(
+              "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.",
+            )}
+            onReset={
+              bs.recordingFrameRate !== 30
+                ? () => setBs({ recordingFrameRate: 30 })
+                : undefined
+            }
+            resetLabel={t("Reset browser recording frame rate to default")}
           >
             <MiniSelect
-              value={bs.searchEngine}
+              value={String(bs.recordingFrameRate)}
               options={[
-                { value: "duckduckgo", label: "DuckDuckGo" },
-                { value: "google", label: "Google" },
-                { value: "bing", label: "Bing" },
-                { value: "custom", label: t("Custom") },
+                { value: "30", label: "30 fps" },
+                { value: "60", label: "60 fps" },
               ]}
-              accessibilityLabel={t("Search engine")}
-              onChange={(v) =>
-                setBs({
-                  searchEngine:
-                    v === "google" || v === "bing" || v === "custom" ? v : "duckduckgo",
-                })
-              }
+              accessibilityLabel={t("Browser recording frame rate")}
+              onChange={(v) => setBs({ recordingFrameRate: v === "60" ? 60 : 30 })}
             />
           </SettingRow>
-          {bs.searchEngine === "custom" ? (
-            <SettingRow
-              label={t("Custom search URL")}
-              description={t("Use %s where the query goes.")}
-            >
-              <DraftInput
-                value={bs.customSearchUrl}
-                onChange={(v) => setBs({ customSearchUrl: v })}
-                placeholder="https://example.com/?q=%s"
-                accessibilityLabel={t("Custom search URL")}
-              />
-            </SettingRow>
-          ) : null}
           <SettingRow
-            label={t("Default zoom factor")}
-            description={t("Default zoom for new browser tabs.")}
+            label={t("Show key presses in recordings")}
+            description={t(
+              "Show pressed keys and shortcuts in new recordings. Password fields are excluded.",
+            )}
           >
-            <DraftInput
-              value={String(bs.defaultZoomFactor)}
-              onChange={(v) => {
-                const n = Number(v);
-                if (Number.isFinite(n) && n > 0) setBs({ defaultZoomFactor: n });
-              }}
-              accessibilityLabel={t("Default zoom factor")}
+            <SettingsSwitch
+              checked={bs.recordingShowKeyPresses}
+              label={t("Show key presses in recordings")}
+              onChange={(v) => setBs({ recordingShowKeyPresses: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Show mouse presses in recordings")}
+            description={t(
+              "Highlight mouse presses and held buttons in new recordings.",
+            )}
+          >
+            <SettingsSwitch
+              checked={bs.recordingShowMousePresses}
+              label={t("Show mouse presses in recordings")}
+              onChange={(v) => setBs({ recordingShowMousePresses: v })}
             />
           </SettingRow>
         </View>
       </View>
       <Text class="text-xs text-muted-foreground">
-        {t("Default zoom factor is stored for now — NSH WebView has no zoom API.")}
+        {t(
+          "Agent access, link target, floating preview, viewport, appearance, and recording preferences are stored for now — NSH has no agent browser-drive or recording surface yet. Zoom, homepage, tab restore, and search apply in the browser panel.",
+        )}
       </Text>
     </View>
   );
 };
+
 const taskFormOpen = signal(false);
 const editingTaskId = signal<string | null>(null);
 const fTitle = signal("");
@@ -4982,6 +6078,7 @@ const fModel = signal<ModelSelection | null>(null);
 const fPermission = signal<string>("__none");
 const fEnabled = signal(true);
 const fError = signal("");
+const deleteTaskTarget = signal<string | null>(null);
 const armedDeleteTask = signal<string | null>(null);
 const localInputValue = (d: Date) => {
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -4991,19 +6088,17 @@ const openNewTask = () => {
   editingTaskId.set(null);
   fTitle.set("");
   fPrompt.set("");
-  fKind.set("interval");
-  fIntervalMin.set("60");
+  fKind.set("fixed_time");
+  fIntervalMin.set("15");
   fTime.set("09:00");
-  fWeekdays.set([]);
-  const tomorrow = new Date(Date.now() + 86400000);
-  tomorrow.setHours(9, 0, 0, 0);
-  fOnce.set(localInputValue(tomorrow));
+  fWeekdays.set([1, 2, 3, 4, 5]);
+  const nextHour = new Date(Math.ceil(Date.now() / 3600000) * 3600000);
+  fOnce.set(localInputValue(nextHour));
   fProject.set(props.projects[0]?.id ?? "");
   fThreadMode.set("new_thread");
   fThreadId.set("");
-  fEnvMode.set("local");
+  fEnvMode.set("worktree");
   fModel.set(null);
-  fPermission.set("__none");
   fEnabled.set(true);
   fError.set("");
   taskFormOpen.set(true);
@@ -5014,7 +6109,7 @@ const openEditTask = (task: ScheduledTask) => {
   fPrompt.set(task.prompt);
   fKind.set(task.schedule.type);
   if (task.schedule.type === "interval") {
-    fIntervalMin.set(String(Math.round(task.schedule.everyMs / 60000)));
+    fIntervalMin.set(String(task.schedule.everyMs / 60000));
   } else if (task.schedule.type === "fixed_time") {
     fTime.set(task.schedule.timeOfDay);
     fWeekdays.set([...(task.schedule.weekdays ?? [])]);
@@ -5026,7 +6121,6 @@ const openEditTask = (task: ScheduledTask) => {
   fThreadId.set(task.threadId ?? "");
   fEnvMode.set(task.envMode);
   fModel.set(task.model);
-  fPermission.set(task.permissionMode ?? "__none");
   fEnabled.set(task.enabled);
   fError.set("");
   taskFormOpen.set(true);
@@ -5034,47 +6128,48 @@ const openEditTask = (task: ScheduledTask) => {
 const saveTaskForm = () => {
   const title = fTitle().trim();
   const prompt = fPrompt().trim();
-  if (!title) {
-    fError.set(t("Title is required."));
-    return;
-  }
-  if (!prompt) {
-    fError.set(t("Prompt is required."));
+  if (!title || !prompt || !fProject() || !fModel()) {
+    fError.set(
+      t("Scheduled task is incomplete") + " " + t("Add a title, prompt, project, and model."),
+    );
     return;
   }
   let schedule: ScheduledTask["schedule"];
   if (fKind() === "interval") {
     const minutes = Number(fIntervalMin());
     if (!Number.isFinite(minutes) || minutes < 1) {
-      fError.set(t("Interval must be at least 1 minute."));
+      fError.set(
+        t("Invalid interval") + " " + t("Enter an interval of at least one minute."),
+      );
       return;
     }
-    schedule = { type: "interval", everyMs: Math.round(minutes) * 60000 };
+    schedule = { type: "interval", everyMs: Math.round(minutes * 60000) };
   } else if (fKind() === "fixed_time") {
-    if (!/^([01]?\d|2[0-3]):([0-5]\d)$/.test(fTime().trim())) {
-      fError.set(t("Enter a time as HH:MM."));
+    const time = fTime().trim();
+    const m = /^(\d{1,2}):([0-5]\d)$/.exec(time);
+    if (!m || Number(m[1]) > 23) {
+      fError.set(t("Invalid run time") + " " + t("Pick a date and time."));
       return;
     }
     schedule = {
       type: "fixed_time",
-      timeOfDay: fTime().trim(),
+      timeOfDay: time.length === 4 ? "0" + time : time,
       ...(fWeekdays().length ? { weekdays: [...fWeekdays()].sort((a, b) => a - b) } : {}),
     };
   } else {
     const when = new Date(fOnce().trim());
     if (Number.isNaN(when.getTime())) {
-      fError.set(t("Enter a date and time."));
+      fError.set(t("Invalid run time") + " " + t("Pick a date and time."));
       return;
     }
     schedule = { type: "once", runAt: when.toISOString() };
-    if (fEnabled() && when.getTime() <= Date.now()) {
-      fError.set(t("The run time has passed. Pick a time in the future."));
-      return;
-    }
   }
   const now = Date.now();
+  const existing = editingTaskId()
+    ? props.scheduledTasks.find((x) => x.id === editingTaskId())
+    : undefined;
   props.onUpsertTask({
-    id: editingTaskId() ?? `task-${now}`,
+    id: editingTaskId() ?? "task-" + String(now),
     title,
     prompt,
     enabled: fEnabled(),
@@ -5084,19 +6179,14 @@ const saveTaskForm = () => {
     threadMode: fThreadMode(),
     envMode: fEnvMode(),
     model: fModel(),
-    permissionMode:
-      fPermission() === "supervised" ||
-      fPermission() === "auto-edits" ||
-      fPermission() === "full"
-        ? (fPermission() as PermissionMode)
-        : null,
-    createdAt: now,
+    permissionMode: existing?.permissionMode ?? null,
+    createdAt: existing?.createdAt ?? now,
     updatedAt: now,
-    nextRunAt: null,
-    lastRunAt: null,
-    lastRunStatus: "never",
-    lastRunError: null,
-    runCount: 0,
+    nextRunAt: existing?.nextRunAt ?? null,
+    lastRunAt: existing?.lastRunAt ?? null,
+    lastRunStatus: existing?.lastRunStatus ?? "never",
+    lastRunError: existing?.lastRunError ?? null,
+    runCount: existing?.runCount ?? 0,
   });
   taskFormOpen.set(false);
   editingTaskId.set(null);
@@ -5130,90 +6220,108 @@ const renderScheduled = () => {
             <Text class="text-sm text-foreground">{t("New task")}</Text>
           </Button>
         </View>
-        <Text class="text-xs text-muted-foreground">
-          {t("Tasks run while the app is open. Webhook triggers are not supported in NSH.")}
-        </Text>
         {tasks.length === 0 ? (
           <View class="border border-border rounded-lg px-4 py-3 gap-1">
             <Text class="text-sm font-medium text-foreground">
               {t("No scheduled tasks")}
             </Text>
             <Text class="text-xs text-muted-foreground">
-              {t("Schedule a prompt to run on its own — for example a nightly check.")}
+              {t("No tasks match this environment and project selection.")}
             </Text>
           </View>
         ) : null}
         {tasks.length ? (
           <View class="border border-border rounded-lg px-4">
             {tasks.map((task, idx) => {
-              const projName =
-                props.projects.find((p) => p.id === task.projectId)?.name ?? task.projectId;
-              const lastRun = [...props.scheduledRuns]
-                .reverse()
-                .find((r) => r.taskId === task.id);
+              const boundThread =
+                task.threadId && task.threadMode !== "new_thread"
+                  ? props.threads.find((x) => x.id === task.threadId)
+                  : undefined;
+              const statusText = !task.enabled
+                ? t("Paused")
+                : task.nextRunAt
+                  ? t("Next run") + " " + scheduledNextRunLabel(task.nextRunAt)
+                  : t("Not scheduled");
               return (
                 <View
-                  class={`flex-row items-start gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
+                  class={
+                    "flex-row items-start gap-2 py-3 " +
+                    (idx === 0 ? "" : "border-t border-border/60")
+                  }
                 >
                   <View class="flex-1 gap-0.5 min-w-0">
-                    <Text class="text-sm font-medium text-foreground">{task.title}</Text>
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="text-sm font-medium text-foreground">{task.title}</Text>
+                      {task.lastRunStatus !== "never" ? (
+                        <View class="rounded-full border border-border px-1.5 py-0.5">
+                          <Text class="text-[10px] text-muted-foreground">
+                            {t(RUN_STATUS_LABELS[task.lastRunStatus])}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 2 }}>
+                      {task.prompt}
+                    </Text>
                     <Text class="text-xs text-muted-foreground">
-                      {describeSchedule(task.schedule)} · {projName}
+                      {describeSchedule(task.schedule, props.general.timestampFormat) +
+                        " \u00b7 " +
+                        statusText}
                     </Text>
-                    <Text class="text-xs text-muted-foreground" >
-                      {task.nextRunAt
-                        ? `${t("Next run")} ${new Date(task.nextRunAt).toLocaleString()}`
-                        : t("No next run")}
-                      {` · ${t(RUN_STATUS_LABELS[task.lastRunStatus])}`}
-                      {task.lastRunError ? ` · ${task.lastRunError}` : ""}
-                    </Text>
-                    {lastRun?.threadId ? (
+                    {task.lastRunError ? (
+                      <Text class="text-xs text-red-600">{task.lastRunError}</Text>
+                    ) : null}
+                    {task.threadId && task.threadMode !== "new_thread" ? (
                       <Button
                         class="self-start rounded px-1 py-0.5 hover:bg-accent"
-                        accessibilityLabel={t("Open thread")}
-                        onPress={() => props.onOpenThread(lastRun.threadId!)}
+                        accessibilityLabel={boundThread?.title ?? t("Open thread")}
+                        onPress={() => props.onOpenThread(task.threadId!)}
                       >
-                        <Text class="text-xs text-primary">{t("Open thread")}</Text>
+                        <Text class="text-xs text-primary">
+                          {boundThread?.title ?? t("Open thread")}
+                        </Text>
                       </Button>
                     ) : null}
                   </View>
-                  <Button
-                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Run now")}
-                    onPress={() => props.onRunTaskNow(task.id)}
-                  >
-                    <Icon name="play" size={14} />
-                  </Button>
-                  <Button
-                    class="h-8 px-2.5 shrink-0 items-center justify-center rounded-md border border-border hover:bg-accent"
-                    accessibilityLabel={t("Edit")}
-                    onPress={() => openEditTask(task)}
-                  >
-                    <Text class="text-sm text-foreground">{t("Edit")}</Text>
-                  </Button>
                   <SettingsSwitch
                     checked={task.enabled}
-                    label={task.title}
+                    label={t("Enable %{title}", { title: task.title })}
                     onChange={(v) => props.onSetTaskEnabled(task.id, v)}
                   />
-                  <Button
-                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Delete")}
-                    onPress={() => {
-                      if (armedDeleteTask() === task.id) {
-                        armedDeleteTask.set(null);
-                        props.onDeleteScheduledTask(task.id);
-                      } else {
-                        armedDeleteTask.set(task.id);
-                      }
-                    }}
+                  <Menu
+                    trigger={
+                      <Button
+                        class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Actions for %{title}", { title: task.title })}
+                      >
+                        <Icon name="ellipsis" size={15} />
+                      </Button>
+                    }
+                    popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
                   >
-                    <Icon
-                      name="trash-2"
-                      size={14}
-                      color={armedDeleteTask() === task.id ? "#dc2626" : undefined}
-                    />
-                  </Button>
+                    <MenuItem
+                      class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                      accessibilityLabel={t("Edit")}
+                      onSelect={() => openEditTask(task)}
+                    >
+                      <Text class="text-sm text-foreground">{t("Edit")}</Text>
+                    </MenuItem>
+                    <MenuItem
+                      class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                      accessibilityLabel={t("Run now")}
+                      onSelect={() => props.onRunTaskNow(task.id)}
+                    >
+                      <Text class="text-sm text-foreground">{t("Run now")}</Text>
+                    </MenuItem>
+                    <MenuSeparator />
+                    <MenuItem
+                      class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-red-600 hover:bg-accent focus:bg-accent"
+                      accessibilityLabel={t("Delete")}
+                      onSelect={() => deleteTaskTarget.set(task.id)}
+                    >
+                      <Text class="text-sm text-red-600">{t("Delete")}</Text>
+                    </MenuItem>
+                  </Menu>
                 </View>
               );
             })}
@@ -5234,24 +6342,63 @@ const toolsSingleEnvId = (): string => {
   if (v === "all" || v === LOCAL_ENVIRONMENT_ID) return LOCAL_ENVIRONMENT_ID;
   return props.environments.some((e) => e.id === v) ? v : LOCAL_ENVIRONMENT_ID;
 };
-effect(() => {
+const mcpLoadError = signal<string | null>(null);
+const disabledAgentMcp = signal<string[]>([]);
+const loadToolsServers = async () => {
   const envId = toolsSingleEnvId();
   if (envId !== LOCAL_ENVIRONMENT_ID) {
     mcpServers.set(props.envSettings[envId]?.mcpServers ?? {});
+    disabledAgentMcp.set(props.envSettings[envId]?.disabledAgentMcpServers ?? []);
+    mcpLoadError.set(null);
     mcpServersReady.set(true);
     return;
   }
-  void loadMcpServers().then((servers) => {
+  try {
+    const [servers, disabled] = await Promise.all([
+      loadMcpServers(),
+      loadDisabledAgentMcpServers(),
+    ]);
     if (toolsSingleEnvId() !== LOCAL_ENVIRONMENT_ID) return;
     mcpServers.set(servers);
-    mcpServersReady.set(true);
-  });
+    disabledAgentMcp.set(disabled);
+    mcpLoadError.set(null);
+  } catch (e) {
+    if (toolsSingleEnvId() === LOCAL_ENVIRONMENT_ID) mcpLoadError.set(errorText(e));
+  }
+  mcpServersReady.set(true);
+};
+effect(() => {
+  void loadToolsServers();
 });
-const saveMcpServersLocal = (next: Record<string, McpServerConfig>) => {
+const saveMcpServersLocal = async (
+  next: Record<string, McpServerConfig>,
+): Promise<boolean> => {
   mcpServers.set(next);
   const envId = toolsSingleEnvId();
-  if (envId === LOCAL_ENVIRONMENT_ID) void saveMcpServers(next);
-  else props.onEnvSettingsChange(envId, { mcpServers: next });
+  if (envId === LOCAL_ENVIRONMENT_ID) {
+    try {
+      await saveMcpServers(next);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  props.onEnvSettingsChange(envId, { mcpServers: next });
+  return true;
+};
+const saveDisabledAgentMcpLocal = async (next: string[]): Promise<boolean> => {
+  disabledAgentMcp.set(next);
+  const envId = toolsSingleEnvId();
+  if (envId === LOCAL_ENVIRONMENT_ID) {
+    try {
+      await saveDisabledAgentMcpServers(next);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  props.onEnvSettingsChange(envId, { disabledAgentMcpServers: next });
+  return true;
 };
 const loadMcp = async () => {
   try {
@@ -5271,6 +6418,7 @@ const mcpRemoveTarget = signal<string | null>(null);
 const renderTools = () => {
   const configs = mcpServers();
   const gatewayEnabled = props.labsSettings.mcpGatewayEnabled;
+  const projectScoped = props.settingsScopeProject !== "";
   const gatewayServers = Object.entries(configs).map(([name, config]) =>
     gatewayLikeOf(name, config, gatewayEnabled),
   );
@@ -5288,6 +6436,10 @@ const renderTools = () => {
     ),
     configs,
   );
+  const unlistedOff =
+    shownFilter === "all"
+      ? disabledAgentMcp().filter((n) => !agentServers.some((s) => s.name === n))
+      : [];
   const noteBadge = (server: McpGatewayLike) => {
     const note = mcpServerNote(server, server.config);
     if (note === null) return null;
@@ -5324,7 +6476,10 @@ const renderTools = () => {
           />
         </View>
         <Text
-          class="flex-1 text-sm font-medium text-foreground"
+          class={
+            "flex-1 text-sm font-medium " +
+            (server.config.enabled ? "text-foreground" : "text-muted-foreground")
+          }
           style={{ numberOfLines: 1 }}
         >
           {server.name}
@@ -5347,7 +6502,7 @@ const renderTools = () => {
           trigger={
             <View
               class="size-7 items-center justify-center rounded-md hover:bg-accent"
-              accessibilityLabel={`More for ${server.name}`}
+              accessibilityLabel={t("More for %{name}", { name: server.name })}
             >
               <Icon name="ellipsis" size={15} />
             </View>
@@ -5383,6 +6538,7 @@ const renderTools = () => {
           <Button
             class="flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2.5 h-8 hover:bg-accent"
             accessibilityLabel={t("Add server")}
+            disabled={projectScoped}
             onPress={() => mcpDialog.set({ kind: "add" })}
           >
             <Icon name="plus" size={13} />
@@ -5390,9 +6546,32 @@ const renderTools = () => {
           </Button>
         </View>
         <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
+          {projectScoped ? (
+            <View class="px-4 py-2.5 border-b border-border/50">
+              <Text class="text-xs text-muted-foreground">
+                {t("MCP servers apply to the whole environment. Select All projects to change them.")}
+              </Text>
+            </View>
+          ) : null}
           {!mcpServersReady() ? (
             <View class="px-4 py-3">
               <Text class="text-sm text-muted-foreground">{t("Checking your MCP servers…")}</Text>
+            </View>
+          ) : mcpLoadError() ? (
+            <View class="px-4 py-3 flex-row items-center gap-4">
+              <View class="flex-1 gap-1 min-w-0">
+                <Text class="text-sm font-medium text-foreground">
+                  {t("Couldn't check your MCP servers")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">{mcpLoadError()}</Text>
+              </View>
+              <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0"
+                accessibilityLabel={t("Try again")}
+                onPress={() => void loadToolsServers()}
+              >
+                <Text class="text-sm text-foreground">{t("Try again")}</Text>
+              </Button>
             </View>
           ) : gatewayServers.length === 0 ? (
             <View class="px-4 py-3">
@@ -5470,6 +6649,11 @@ const renderTools = () => {
         <Text class="px-4 text-xs text-muted-foreground">
           {t("Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.")}
         </Text>
+        {mcpErrors().length && agentServers.length ? (
+          <Text class="px-4 text-xs text-red-600">
+            {t("Couldn't read your agents' configs")}: {mcpErrors()[0]}
+          </Text>
+        ) : null}
         <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 overflow-hidden">
           {!mcpLoaded() ? (
             <View class="px-4 py-3">
@@ -5492,7 +6676,7 @@ const renderTools = () => {
                 <Text class="text-sm text-foreground">{t("Try again")}</Text>
               </Button>
             </View>
-          ) : shownAgentServers.length === 0 ? (
+          ) : shownAgentServers.length === 0 && unlistedOff.length === 0 ? (
             <View class="px-4 py-3">
               <Text class="text-sm font-medium text-foreground">{t("No MCP servers found")}</Text>
               <Text class="text-xs text-muted-foreground pt-1">
@@ -5510,7 +6694,8 @@ const renderTools = () => {
               {shownAgentServers.map((server, index) => {
                 const added = isAgentMcpServerInT3(server, configs);
                 const unsupported = server.transport === undefined;
-                const quiet = added || unsupported;
+                const off = disabledAgentMcp().includes(server.name);
+                const quiet = added || unsupported || off;
                 const compactSources = formatAgentSourcesCompact(server.sources);
                 const detailSources = formatAgentSourcesDetail(server.sources);
                 return (
@@ -5564,7 +6749,22 @@ const renderTools = () => {
                       </Text>
                     </View>
                     <View class="w-[110px] shrink-0 items-end">
-                      {added ? (
+                      {off ? (
+                        <Button
+                          class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
+                          accessibilityLabel={t("Turn %{name} back on for agents in T3 Code", {
+                            name: server.name,
+                          })}
+                          disabled={projectScoped}
+                          onPress={() =>
+                            void saveDisabledAgentMcpLocal(
+                              disabledAgentMcp().filter((n) => n !== server.name),
+                            )
+                          }
+                        >
+                          <Text class="text-sm text-foreground">{t("Turn on")}</Text>
+                        </Button>
+                      ) : added ? (
                         <View class="flex-row items-center gap-1" tooltip={t("Already in T3 Code.")}>
                           <Icon name="check" size={14} color={mutedFg()} />
                           <Text class="text-xs text-muted-foreground">{t("Added")}</Text>
@@ -5578,6 +6778,7 @@ const renderTools = () => {
                         <Button
                           class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
                           accessibilityLabel={t("Add %{server} to T3 Code", { server: server.name })}
+                          disabled={projectScoped}
                           onPress={() =>
                             mcpDialog.set({
                               kind: "import",
@@ -5596,6 +6797,39 @@ const renderTools = () => {
                   </View>
                 );
               })}
+              {unlistedOff.map((name) => (
+                <View
+                  class="flex-row items-center gap-4 px-4 py-2 min-h-[42px] hover:bg-muted/25 border-t border-border/50"
+                >
+                  <View class="w-[208px] shrink-0 flex-row items-center gap-2">
+                    <View style={{ opacity: 0.55 }}>
+                      <Icon name="globe" size={16} color={mutedFg()} />
+                    </View>
+                    <Text
+                      class="flex-1 text-sm font-medium text-muted-foreground"
+                      style={{ numberOfLines: 1 }}
+                    >
+                      {name}
+                    </Text>
+                  </View>
+                  <View class="flex-1 min-w-0" />
+                  <View class="w-[184px] shrink-0" />
+                  <View class="w-[110px] shrink-0 items-end">
+                    <Button
+                      class="h-8 px-2.5 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
+                      accessibilityLabel={t("Turn %{name} back on for agents in T3 Code", {
+                        name,
+                      })}
+                      disabled={projectScoped}
+                      onPress={() =>
+                        void saveDisabledAgentMcpLocal(disabledAgentMcp().filter((n) => n !== name))
+                      }
+                    >
+                      <Text class="text-sm text-foreground">{t("Turn on")}</Text>
+                    </Button>
+                  </View>
+                </View>
+              ))}
             </>
           )}
         </View>
@@ -5743,32 +6977,55 @@ const secretProviderUsesFor = (entry: SecretProviderEntry): string[] => {
   const classified = classifySecretProvider(entry);
   if (classified.kind !== "one_password") return [];
   const uses: string[] = [];
+  const refPrefix = "op://" + entry.id + "/";
+  const isRef = (v: unknown): v is string =>
+    typeof v === "string" && v.trim().startsWith(refPrefix);
+  const scan = (owner: string, value: unknown) => {
+    if (isRef(value)) {
+      uses.push(owner);
+    } else if (Array.isArray(value)) {
+      for (const item of value) scan(owner, item);
+    } else if (value && typeof value === "object") {
+      for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+        scan(owner + " · " + key, v);
+      }
+    }
+  };
   for (const inst of props.providers) {
     for (const variable of inst.env ?? []) {
-      if ((variable.value ?? "").startsWith("op://")) {
+      if (isRef(variable.value ?? "")) {
         uses.push(inst.displayName + " · " + variable.name);
       }
     }
+    if (inst.config) scan(inst.displayName, inst.config);
+  }
+  for (const host of props.deviceHosts.eas) {
+    if (isRef(host.accessToken)) uses.push(host.label + " · " + t("Expo access token"));
+  }
+  for (const host of props.deviceHosts.simlock) {
+    if (isRef(host.agentToken)) uses.push(host.label + " · " + t("Agent token"));
   }
   return uses;
 };
 const saveSecretPanel = () => {
   const name = secretNameDraft().trim();
   const account = secretAccountDraft().trim();
+  let bad = false;
   if (!name || name.length > 64) {
-    secretError.set(t("Enter a name."));
-    return;
+    secretNameError.set(t("Enter a name."));
+    bad = true;
   }
   if (!account || account.length > 253 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(account)) {
-    secretError.set(t("Enter the 1Password account."));
-    return;
+    secretAccountError.set(t("Enter the 1Password account."));
+    bad = true;
   }
+  if (bad) return;
   const existingIds = new Set(props.secretProviders.map((e) => e.id));
   let id = secretEditId();
   if (!id) {
     id = secretProviderIdFromName(name) ?? fallbackSecretProviderId(existingIds);
     if (existingIds.has(id)) {
-      secretError.set(t("A secret provider with this name exists."));
+      secretNameError.set(t("A secret provider with this name exists."));
       return;
     }
   }
@@ -5782,13 +7039,20 @@ const renderSecrets = () => {
     secretNameDraft.set(entry?.label ?? "");
     const classified = entry ? classifySecretProvider(entry) : null;
     secretAccountDraft.set(classified?.kind === "one_password" ? classified.account : "");
-    secretError.set("");
+    secretNameError.set("");
+    secretAccountError.set("");
   };
   return (
     <View class="gap-6">
       <View class="gap-3">
+        {props.settingsScopeProject ? (
+          <Text class="text-xs text-muted-foreground">
+            {t("Environment-wide setting. Select an environment to change it.")}
+          </Text>
+        ) : null}
         <View class="flex-row items-center gap-2">
           <Text class="flex-1 text-base font-semibold text-foreground">{t("Secret providers")}</Text>
+          {props.settingsScopeProject ? null : (
           <Button
             class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
             accessibilityLabel={t("Add provider")}
@@ -5797,6 +7061,7 @@ const renderSecrets = () => {
             <Icon name="plus" size={14} />
             <Text class="text-sm text-foreground">{t("Add provider")}</Text>
           </Button>
+          )}
         </View>
         <View class="border border-border rounded-lg px-4">
           {props.secretProviders.length ? (
@@ -5809,7 +7074,10 @@ const renderSecrets = () => {
                   label={entry.label}
                   description={
                     classified.kind === "one_password"
-                      ? "1Password · " + (revealedSecretId() === entry.id ? classified.account : "••••••••")
+                      ? "1Password · " +
+                        (revealedSecretId() === entry.id
+                          ? classified.account
+                          : redactedPlaceholder(classified.account))
                       : t("Unsupported provider (%{kind})", { kind: entry.kind })
                   }
                 >
@@ -5818,12 +7086,17 @@ const renderSecrets = () => {
                       <Button
                         class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
                         accessibilityLabel={t("Toggle account visibility")}
+                        tooltip={
+                          revealedSecretId() === entry.id
+                            ? t("Click to hide account")
+                            : t("Click to reveal account")
+                        }
                         onPress={() => revealedSecretId.set(revealedSecretId() === entry.id ? null : entry.id)}
                       >
                         <Text class="text-xs text-foreground">{revealedSecretId() === entry.id ? t("Hide") : t("Reveal")}</Text>
                       </Button>
                     ) : null}
-                    {classified.kind === "one_password" ? (
+                    {!props.settingsScopeProject && classified.kind === "one_password" ? (
                       <Button
                         class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
                         accessibilityLabel={t("Edit")}
@@ -5832,6 +7105,7 @@ const renderSecrets = () => {
                         <Text class="text-xs text-foreground">{t("Edit")}</Text>
                       </Button>
                     ) : null}
+                    {!props.settingsScopeProject ? (
                     <Button
                       class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
                       accessibilityLabel={t("Remove")}
@@ -5841,7 +7115,12 @@ const renderSecrets = () => {
                           title: t("Remove %{label}?", { label: entry.label }),
                           description:
                             usesNow.length > 0
-                              ? usesNow.join("\n")
+                              ? t(
+                                  "These read from %{label} and will be unset. The secrets themselves are untouched.",
+                                  { label: entry.label },
+                                ) +
+                                "\n" +
+                                usesNow.join("\n")
                               : t("Nothing reads from %{label}. The secrets themselves are untouched.", { label: entry.label }),
                           actions: [
                             { id: "cancel", label: t("Cancel"), role: "cancel" },
@@ -5856,10 +7135,8 @@ const renderSecrets = () => {
                     >
                       <Text class="text-xs text-foreground">{t("Remove")}</Text>
                     </Button>
+                    ) : null}
                   </View>
-                  {uses.length ? (
-                    <Text class="text-xs text-muted-foreground">{uses.join(", ")}</Text>
-                  ) : null}
                 </SettingRow>
               );
             })
@@ -5886,6 +7163,7 @@ const allDeviceHosts = (): DeviceHost[] => [
 const openDeviceEditor = (host: DeviceHost | null, kind: DeviceHost["kind"]) => {
   deviceEdit.set({ kind, id: host?.id ?? null });
   deviceError.set("");
+  devTestProbe.set({ testing: false, ok: null, detail: "" });
   devLabel.set(host?.label ?? "");
   devTarget.set(host?.kind === "ssh" ? host.target : "");
   devIdentityFile.set(host?.kind === "ssh" ? host.identityFile ?? "" : "");
@@ -5899,6 +7177,30 @@ const openDeviceEditor = (host: DeviceHost | null, kind: DeviceHost["kind"]) => 
   devAgentToken.set(host?.kind === "simlock" ? host.agentToken : "");
   devMaxLeases.set(host?.kind === "simlock" ? String(host.maxLeases) : "2");
   devMaxLeaseMinutes.set(host?.kind === "simlock" ? String(host.maxLeaseMinutes) : "60");
+};
+const testDeviceDraft = () => {
+  const target = devTarget().trim();
+  if (!target || /^[-\s]/.test(target) || /\s/.test(target)) {
+    deviceError.set(t("Enter a target like user@host."));
+    return;
+  }
+  const portNum = devPort().trim() ? Number(devPort()) : undefined;
+  if (portNum !== undefined && (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535)) {
+    deviceError.set(t("Enter a port between 1 and 65535."));
+    return;
+  }
+  deviceError.set("");
+  devTestProbe.set({ testing: true, ok: null, detail: "" });
+  void props
+    .onProbeSshHost({
+      kind: "ssh",
+      id: deviceEdit()?.id ?? "device-draft",
+      label: devLabel().trim() || "device",
+      target,
+      ...(devIdentityFile().trim() ? { identityFile: devIdentityFile().trim() } : {}),
+      ...(portNum !== undefined ? { port: portNum } : {}),
+    })
+    .then((r) => devTestProbe.set({ testing: false, ok: r.ok, detail: r.detail }));
 };
 const saveDeviceEditor = () => {
   const edit = deviceEdit();
@@ -6083,6 +7385,73 @@ const testEnvironment = (env: EnvironmentRecord) => {
     linkBusy.set(false);
     linkError.set("");
   };
+  const linkRoutesFor = (sourceId: string) =>
+    linkThroughRoutes(
+      sourceId,
+      [LOCAL_ENVIRONMENT_ID, ...props.environments.map((e) => e.id)].map((id) => ({
+        environmentId: id,
+        links: props.peerLinks[id] ?? [],
+      })),
+      Date.now(),
+    );
+  const selectedRoute = () => {
+    const dlg = linkDialog();
+    const choice = linkChoice();
+    if (!dlg || !choice.startsWith("route:")) return null;
+    return linkRoutesFor(dlg.sourceId).get(choice.slice("route:".length)) ?? null;
+  };
+  const linkBackForChoice = (): LinkBackOffer => {
+    const dlg = linkDialog();
+    const choice = linkChoice();
+    if (!dlg || !choice || choice === "__another__" || choice.startsWith("route:")) {
+      return { kind: "hidden" };
+    }
+    const targetEnv =
+      choice === LOCAL_ENVIRONMENT_ID
+        ? undefined
+        : props.environments.find((e) => e.id === choice);
+    if (choice !== LOCAL_ENVIRONMENT_ID && !targetEnv) return { kind: "hidden" };
+    const sourceEnv =
+      dlg.sourceId === LOCAL_ENVIRONMENT_ID
+        ? undefined
+        : props.environments.find((e) => e.id === dlg.sourceId);
+    return linkBackOffer({
+      target: {
+        connected: true,
+        offersLinks: choice === LOCAL_ENVIRONMENT_ID ? true : !!targetEnv?.enabled,
+        writable: true,
+        links: props.peerLinks[choice] ?? [],
+      },
+      source: {
+        environmentId: dlg.sourceId,
+        connected: true,
+        writable: true,
+        urls: [sourceEnv ? formatSshTarget(sourceEnv) : "loopback"],
+      },
+      now: Date.now(),
+    });
+  };
+  const linkBackBlockText = (offer: LinkBackOffer): string => {
+    if (offer.kind !== "blocked") return "";
+    const target = envLabelOf(linkChoice());
+    const source = envLabelOf(linkDialog()?.sourceId ?? "");
+    switch (offer.reason) {
+      case "target_links_off":
+        return t("%{target} cannot link back: Linked environments is off there.", { target });
+      case "target_no_access":
+        return t("%{target} cannot link back: your session there cannot create links.", { target });
+      case "source_no_access":
+        return t(
+          "%{target} cannot link back: your session on %{source} cannot create pairing codes.",
+          { target, source },
+        );
+      case "source_no_address":
+        return t(
+          "%{target} cannot link back: this app has no address for %{source} it can reach.",
+          { target, source },
+        );
+    }
+  };
   const submitLinkDialog = async () => {
     const dlg = linkDialog();
     if (!dlg || linkBusy()) return;
@@ -6091,7 +7460,12 @@ const testEnvironment = (env: EnvironmentRecord) => {
     let targetId: string;
     let label: string;
     let urls: string[];
-    if (choice === "__another__") {
+    const route = selectedRoute();
+    if (route) {
+      targetId = route.environmentId;
+      label = route.label;
+      urls = [...route.urls];
+    } else if (choice === "__another__") {
       const addr = linkAddress().trim();
       if (!addr) {
         linkError.set(t("Enter an address."));
@@ -6295,120 +7669,172 @@ const renderDevices = () => {
     localSimLoaded.set(true);
     void props.onProbeLocalSimulators().then((r) => localSimProbe.set(r)).catch(() => {});
   };
+  const gen = props.general;
   return (
     <View class="gap-6">
       <View class="gap-3">
-        <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-base font-semibold text-foreground">{t("Device sources")}</Text>
-        </View>
-        <View class="flex-row flex-wrap items-center gap-1.5">
-          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add SSH host")} onPress={() => openDeviceEditor(null, "ssh")}>
-            <Icon name="plus" size={14} />
-            <Text class="text-sm text-foreground">{t("Add SSH host")}</Text>
-          </Button>
-          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add Expo host")} onPress={() => openDeviceEditor(null, "eas")}>
-            <Icon name="plus" size={14} />
-            <Text class="text-sm text-foreground">{t("Add Expo host")}</Text>
-          </Button>
-          <Button class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent" accessibilityLabel={t("Add Simlock host")} onPress={() => openDeviceEditor(null, "simlock")}>
-            <Icon name="plus" size={14} />
-            <Text class="text-sm text-foreground">{t("Add Simlock host")}</Text>
-          </Button>
-        </View>
+        <Text class="text-base font-semibold text-foreground">{t("Devices")}</Text>
         <View class="border border-border rounded-lg px-4">
-          {hosts.length ? (
-            hosts.map((host, idx) => {
-              const probe = host.kind === "ssh" ? sshProbeById()[host.id] : undefined;
-              const description =
-                host.kind === "ssh"
-                  ? host.target
-                  : host.kind === "eas"
-                    ? host.appId ?? t("Expo host")
-                    : host.gatewayUrl;
-              return (
-                <SettingRow first={idx === 0} label={host.label} description={description}>
-                  <View class="gap-1 items-end">
-                    {probe ? (
-                      <Text class="text-xs text-muted-foreground">
-                        {probe.testing ? t("Testing connection") : probe.detail}
-                      </Text>
-                    ) : null}
-                    <View class="flex-row items-center gap-1.5">
-                      {host.kind === "ssh" ? (
-                        <Button
-                          class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
-                          accessibilityLabel={t("Test connection")}
-                          onPress={() => {
-                            const sshHost = host as SshDeviceHost;
-                            sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: true, ok: null, detail: "" } });
-                            void props.onProbeSshHost(sshHost).then((r) =>
-                              sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: false, ok: r.ok, detail: r.detail } }),
-                            );
-                          }}
-                        >
-                          <Text class="text-xs text-foreground">{t("Test connection")}</Text>
-                        </Button>
-                      ) : null}
-                      <Button
-                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                        accessibilityLabel={t("Edit host")}
-                        onPress={() => openDeviceEditor(host, host.kind)}
-                      >
-                        <Icon name="square-pen" size={14} />
-                      </Button>
-                      <Button
-                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                        accessibilityLabel={t("Remove")}
-                        onPress={() => props.onDeleteDeviceHost(host.kind, host.id)}
-                      >
-                        <Icon name="trash-2" size={14} />
-                      </Button>
-                    </View>
-                  </View>
-                </SettingRow>
-              );
-            })
-          ) : (
-            <SettingRow
-              first
-              label={t("No device hosts configured.")}
-              description={t("Add an SSH, Expo, or Simlock host to reach simulators and devices.")}
+          <SettingRow
+            first
+            label={t("Use devices")}
+            description={t("Open simulators and emulators in the Device panel.")}
+          >
+            <SettingsSwitch
+              checked={gen.enableDeviceSupport}
+              label={t("Device hub")}
+              onChange={(v) =>
+                props.onGeneralChange(
+                  v
+                    ? { enableDeviceSupport: true }
+                    : { enableDeviceSupport: false, enableAgentDeviceAccess: false },
+                )
+              }
             />
-          )}
+          </SettingRow>
+          <SettingRow
+            label={t("Agents can use devices")}
+            description={t("New agent sessions can open and drive these devices.")}
+          >
+            <SettingsSwitch
+              checked={gen.enableAgentDeviceAccess}
+              disabled={!gen.enableDeviceSupport}
+              label={t("Agent device access")}
+              onChange={(v) => props.onGeneralChange({ enableAgentDeviceAccess: v })}
+            />
+          </SettingRow>
         </View>
       </View>
       <View class="gap-3">
         <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-base font-semibold text-foreground">{t("Local simulators")}</Text>
-          <Button
-            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Refresh")}
-            onPress={() => refreshSimulators()}
+          <Text class="flex-1 text-base font-semibold text-foreground">{t("Device sources")}</Text>
+          <Menu
+            trigger={
+              <View
+                class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Add source")}
+              >
+                <Icon name="plus" size={14} />
+                <Text class="text-sm text-foreground">{t("Add source")}</Text>
+                <Icon name="chevron-down" size={13} />
+              </View>
+            }
+            popupClass="min-w-48 rounded-lg bg-popover border border-border p-1 shadow-lg"
           >
-            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
-          </Button>
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("Machine over SSH")}
+              onSelect={() => openDeviceEditor(null, "ssh")}
+            >
+              <Text class="text-sm text-foreground">{t("Machine over SSH")}</Text>
+            </MenuItem>
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("Expo Simulators")}
+              onSelect={() => openDeviceEditor(null, "eas")}
+            >
+              <Text class="text-sm text-foreground">{t("Expo Simulators")}</Text>
+            </MenuItem>
+            <MenuItem
+              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+              accessibilityLabel={t("Simlock pool (alpha)")}
+              onSelect={() => openDeviceEditor(null, "simlock")}
+            >
+              <Text class="text-sm text-foreground">{t("Simlock pool (alpha)")}</Text>
+            </MenuItem>
+          </Menu>
         </View>
         <View class="border border-border rounded-lg px-4">
-          <SettingRow first label="iOS" description={sim ? sim.ios.detail : t("Checking…")}>
-            <Text class={`text-xs ${sim?.ios.available ? "text-foreground" : "text-muted-foreground"}`}>
-              {sim?.ios.available ? t("Available") : t("Not available")}
-            </Text>
+          <SettingRow
+            first
+            label={t("Local simulators")}
+            description={t(
+              "Simulators and emulators installed on this environment's machine.",
+            )}
+          >
+            <View class="gap-1 items-end">
+              <Text class="text-xs text-muted-foreground">
+                {"iOS · " +
+                  (sim
+                    ? sim.ios.available
+                      ? t("Available")
+                      : sim.ios.detail || t("Not available")
+                    : t("Checking…"))}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {"Android · " +
+                  (sim
+                    ? sim.android.available
+                      ? t("Available")
+                      : sim.android.detail || t("Not available")
+                    : t("Checking…"))}
+              </Text>
+              <Button
+                class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Refresh")}
+                onPress={() => refreshSimulators()}
+              >
+                <Text class="text-xs text-foreground">{t("Refresh")}</Text>
+              </Button>
+            </View>
           </SettingRow>
-          <SettingRow label="Android" description={sim ? sim.android.detail : t("Checking…")}>
-            <Text class={`text-xs ${sim?.android.available ? "text-foreground" : "text-muted-foreground"}`}>
-              {sim?.android.available ? t("Available") : t("Not available")}
-            </Text>
-          </SettingRow>
-          <View class="py-2">
-            <Text class="text-xs text-muted-foreground">
-              {t("Simulators and emulators installed on this environment's machine.")}
-            </Text>
-          </View>
+          {hosts.map((host, idx) => {
+            const probe = host.kind === "ssh" ? sshProbeById()[host.id] : undefined;
+            const description =
+              host.kind === "ssh"
+                ? host.target
+                : host.kind === "eas"
+                  ? host.appId ?? t("Expo host")
+                  : host.gatewayUrl;
+            return (
+              <SettingRow first={idx === 0} label={host.label} description={description}>
+                <View class="gap-1 items-end">
+                  {probe ? (
+                    <Text class="text-xs text-muted-foreground">
+                      {probe.testing ? t("Testing connection") : probe.detail}
+                    </Text>
+                  ) : null}
+                  <View class="flex-row items-center gap-1.5">
+                    {host.kind === "ssh" ? (
+                      <Button
+                        class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                        accessibilityLabel={t("Test connection")}
+                        onPress={() => {
+                          const sshHost = host as SshDeviceHost;
+                          sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: true, ok: null, detail: "" } });
+                          void props.onProbeSshHost(sshHost).then((r) =>
+                            sshProbeById.set({ ...sshProbeById(), [host.id]: { testing: false, ok: r.ok, detail: r.detail } }),
+                          );
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">{t("Test connection")}</Text>
+                      </Button>
+                    ) : null}
+                    <Button
+                      class="h-7 px-2 items-center justify-center rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Edit")}
+                      onPress={() => openDeviceEditor(host, host.kind)}
+                    >
+                      <Text class="text-xs text-foreground">{t("Edit")}</Text>
+                    </Button>
+                    <Button
+                      class="h-7 px-2 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Remove")}
+                      onPress={() => props.onDeleteDeviceHost(host.kind, host.id)}
+                    >
+                      <Text class="text-xs text-red-600">{t("Remove")}</Text>
+                    </Button>
+                  </View>
+                </View>
+              </SettingRow>
+            );
+          })}
         </View>
       </View>
     </View>
   );
 };
+
 const renderConnections = () => {
   const envs = props.environments;
   const statusText = (e: EnvironmentRecord) => {
@@ -6821,7 +8247,15 @@ const renderConnections = () => {
         for (const link of props.peerLinks[sourceId] ?? []) {
           if (!visibleHosts.some((h) => h.id === link.environmentId)) continue;
           const pairKey = [sourceId, link.environmentId].sort().join("|");
-          if (seenPairs.has(pairKey)) continue;
+          if (seenPairs.has(pairKey)) {
+            const existing = drawnLinks.find(
+              (d) =>
+                (d.from === sourceId && d.to === link.environmentId) ||
+                (d.from === link.environmentId && d.to === sourceId),
+            );
+            if (existing) existing.health = worseLinkHealth(existing.health, peerHealthOf(link));
+            continue;
+          }
           seenPairs.add(pairKey);
           drawnLinks.push({
             from: sourceId,
@@ -7123,8 +8557,8 @@ const renderConnections = () => {
             {envs.length === 0 ? (
               <SettingRow
                 first
-                label={t("No remote environments yet.")}
-                description={t("Add an SSH machine to run agents there later.")}
+                label={t("No saved remote environments")}
+                description={t("Click “Add environment” to pair another environment.")}
               />
             ) : pinnedEnvs.length ? (
               <>
@@ -7162,19 +8596,22 @@ const renderAccess = () => {
   const selectedProbe = selected ? envProbeById()[selected.id] : undefined;
   return (
     <View class="gap-8">
-      <View class="px-4">
-        <View style={{ width: 288 }}>
-          <MiniSelect
-            value={selectedId}
-            options={[
-              { value: LOCAL_ENVIRONMENT_ID, label: t("This machine") },
-              ...envs.map((e) => ({ value: e.id, label: e.label })),
-            ]}
-            accessibilityLabel={t("Environment")}
-            onChange={(v) => selectedEnvironmentId.set(v)}
-          />
+      {envs.length ? (
+        <View class="flex-row items-center gap-1.5 px-4">
+          <Text class="text-sm text-muted-foreground">{t("Showing access for")}</Text>
+          <View style={{ width: 288 }}>
+            <MiniSelect
+              value={selectedId}
+              options={[
+                { value: LOCAL_ENVIRONMENT_ID, label: t("This machine") },
+                ...envs.map((e) => ({ value: e.id, label: e.label })),
+              ]}
+              accessibilityLabel={t("Environment")}
+              onChange={(v) => selectedEnvironmentId.set(v)}
+            />
+          </View>
         </View>
-      </View>
+      ) : null}
       <View class="gap-2.5">
         <View class="px-4">
           <Text class="text-base font-semibold text-foreground">
@@ -7239,37 +8676,18 @@ const renderAccess = () => {
               <SettingRow
                 label={t("Network access")}
                 description={t(
-                  "Loopback only. NSH agents run on this machine; nothing remote can connect.",
+                  "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
                 )}
               />
             </>
           )}
         </View>
       </View>
-      <View class="gap-2.5">
-        <View class="px-4">
-          <Text class="text-base font-semibold text-foreground">{t("Authorized clients")}</Text>
-        </View>
-        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
-          <SettingRow
-            first
-            label={t("No pairing links or client sessions.")}
-            description={t("This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.")}
-          />
-        </View>
-      </View>
-      <View class="gap-2.5">
-        <View class="px-4">
-          <Text class="text-base font-semibold text-foreground">{t("T3 Connect devices")}</Text>
-        </View>
-        <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
-          <SettingRow
-            first
-            label={t("No device has connected through T3 Connect yet.")}
-            description={t("Connect-device approvals need a T3 server, which NSH does not run.")}
-          />
-        </View>
-      </View>
+      <FoldedSettingsSection title={t("Authorized clients")} summary={t("0 clients")}>
+        <Text class="px-4 py-3 text-xs text-muted-foreground">
+          {t("No pairing links or client sessions.")}
+        </Text>
+      </FoldedSettingsSection>
     </View>
   );
 };
@@ -7290,24 +8708,74 @@ const renderBots = () => {
       syncMemoryDrafts(bot);
     }
   };
+  const consolidateBotBySlug = (slug: string) => {
+    consolidatingSlug.set(slug);
+    try {
+      props.onConsolidateBot(slug);
+    } finally {
+      consolidatingSlug.set(null);
+    }
+  };
   const saveMemoryEditor = () => {
     const slug = memorySlug();
     if (!slug) return;
-    if (utf8ByteLength(soulDraft()) > DEFAULT_BOT_MAX_SOUL_BYTES) {
-      memoryError.set(t("SOUL.md is over the %{limit}-byte limit.", { limit: String(DEFAULT_BOT_MAX_SOUL_BYTES) }));
-      return;
-    }
-    if (utf8ByteLength(memoryDraft()) > DEFAULT_BOT_MAX_MEMORY_BYTES) {
-      memoryError.set(t("MEMORY.md is over the %{limit}-byte limit.", { limit: String(DEFAULT_BOT_MAX_MEMORY_BYTES) }));
-      return;
-    }
     const memoryFiles = Object.keys(archiveDrafts())
       .sort()
       .map((relativePath) => ({ relativePath, content: archiveDrafts()[relativePath] ?? "" }));
-    props.onSaveBotFiles(slug, { soul: soulDraft(), memory: memoryDraft(), memoryFiles });
-    memorySlug.set(null);
+    props.onSaveBotFiles(slug, {
+      soul: soulDraft(),
+      memory: memoryDraft(),
+      memoryFiles,
+      purpose: purposeDraft().trim(),
+    });
     memoryDirty.set(false);
+    flashSettingsToast(t("Saved"));
   };
+  const addArchiveNote = () => {
+    const raw = newArchiveName().trim().replace(/^\/+/, "");
+    if (!raw) return;
+    const normalized = raw.endsWith(".md") ? raw : raw + ".md";
+    if (
+      normalized.includes("..") ||
+      normalized.includes("//") ||
+      normalized.includes("\\")
+    ) {
+      memoryError.set(
+        t("Invalid note path") +
+          " " +
+          t("Use a relative markdown path inside memory/, such as notes.md."),
+      );
+      return;
+    }
+    if (archiveDrafts()[normalized] === undefined) {
+      archiveDrafts.set({
+        ...archiveDrafts(),
+        [normalized]: "# " + normalized.replace(/\.md$/, "") + "\n\n",
+      });
+    }
+    selectedArchive.set(normalized);
+    newArchiveName.set("");
+    memoryError.set("");
+    memoryDirty.set(true);
+    memoryTab.set("archive");
+  };
+  const sortedBots = [...props.bots].sort((a, b) => a.title.localeCompare(b.title));
+  const editingBot = editBotSlug() ? props.bots.find((b) => b.slug === editBotSlug()) : undefined;
+  const editNameTrimmed = editBotName().trim();
+  const editChanged = !!editingBot && editNameTrimmed !== editingBot.title;
+  const memoryBot = memorySlug() ? props.bots.find((b) => b.slug === memorySlug()) : undefined;
+  const soulBytesNow = utf8ByteLength(soulDraft());
+  const memoryBytesNow = utf8ByteLength(memoryDraft());
+  const byteBadge = (bytes: number, max: number) => (
+    <Text
+      class={
+        "text-[10px] " +
+        (bytes > max ? "font-medium text-amber-600" : "text-muted-foreground")
+      }
+    >
+      {formatByteCount(bytes) + " / " + formatByteCount(max)}
+    </Text>
+  );
   return (
     <View class="gap-6">
       <View class="gap-3">
@@ -7323,16 +8791,22 @@ const renderBots = () => {
           </Button>
         </View>
         <Text class="text-sm text-muted-foreground">
-          {t("Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.")}
+          {t("Persistent roles with git-backed SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.")}
         </Text>
         {createBotOpen() ? (
           <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            <Text class="text-sm font-medium text-foreground">{t("New bot")}</Text>
+            <View class="gap-1">
+              <Text class="text-sm font-medium text-foreground">{t("New bot")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("Create a persistent role with its own workspace, SOUL.md persona, and cross-session memory.")}
+              </Text>
+            </View>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
               <DraftInput
                 value={createBotName()}
                 onChange={(v) => createBotName.set(v)}
+                placeholder={t("e.g. Architect, Code Reviewer, Research Lead")}
                 accessibilityLabel={t("Name")}
               />
             </View>
@@ -7341,8 +8815,24 @@ const renderBots = () => {
               <DraftInput
                 value={createBotPurpose()}
                 onChange={(v) => createBotPurpose.set(v)}
+                placeholder={t("One sentence describing what this bot owns")}
                 accessibilityLabel={t("Purpose")}
               />
+            </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Default model")}</Text>
+              <ModelSelect
+                catalog={props.catalog}
+                value={createBotModel()}
+                noneLabel={t("Use default")}
+                accessibilityLabel={t("Default model")}
+                onChange={(sel) => createBotModel.set(sel)}
+              />
+              <Text class="text-xs text-muted-foreground">
+                {createBotModel()
+                  ? t("Saved as the default model for this bot.")
+                  : t("Uses the environment default model unless overridden.")}
+              </Text>
             </View>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Template")}</Text>
@@ -7356,16 +8846,6 @@ const renderBots = () => {
                 {t(BOT_TEMPLATES.find((tpl) => tpl.id === createBotTemplate())?.hint ?? BOT_TEMPLATES[0].hint)}
               </Text>
             </View>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Default model")}</Text>
-              <ModelSelect
-                catalog={props.catalog}
-                value={createBotModel()}
-                noneLabel={t("App default")}
-                accessibilityLabel={t("Default model")}
-                onChange={(sel) => createBotModel.set(sel)}
-              />
-            </View>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
@@ -7375,17 +8855,22 @@ const renderBots = () => {
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                class={
+                  "h-8 px-3 items-center justify-center rounded-md bg-primary " +
+                  (createBotName().trim() ? "" : "opacity-50")
+                }
                 accessibilityLabel={t("Create bot")}
+                disabled={!createBotName().trim()}
                 onPress={() => {
-                  if (!createBotName().trim()) return;
-                  props.onCreateBot({
+                  const bot = props.onCreateBot({
                     name: createBotName().trim(),
-                    purpose: createBotPurpose(),
+                    purpose: createBotPurpose().trim(),
                     template: createBotTemplate(),
                     model: createBotModel(),
                   });
                   closeCreate();
+                  flashSettingsToast(t("Bot created"));
+                  props.onOpenBotHomeChat(bot.slug);
                 }}
               >
                 <Text class="text-sm text-primary-foreground">{t("Create bot")}</Text>
@@ -7393,67 +8878,103 @@ const renderBots = () => {
             </View>
           </View>
         ) : null}
-        {props.bots.length ? (
+        {!botsLoaded() && props.bots.length === 0 ? (
+          <View class="items-center py-8">
+            <Icon name="refresh-cw" size={20} />
+          </View>
+        ) : sortedBots.length ? (
           <View class="border border-border rounded-lg px-4">
-            {props.bots.map((bot, idx) => {
+            {sortedBots.map((bot, idx) => {
               const archiveCount = bot.memoryFiles.length;
+              const templateColor =
+                BOT_TEMPLATES.find((tpl) => tpl.id === bot.template)?.color ?? "#0284c7";
+              const consolidating = consolidatingSlug() === bot.slug;
               return (
-                <SettingRow
-                  first={idx === 0}
-                  label={bot.title}
-                  description={bot.purpose || t("No purpose description set.")}
+                <View
+                  class={
+                    "flex-row items-center gap-4 px-4 py-3 " +
+                    (idx > 0 ? "border-t border-border/60" : "")
+                  }
                 >
-                  <View class="gap-1 items-end">
-                    <Text class="text-xs text-muted-foreground">
-                      {"SOUL " + formatByteCount(utf8ByteLength(bot.soul)) + " · MEMORY " + formatByteCount(utf8ByteLength(bot.memory)) + " · " + (archiveCount === 1 ? t("%{n} archive note", { n: String(archiveCount) }) : t("%{n} archive notes", { n: String(archiveCount) }))}
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <View class="flex-row items-center gap-2">
+                      <View
+                        class="size-6 shrink-0 items-center justify-center rounded-full"
+                        style={{ backgroundColor: templateColor }}
+                      >
+                        <Text class="text-[10px] font-semibold text-white">
+                          {bot.title.slice(0, 1).toUpperCase()}
+                        </Text>
+                      </View>
+                      <Text
+                        class="flex-1 min-w-0 text-sm font-medium text-foreground"
+                        style={{ numberOfLines: 1 }}
+                      >
+                        {bot.title}
+                      </Text>
+                    </View>
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {bot.purpose || t("No purpose description set.")}
                     </Text>
                     <View class="flex-row items-center gap-1.5">
-                      <Button
-                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
-                        accessibilityLabel={t("Home chat")}
-                        onPress={() => props.onOpenBotHomeChat(bot.slug)}
-                      >
-                        <Icon name="message-square" size={13} />
-                        <Text class="text-xs text-foreground">{t("Home chat")}</Text>
-                      </Button>
-                      <Button
-                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
-                        accessibilityLabel={t("Persona & memory")}
-                        onPress={() => openMemoryEditor(bot.slug)}
-                      >
-                        <Icon name="brain" size={13} />
-                        <Text class="text-xs text-foreground">{t("Persona & memory")}</Text>
-                      </Button>
-                      <Button
-                        class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
-                        accessibilityLabel={t("Consolidate memory")}
-                        onPress={() => props.onConsolidateBot(bot.slug)}
-                      >
-                        <Icon name="archive" size={13} />
-                        <Text class="text-xs text-foreground">{t("Consolidate")}</Text>
-                      </Button>
-                      <Button
-                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                        accessibilityLabel={t("Edit bot")}
-                        onPress={() => {
-                          editBotSlug.set(bot.slug);
-                          editBotName.set(bot.title);
-                          editBotPurpose.set(bot.purpose);
-                          editBotModel.set(bot.model);
-                        }}
-                      >
-                        <Icon name="square-pen" size={14} />
-                      </Button>
-                      <Button
-                        class="size-7 items-center justify-center rounded-md hover:bg-accent"
-                        accessibilityLabel={t("Delete bot")}
-                        onPress={() => props.onDeleteBot(bot.slug)}
-                      >
-                        <Icon name="trash-2" size={14} />
-                      </Button>
+                      <Text class="text-[11px] text-muted-foreground">
+                        {"SOUL " + formatByteCount(utf8ByteLength(bot.soul))}
+                      </Text>
+                      <Text class="text-[11px] text-muted-foreground">
+                        {"MEMORY " + formatByteCount(utf8ByteLength(bot.memory))}
+                      </Text>
+                      <Text class="text-[11px] text-muted-foreground">
+                        {archiveCount === 1
+                          ? t("%{n} archive note", { n: String(archiveCount) })
+                          : t("%{n} archive notes", { n: String(archiveCount) })}
+                      </Text>
                     </View>
                   </View>
-                </SettingRow>
+                  <View class="flex-row items-center gap-1.5 shrink-0">
+                    <Button
+                      class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Home chat")}
+                      onPress={() => props.onOpenBotHomeChat(bot.slug)}
+                    >
+                      <Icon name="message-square" size={13} />
+                      <Text class="text-xs text-foreground">{t("Home chat")}</Text>
+                    </Button>
+                    <Button
+                      class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Persona & memory")}
+                      onPress={() => openMemoryEditor(bot.slug)}
+                    >
+                      <Icon name="brain" size={13} />
+                      <Text class="text-xs text-foreground">{t("Persona & memory")}</Text>
+                    </Button>
+                    <Button
+                      class="h-7 px-2 flex-row items-center gap-1 rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Consolidate")}
+                      disabled={consolidating}
+                      onPress={() => consolidateBotBySlug(bot.slug)}
+                    >
+                      <Icon name={consolidating ? "refresh-cw" : "layers"} size={13} />
+                      <Text class="text-xs text-foreground">{t("Consolidate")}</Text>
+                    </Button>
+                    <Button
+                      class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Edit %{title}", { title: bot.title })}
+                      onPress={() => {
+                        editBotSlug.set(bot.slug);
+                        editBotName.set(bot.title);
+                      }}
+                    >
+                      <Icon name="pencil" size={14} />
+                    </Button>
+                    <Button
+                      class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Delete %{title}", { title: bot.title })}
+                      onPress={() => props.onDeleteBot(bot.slug)}
+                    >
+                      <Icon name="trash-2" size={14} color="#dc2626" />
+                    </Button>
+                  </View>
+                </View>
               );
             })}
           </View>
@@ -7462,11 +8983,24 @@ const renderBots = () => {
             <Icon name="bot" size={24} color={"#71717a"} />
             <Text class="text-sm font-medium text-foreground">{t("No bots yet")}</Text>
             <Text class="text-sm text-muted-foreground text-center">{t("Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat.")}</Text>
+            <Button
+              class="mt-2 h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("New bot")}
+              onPress={() => createBotOpen.set(true)}
+            >
+              <Icon name="plus" size={14} />
+              <Text class="text-sm text-foreground">{t("New bot")}</Text>
+            </Button>
           </View>
         )}
         {editBotSlug() ? (
           <View class="border border-border rounded-lg px-4 py-3 gap-3">
-            <Text class="text-sm font-medium text-foreground">{t("Edit bot")}</Text>
+            <View class="gap-1">
+              <Text class="text-sm font-medium text-foreground">{t("Edit bot")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("Change how this bot appears in the sidebar and bot lists.")}
+              </Text>
+            </View>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
               <DraftInput
@@ -7474,24 +9008,9 @@ const renderBots = () => {
                 onChange={(v) => editBotName.set(v)}
                 accessibilityLabel={t("Name")}
               />
-            </View>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Purpose")}</Text>
-              <DraftInput
-                value={editBotPurpose()}
-                onChange={(v) => editBotPurpose.set(v)}
-                accessibilityLabel={t("Purpose")}
-              />
-            </View>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Default model")}</Text>
-              <ModelSelect
-                catalog={props.catalog}
-                value={editBotModel()}
-                noneLabel={t("App default")}
-                accessibilityLabel={t("Default model")}
-                onChange={(sel) => editBotModel.set(sel)}
-              />
+              {!editNameTrimmed ? (
+                <Text class="text-xs text-red-600">{t("Enter a bot name.")}</Text>
+              ) : null}
             </View>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
@@ -7502,16 +9021,16 @@ const renderBots = () => {
                 <Text class="text-sm text-foreground">{t("Cancel")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                class={
+                  "h-8 px-3 items-center justify-center rounded-md bg-primary " +
+                  (editNameTrimmed && editChanged ? "" : "opacity-50")
+                }
                 accessibilityLabel={t("Save")}
+                disabled={!editNameTrimmed || !editChanged}
                 onPress={() => {
                   const slug = editBotSlug();
-                  if (!slug || !editBotName().trim()) return;
-                  props.onUpdateBot(slug, {
-                    title: editBotName().trim(),
-                    purpose: editBotPurpose(),
-                    model: editBotModel(),
-                  });
+                  if (!slug || !editNameTrimmed || !editChanged) return;
+                  props.onUpdateBot(slug, { title: editNameTrimmed });
                   editBotSlug.set(null);
                 }}
               >
@@ -7520,11 +9039,22 @@ const renderBots = () => {
             </View>
           </View>
         ) : null}
-        {memorySlug() ? (
+        {memorySlug() && memoryBot ? (
           <View class="border border-border rounded-lg px-4 py-3 gap-3">
             <View class="flex-row items-center gap-2">
               <Icon name="brain" size={15} />
-              <Text class="flex-1 text-sm font-medium text-foreground">{t("Persona & memory")}</Text>
+              <Text class="flex-1 text-sm font-medium text-foreground">{memoryBot.title}</Text>
+              <Button
+                class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Reload bot files")}
+                onPress={() => {
+                  props.onOpenBotMemory(memoryBot.slug);
+                  const fresh = props.bots.find((b) => b.slug === memoryBot.slug);
+                  if (fresh) syncMemoryDrafts(fresh);
+                }}
+              >
+                <Icon name="refresh-cw" size={15} />
+              </Button>
               <Button
                 class="size-8 items-center justify-center rounded-md hover:bg-accent"
                 accessibilityLabel={t("Close")}
@@ -7533,8 +9063,59 @@ const renderBots = () => {
                 <Icon name="x" size={15} />
               </Button>
             </View>
+            <Text class="text-xs text-muted-foreground">
+              {t("Edit persistent instructions and memory. Changes automatically re-inject on the next turn across any model.")}
+            </Text>
             <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">SOUL.md</Text>
+              <Text class="text-xs font-medium text-muted-foreground">{t("Purpose")}</Text>
+              <DraftInput
+                value={purposeDraft()}
+                onChange={(v) => {
+                  purposeDraft.set(v);
+                  memoryDirty.set(true);
+                }}
+                placeholder={t("One sentence describing this bot's role")}
+                accessibilityLabel={t("Purpose")}
+              />
+            </View>
+            <View class="flex-row items-center gap-1">
+              <Button
+                class={
+                  "h-7 px-2 flex-row items-center gap-1.5 rounded-md " +
+                  (memoryTab() === "soul" ? "bg-accent" : "hover:bg-accent")
+                }
+                accessibilityLabel="SOUL.md"
+                onPress={() => memoryTab.set("soul")}
+              >
+                <Text class="text-xs font-medium text-foreground">SOUL.md</Text>
+                {byteBadge(soulBytesNow, editingBot?.maxSoulBytes ?? DEFAULT_BOT_MAX_SOUL_BYTES)}
+              </Button>
+              <Button
+                class={
+                  "h-7 px-2 flex-row items-center gap-1.5 rounded-md " +
+                  (memoryTab() === "memory" ? "bg-accent" : "hover:bg-accent")
+                }
+                accessibilityLabel="MEMORY.md"
+                onPress={() => memoryTab.set("memory")}
+              >
+                <Text class="text-xs font-medium text-foreground">MEMORY.md</Text>
+                {byteBadge(memoryBytesNow, editingBot?.maxMemoryBytes ?? DEFAULT_BOT_MAX_MEMORY_BYTES)}
+              </Button>
+              <Button
+                class={
+                  "h-7 px-2 flex-row items-center gap-1.5 rounded-md " +
+                  (memoryTab() === "archive" ? "bg-accent" : "hover:bg-accent")
+                }
+                accessibilityLabel="memory/"
+                onPress={() => memoryTab.set("archive")}
+              >
+                <Text class="text-xs font-medium text-foreground">memory/</Text>
+                <Text class="text-[10px] text-muted-foreground">
+                  {String(Object.keys(archiveDrafts()).length)}
+                </Text>
+              </Button>
+            </View>
+            {memoryTab() === "soul" ? (
               <Input
                 multiline
                 value={soulDraft()}
@@ -7542,12 +9123,10 @@ const renderBots = () => {
                   soulDraft.set(e.value);
                   memoryDirty.set(true);
                 }}
-                accessibilityLabel={"SOUL.md content"}
+                accessibilityLabel="SOUL.md content"
                 class="w-full h-[180px] text-sm px-2 py-1.5 border border-border rounded-md"
               />
-            </View>
-            <View class="gap-1">
-              <Text class="text-xs font-medium text-muted-foreground">MEMORY.md</Text>
+            ) : memoryTab() === "memory" ? (
               <Input
                 multiline
                 value={memoryDraft()}
@@ -7555,29 +9134,49 @@ const renderBots = () => {
                   memoryDraft.set(e.value);
                   memoryDirty.set(true);
                 }}
-                accessibilityLabel={"MEMORY.md content"}
+                accessibilityLabel="MEMORY.md content"
                 class="w-full h-[180px] text-sm px-2 py-1.5 border border-border rounded-md"
               />
-            </View>
-            <View class="gap-2">
-              <Text class="text-xs font-medium text-muted-foreground">{t("Archive notes")}</Text>
-              {Object.keys(archiveDrafts()).length ? (
-                <View class="flex-row flex-wrap items-center gap-1.5">
-                  {Object.keys(archiveDrafts()).sort().map((path) => (
-                    <Button
-                      class={`h-7 px-2 items-center justify-center rounded-md ${selectedArchive() === path ? "bg-accent" : "border border-border"}`}
-                      accessibilityLabel={path}
-                      onPress={() => selectedArchive.set(path)}
-                    >
-                      <Text class="text-xs text-foreground">{path}</Text>
-                    </Button>
-                  ))}
-                </View>
-              ) : (
-                <Text class="text-xs text-muted-foreground">{t("No archive notes yet. Add a note or run memory consolidation.")}</Text>
-              )}
-              {selectedArchive() ? (
-                <View class="gap-2">
+            ) : (
+              <View class="gap-2">
+                {Object.keys(archiveDrafts()).length ? (
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    {Object.keys(archiveDrafts()).sort().map((path) => (
+                      <View
+                        class={
+                          "flex-row items-center gap-0.5 rounded-md border " +
+                          (selectedArchive() === path ? "bg-accent" : "border-border")
+                        }
+                      >
+                        <Button
+                          class="h-7 px-2 items-center justify-center rounded-md"
+                          accessibilityLabel={path}
+                          onPress={() => selectedArchive.set(path)}
+                        >
+                          <Text class="text-xs text-foreground">{path}</Text>
+                        </Button>
+                        <Button
+                          class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                          accessibilityLabel={t("Delete %{path}", { path })}
+                          onPress={() => {
+                            const next = { ...archiveDrafts() };
+                            delete next[path];
+                            archiveDrafts.set(next);
+                            if (selectedArchive() === path) {
+                              selectedArchive.set(Object.keys(next).sort()[0] ?? null);
+                            }
+                            memoryDirty.set(true);
+                          }}
+                        >
+                          <Icon name="trash-2" size={12} />
+                        </Button>
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text class="text-xs text-muted-foreground">{t("No archive notes yet. Add a note or run memory consolidation.")}</Text>
+                )}
+                {selectedArchive() ? (
                   <Input
                     multiline
                     value={archiveDrafts()[selectedArchive()!] ?? ""}
@@ -7587,77 +9186,63 @@ const renderBots = () => {
                       archiveDrafts.set({ ...archiveDrafts(), [path]: e.value });
                       memoryDirty.set(true);
                     }}
-                    accessibilityLabel={t("Archive note content")}
+                    accessibilityLabel={selectedArchive() ?? ""}
                     class="w-full h-[140px] text-sm px-2 py-1.5 border border-border rounded-md"
                   />
+                ) : null}
+                <View class="flex-row items-center gap-2">
+                  <View class="flex-1">
+                    <Input
+                      value={newArchiveName()}
+                      onChange={(e) => newArchiveName.set(e.value)}
+                      onSubmit={() => addArchiveNote()}
+                      placeholder={t("New note filename (e.g. decisions.md)")}
+                      accessibilityLabel={t("Archive note name")}
+                      class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+                    />
+                  </View>
                   <Button
-                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent self-start"
-                    accessibilityLabel={t("Delete note")}
-                    onPress={() => {
-                      const path = selectedArchive();
-                      if (!path) return;
-                      const next = { ...archiveDrafts() };
-                      delete next[path];
-                      archiveDrafts.set(next);
-                      selectedArchive.set(Object.keys(next).sort()[0] ?? null);
-                      memoryDirty.set(true);
-                    }}
+                    class="h-8 px-2.5 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Add")}
+                    onPress={() => addArchiveNote()}
                   >
-                    <Icon name="trash-2" size={14} />
-                    <Text class="text-sm text-foreground">{t("Delete note")}</Text>
+                    <Icon name="plus" size={13} />
+                    <Text class="text-sm text-foreground">{t("Add")}</Text>
                   </Button>
                 </View>
-              ) : null}
-              <View class="flex-row items-center gap-2">
-                <View class="flex-1">
-                  <DraftInput
-                    value={newArchiveName()}
-                    onChange={(v) => newArchiveName.set(v)}
-                    placeholder="notes.md"
-                    accessibilityLabel={t("Archive note name")}
-                  />
-                </View>
-                <Button
-                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                  accessibilityLabel={t("Add note")}
-                  onPress={() => {
-                    const name = newArchiveName().trim();
-                    if (!isValidBotMemoryFilePath(name)) {
-                      memoryError.set(t("Invalid archive note name."));
-                      return;
-                    }
-                    if (archiveDrafts()[name] !== undefined) {
-                      memoryError.set(t("An archive note with that name already exists."));
-                      return;
-                    }
-                    archiveDrafts.set({ ...archiveDrafts(), [name]: "" });
-                    selectedArchive.set(name);
-                    newArchiveName.set("");
-                    memoryError.set("");
-                    memoryDirty.set(true);
-                  }}
-                >
-                  <Text class="text-sm text-foreground">{t("Add note")}</Text>
-                </Button>
               </View>
-            </View>
+            )}
             {memoryError() ? (
               <Text class="text-xs text-red-600">{memoryError()}</Text>
             ) : null}
-            <Text class="text-xs text-muted-foreground">
-              {t("Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder.")}
-            </Text>
-            <View class="flex-row items-center gap-2 justify-end">
+            <View class="flex-row items-center gap-2">
               <Button
-                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
-                accessibilityLabel={t("Cancel")}
+                class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Consolidate memory")}
+                disabled={consolidatingSlug() === memoryBot.slug}
+                onPress={() => consolidateBotBySlug(memoryBot.slug)}
+              >
+                <Icon
+                  name={consolidatingSlug() === memoryBot.slug ? "refresh-cw" : "layers"}
+                  size={13}
+                />
+                <Text class="text-sm text-foreground">{t("Consolidate memory")}</Text>
+              </Button>
+              <View class="flex-1" />
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close")}
                 onPress={() => memorySlug.set(null)}
               >
-                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+                <Text class="text-sm text-foreground">{t("Close")}</Text>
               </Button>
               <Button
-                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                class={
+                  "h-8 px-3 items-center justify-center rounded-md bg-primary " +
+                  (memoryDirty() ? "" : "opacity-50")
+                }
                 accessibilityLabel={t("Save")}
+                disabled={!memoryDirty()}
                 onPress={() => saveMemoryEditor()}
               >
                 <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
@@ -7670,6 +9255,8 @@ const renderBots = () => {
   );
 };
 const snoozeKindMemory = signal<Record<number, { minutes: number; time: string }>>({});
+const autoSettleDaysDraft = signal<string | null>(null);
+const snoozeUnitByIdx = signal<Record<number, number>>({});
 const renderThreads = () => {
   const td = (): ThreadDefaults => props.threadDefaults;
   const setTd = (patch: Partial<ThreadDefaults>) => props.onThreadDefaultsChange(patch);
@@ -7783,9 +9370,7 @@ const renderThreads = () => {
     seenSnoozeWakes.add(wakeMinute);
     return { tone: "menu", label: resolved.label, when: resolved.whenLabel };
   });
-  const snoozeMenuList = resolveSnoozePresets(td().snoozePresets, snoozeNow).filter(
-    (p) => p.id !== "indefinite",
-  );
+  const snoozeMenuList = resolveSnoozePresets(td().snoozePresets, snoozeNow);
   const repeatedSnoozeLabels = new Set(
     snoozeMenuList
       .map((p) => p.label)
@@ -7794,6 +9379,49 @@ const renderThreads = () => {
   const snoozeMenuOrder = snoozeMenuList.map((p) =>
     repeatedSnoozeLabels.has(p.label) ? p.label + " " + p.whenLabel : p.label,
   );
+  const sortSnoozePresets = () => {
+    const list = td().snoozePresets;
+    const sorted = list
+      .map((p, i) => ({
+        p,
+        i,
+        wake: resolveSnoozePreset(p, Date.now())?.snoozedUntil ?? Number.POSITIVE_INFINITY,
+      }))
+      .sort((a, b) => a.wake - b.wake || a.i - b.i)
+      .map((x) => x.p);
+    if (sorted.some((p, i) => p !== list[i])) setTd({ snoozePresets: sorted });
+  };
+  const commitAutoSettleDays = () => {
+    const draft = autoSettleDaysDraft();
+    if (draft === null) return;
+    autoSettleDaysDraft.set(null);
+    const n = Number(draft.trim());
+    if (Number.isInteger(n) && n >= 1 && n <= 90) setTd({ sidebarAutoSettleAfterDays: n });
+  };
+  const effortControl = (
+    sel: ModelSelection | null,
+    apply: (sel: ModelSelection | null) => void,
+  ) => {
+    if (!sel) return null;
+    const efforts =
+      props.catalog?.providers
+        .find((p) => p.id === sel.providerID)
+        ?.models.find((m) => m.id === sel.modelID)?.efforts ?? [];
+    if (efforts.length <= 1) return null;
+    return (
+      <MiniSelect
+        value={sel.effort ?? "default"}
+        options={[
+          { value: "default", label: t("Default") },
+          ...efforts.map((e) => ({ value: e, label: e })),
+        ]}
+        accessibilityLabel={t("Effort")}
+        onChange={(v) =>
+          apply(v === "default" ? { ...sel, effort: undefined } : { ...sel, effort: v })
+        }
+      />
+    );
+  };
   const sameSnoozePresets = (list: SnoozePresetSetting[]) => {
     const ids = (xs: SnoozePresetSetting[]) => xs.map(snoozePresetId).sort();
     const a = ids(list);
@@ -7821,7 +9449,11 @@ const renderThreads = () => {
           >
             <DraftInput
               value={tdMixed("addProjectBaseDirectory") ? "" : td().addProjectBaseDirectory}
-              onChange={(v) => setTd({ addProjectBaseDirectory: v })}
+              onChange={(v) =>
+                setTd({
+                  addProjectBaseDirectory: resolvePastedPath(td().addProjectBaseDirectory, v),
+                })
+              }
               placeholder={tdMixed("addProjectBaseDirectory") ? t("Mixed") : "~/"}
               accessibilityLabel={t("Add project base directory")}
             />
@@ -7852,9 +9484,21 @@ const renderThreads = () => {
             first
             label={t("Model")}
             description={
-              props.settingsScopeProject !== ""
+              (props.settingsScopeProject !== ""
                 ? t("Model for new threads in this project.")
-                : t("Default model for new threads. Projects can override it.")
+                : td().model === null
+                  ? t("Default model for new threads, selected automatically. Projects can override it.")
+                  : t("Default model for new threads. Projects can override it.")) +
+              (tdMixed("model")
+                ? " " +
+                  (td().model === null
+                    ? t(
+                        "Automatic defaults differ. Select one environment or choose a shared model to edit effort.",
+                      )
+                    : t(
+                        "Defaults differ. Select one environment or choose a shared model to edit effort.",
+                      ))
+                : "")
             }
             onReset={
               td().model !== null ? () => setTd({ model: null }) : undefined
@@ -7864,13 +9508,16 @@ const renderThreads = () => {
             {tdMixed("model") ? (
               <MixedSelectBox label={t("Model")} />
             ) : (
-              <ModelSelect
-                catalog={props.catalog}
-                value={td().model}
-                noneLabel={t("App default")}
-                accessibilityLabel={t("Model")}
-                onChange={(sel) => setTd({ model: sel })}
-              />
+              <View class="flex flex-col gap-1.5">
+                <ModelSelect
+                  catalog={props.catalog}
+                  value={td().model}
+                  noneLabel={t("Automatic")}
+                  accessibilityLabel={t("Model")}
+                  onChange={(sel) => setTd({ model: sel })}
+                />
+                {effortControl(td().model, (sel) => setTd({ model: sel }))}
+              </View>
             )}
           </SettingRow>
           {props.settingsScopeProject !== "" ? null : (
@@ -7880,20 +9527,25 @@ const renderThreads = () => {
               "Used for new threads when the default model's provider is out of usage.",
             )}
             onReset={
-              td().fallbackModel !== null ? () => setTd({ fallbackModel: null }) : undefined
+              tdMixed("fallbackModel") || td().fallbackModel !== null
+                ? () => setTd({ fallbackModel: null })
+                : undefined
             }
             resetLabel={t("Reset fallback model to default")}
           >
             {tdMixed("fallbackModel") ? (
               <MixedSelectBox label={t("Fallback model")} />
             ) : (
-              <ModelSelect
-                catalog={props.catalog}
-                value={td().fallbackModel}
-                noneLabel={t("None")}
-                accessibilityLabel={t("Fallback model")}
-                onChange={(sel) => setTd({ fallbackModel: sel })}
-              />
+              <View class="flex flex-col gap-1.5">
+                <ModelSelect
+                  catalog={props.catalog}
+                  value={td().fallbackModel}
+                  noneLabel={t("None")}
+                  accessibilityLabel={t("Fallback model")}
+                  onChange={(sel) => setTd({ fallbackModel: sel })}
+                />
+                {effortControl(td().fallbackModel, (sel) => setTd({ fallbackModel: sel }))}
+              </View>
             )}
           </SettingRow>
           )}
@@ -7933,7 +9585,9 @@ const renderThreads = () => {
             }
             controlWidth={160}
             onReset={
-              td().envMode !== "local" ? () => setTd({ envMode: "local" }) : undefined
+              props.settingsScopeProject === "" && td().envMode !== "local"
+                ? () => setTd({ envMode: "local" })
+                : undefined
             }
             resetLabel={t("Reset default workspace to default")}
           >
@@ -7943,8 +9597,8 @@ const renderThreads = () => {
             <MiniSelect
               value={td().envMode}
               options={[
-                { value: "local", label: t("Local") },
-                { value: "worktree", label: t("Worktree") },
+                { value: "local", label: t("Current checkout") },
+                { value: "worktree", label: t("New worktree") },
               ]}
               accessibilityLabel={t("Default workspace")}
               onChange={(v) => setTd({ envMode: v === "worktree" ? "worktree" : "local" })}
@@ -7953,6 +9607,7 @@ const renderThreads = () => {
           </SettingRow>
         </View>
       </View>
+      {props.settingsScopeProject === "" ? (
       <View class="gap-2.5">
         <View class="px-4">
           <Text class="text-base font-semibold text-foreground">{t("Snooze")}</Text>
@@ -7976,7 +9631,7 @@ const renderThreads = () => {
             preview={
               <View class="gap-1.5 pt-3 pb-2">
                 {td().snoozePresets.map((preset, idx) => {
-                  const unitFactor =
+                  const derivedUnit =
                     preset.kind === "after"
                       ? preset.minutes % 1440 === 0
                         ? 1440
@@ -7984,6 +9639,7 @@ const renderThreads = () => {
                           ? 60
                           : 1
                       : 1;
+                  const unitFactor = snoozeUnitByIdx()[idx] ?? derivedUnit;
                   const amount = preset.kind === "after" ? preset.minutes / unitFactor : 1;
                   const preview = snoozePreviews[idx]!;
                   return (
@@ -8001,11 +9657,26 @@ const renderThreads = () => {
                       </View>
                       {preset.kind === "after" ? (
                         <>
-                          <View style={{ width: 128 }}>
-                            <DraftInput
+                          <View class="flex flex-row items-center w-32 h-8 rounded-md border border-border bg-background overflow-hidden">
+                            <Button
+                              class="w-7 h-8 items-center justify-center hover:bg-accent"
+                              accessibilityLabel={t("Decrease amount")}
+                              onPress={() =>
+                                setSnoozePreset(idx, {
+                                  kind: "after",
+                                  minutes: Math.max(
+                                    unitFactor,
+                                    Math.min((amount - 1) * unitFactor, 43200),
+                                  ),
+                                })
+                              }
+                            >
+                              <Icon name="minus" size={12} />
+                            </Button>
+                            <Input
                               value={String(amount)}
-                              onChange={(v) => {
-                                const n = Number(v);
+                              onChange={(e) => {
+                                const n = Number(e.value);
                                 if (Number.isInteger(n) && n >= 1) {
                                   setSnoozePreset(idx, {
                                     kind: "after",
@@ -8013,8 +9684,22 @@ const renderThreads = () => {
                                   });
                                 }
                               }}
-                              accessibilityLabel={t("Minutes")}
+                              onBlur={() => sortSnoozePresets()}
+                              accessibilityLabel={t("Amount")}
+                              class="flex-1 min-w-0 h-8 text-center text-sm text-foreground bg-transparent"
                             />
+                            <Button
+                              class="w-7 h-8 items-center justify-center hover:bg-accent"
+                              accessibilityLabel={t("Increase amount")}
+                              onPress={() =>
+                                setSnoozePreset(idx, {
+                                  kind: "after",
+                                  minutes: Math.min((amount + 1) * unitFactor, 43200),
+                                })
+                              }
+                            >
+                              <Icon name="plus" size={12} />
+                            </Button>
                           </View>
                           <View style={{ width: 112 }}>
                             <MiniSelect
@@ -8024,12 +9709,17 @@ const renderThreads = () => {
                                 label: unitLabel(u, amount),
                               }))}
                               accessibilityLabel={t("Unit")}
-                              onChange={(v) =>
+                              onChange={(v) => {
+                                snoozeUnitByIdx.set({
+                                  ...snoozeUnitByIdx(),
+                                  [idx]: Number(v),
+                                });
                                 setSnoozePreset(idx, {
                                   kind: "after",
                                   minutes: Math.min(amount * Number(v), 43200),
-                                })
-                              }
+                                });
+                                sortSnoozePresets();
+                              }}
                             />
                           </View>
                         </>
@@ -8080,8 +9770,10 @@ const renderThreads = () => {
                 </Text>
                 <View class="flex-row items-center">
                   <Button
-                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md hover:bg-accent self-start"
-                    disabled={td().snoozePresets.length >= 8}
+                    class={
+                      "h-8 px-2.5 flex-row items-center gap-1.5 rounded-md hover:bg-accent self-start" +
+                      (td().snoozePresets.length >= 8 ? " opacity-50" : "")
+                    }
                     accessibilityLabel={t("Add option")}
                     onPress={() => addSnoozePreset()}
                   >
@@ -8099,6 +9791,8 @@ const renderThreads = () => {
           />
         </View>
       </View>
+      
+      ) : null}
       <View class="gap-2.5">
         <View class="px-4">
           <Text class="text-base font-semibold text-foreground">{t("Usage limits")}</Text>
@@ -8181,16 +9875,22 @@ const renderThreads = () => {
               description={t("Any new activity un-settles a thread automatically.")}
               controlWidth={96}
             >
-              <DraftInput
-                value={tdMixed("sidebarAutoSettleAfterDays") ? "" : String(td().sidebarAutoSettleAfterDays)}
+              <Input
+                value={
+                  autoSettleDaysDraft() ??
+                  (tdMixed("sidebarAutoSettleAfterDays")
+                    ? ""
+                    : String(td().sidebarAutoSettleAfterDays ?? 7))
+                }
                 placeholder={tdMixed("sidebarAutoSettleAfterDays") ? t("Mixed") : undefined}
-                onChange={(v) => {
-                  const n = Number(v);
-                  if (Number.isInteger(n) && n >= 1 && n <= 90) {
-                    setTd({ sidebarAutoSettleAfterDays: n });
-                  }
+                onChange={(e) => autoSettleDaysDraft.set(e.value)}
+                onKeyPress={(e) => {
+                  if (e.key === "escape" || e.key === "esc") autoSettleDaysDraft.set(null);
                 }}
+                onSubmit={() => commitAutoSettleDays()}
+                onBlur={() => commitAutoSettleDays()}
                 accessibilityLabel={t("Days of inactivity before auto-settle")}
+                class="w-full h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
               />
             </SettingRow>
           ) : null}
@@ -8231,22 +9931,55 @@ const renderThreads = () => {
           >
             {tdMixed("textGenerationModel") ? (
               <MixedSelectBox label={t("Text generation model")} />
+            ) : textGenCatalog().providers.some((p) => p.id !== "replay" && p.models.length) ? (
+              <View class="flex flex-col gap-1.5">
+                <ModelSelect
+                  catalog={textGenCatalog()}
+                  value={td().textGenerationModel}
+                  noneLabel={t("Use default")}
+                  accessibilityLabel={t("Text generation model")}
+                  onChange={(sel) => setTd({ textGenerationModel: sel })}
+                />
+                {effortControl(td().textGenerationModel, (sel) =>
+                  setTd({ textGenerationModel: sel }),
+                )}
+              </View>
             ) : (
-              <ModelSelect
-                catalog={props.catalog}
-                value={td().textGenerationModel}
-                noneLabel={t("App default")}
-                accessibilityLabel={t("Text generation model")}
-                onChange={(sel) => setTd({ textGenerationModel: sel })}
-              />
+              <Text class="text-sm text-muted-foreground">
+                {t("No text generation providers available.")}
+              </Text>
             )}
+          </SettingRow>
+                    <SettingRow
+            label={t("Suggest next prompt")}
+            description={t(
+              "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+            )}
+            onReset={
+              td().promptSuggestionsEnabled !== true
+                ? () => setTd({ promptSuggestionsEnabled: true })
+                : undefined
+            }
+            resetLabel={t("Reset suggest next prompt to default")}
+          >
+            <View class="flex-row justify-end">
+              <Switch
+                trackClass={SWITCH_TRACK}
+                thumbClass={SWITCH_THUMB}
+                checked={td().promptSuggestionsEnabled}
+                accessibilityLabel={t("Suggest next prompt")}
+                onChange={(e) => setTd({ promptSuggestionsEnabled: e.checked })}
+              />
+            </View>
           </SettingRow>
           <AdvancedSettings>
             <SettingRow
               label={t("Thread title instructions")}
               description={t("Appended to the prompt for new and regenerated thread titles.")}
               onReset={
-                td().titleInstructions !== "" ? () => setTd({ titleInstructions: "" }) : undefined
+                tdMixed("titleInstructions") || td().titleInstructions !== ""
+                  ? () => setTd({ titleInstructions: "" })
+                  : undefined
               }
               resetLabel={t("Reset thread title instructions to default")}
               preview={
@@ -8266,11 +9999,15 @@ const renderThreads = () => {
             />
             <SettingRow
               label={t("Response streaming")}
-              description={t(
-                td().responseStreamingMode === "turn"
-                  ? "Text appears once the agent finishes its turn."
-                  : "Each paragraph or code block appears as soon as it is complete.",
-              )}
+              description={
+                tdMixed("responseStreamingMode")
+                  ? t("The selected targets use different streaming modes.")
+                  : t(
+                      td().responseStreamingMode === "turn"
+                        ? "Text appears once the agent finishes its turn."
+                        : "Each paragraph or code block appears as soon as it is complete.",
+                    )
+              }
               controlWidth={224}
               onReset={
                 td().responseStreamingMode !== "paragraph"
@@ -8303,66 +10040,127 @@ const renderThreads = () => {
 };
 
 const renderArchived = () => {
-  const archived = props.threads.filter((x) => x.archived);
+  const rel = (ms: number) => formatRelativeElapsedLabel(ms);
+  const sorted = (ts: Thread[]) =>
+    [...ts].sort((a, b) => {
+      const aw = a.archivedAt ?? a.createdAt ?? 0;
+      const bw = b.archivedAt ?? b.createdAt ?? 0;
+      if (bw !== aw) return bw - aw;
+      return b.id.localeCompare(a.id);
+    });
   const groups: { projectId: string; name: string; threads: Thread[] }[] = [];
   for (const p of props.projects) {
-    const ts = archived.filter((x) => x.projectId === p.id);
+    const ts = sorted(props.threads.filter((x) => x.archived && x.projectId === p.id));
     if (ts.length) groups.push({ projectId: p.id, name: p.name, threads: ts });
   }
-  const orphans = archived.filter(
-    (x) => !props.projects.some((p) => p.id === x.projectId),
-  );
-  if (orphans.length) groups.push({ projectId: "", name: "", threads: orphans });
+  const botGroups = new Map<string, Thread[]>();
+  for (const x of props.threads) {
+    if (!x.archived || !x.projectId.startsWith("bot:")) continue;
+    if (props.projects.some((p) => p.id === x.projectId)) continue;
+    const slug = x.projectId.slice(4);
+    const arr = botGroups.get(slug) ?? [];
+    arr.push(x);
+    botGroups.set(slug, arr);
+  }
+  for (const [slug, ts] of botGroups) {
+    groups.push({
+      projectId: "bot:" + slug,
+      name: props.bots.find((b) => b.slug === slug)?.title ?? slug,
+      threads: sorted(ts),
+    });
+  }
+  const archivedCount = props.threads.filter((x) => x.archived).length;
   return (
     <View class="gap-6">
-      {archived.length === 0 ? (
-        <View class="border border-border rounded-lg px-4 py-4">
-          <Text class="text-sm text-muted-foreground">{t("No archived threads")}</Text>
+      {archivedCount === 0 ? (
+        <View class="border border-border rounded-lg px-4 py-4 gap-0.5">
+          <Text class="text-sm font-medium text-foreground">{t("No archived threads")}</Text>
+          <Text class="text-xs text-muted-foreground">
+            {t("Archived threads will appear here.")}
+          </Text>
         </View>
       ) : null}
       {groups.map((g) => (
         <View class="gap-3">
-          {g.name ? (
-            <Text class="text-base font-semibold text-foreground">{g.name}</Text>
-          ) : null}
-          <View class="border border-border rounded-lg px-4">
-            {g.threads.map((x, idx) => (
-              <View
-                class={`flex-row items-center gap-2 py-3 ${idx === 0 ? "" : "border-t border-border/60"}`}
-              >
-                <View class="flex-1 gap-0.5">
-                  <Text class="text-sm text-foreground">{x.title}</Text>
-                  <Text class="text-xs text-muted-foreground">{x.updatedAt}</Text>
-                </View>
-                <Button
-                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-                  accessibilityLabel={t("Unarchive")}
-                  onPress={() => props.onUnarchiveThread(x.id)}
+          <View class="flex-row items-center gap-2">
+            {(() => {
+              const st = projectMonogramStyle(
+                g.name,
+                props.settings.mode === "system" ? colorScheme() : props.settings.mode,
+              );
+              return (
+                <View
+                  class="size-5 shrink-0 items-center justify-center rounded"
+                  style={{ backgroundColor: st.bg }}
                 >
-                  <Text class="text-sm text-foreground">{t("Unarchive")}</Text>
-                </Button>
-                <Button
-                  class="h-8 px-2.5 items-center justify-center rounded-md hover:bg-accent"
-                  accessibilityLabel={
-                    deleteArmedId() === x.id ? t("Confirm delete") : t("Delete")
-                  }
-                  onPress={() => {
-                    if (deleteArmedId() === x.id) {
-                      deleteArmedId.set(null);
-                      props.onDeleteThread(x.id);
-                    } else {
-                      deleteArmedId.set(x.id);
-                    }
-                  }}
-                >
-                  <Text
-                    class={`text-sm ${deleteArmedId() === x.id ? "text-red-600 font-medium" : "text-foreground"}`}
-                  >
-                    {deleteArmedId() === x.id ? t("Confirm delete") : t("Delete")}
+                  <Text class="text-[10px] font-semibold" style={{ color: st.fg }}>
+                    {st.text}
                   </Text>
-                </Button>
-              </View>
-            ))}
+                </View>
+              );
+            })()}
+            <Text class="text-base font-semibold text-foreground">{g.name}</Text>
+          </View>
+          <View class="border border-border rounded-lg px-4">
+            {g.threads.map((x, idx) => {
+              const archMs = x.archivedAt ?? x.createdAt;
+              const createdMs = x.createdAt ?? x.archivedAt;
+              const desc =
+                archMs && createdMs
+                  ? t("Archived %{when}", { when: rel(archMs) }) +
+                    " \u00b7 " +
+                    t("Created %{when}", { when: rel(createdMs) })
+                  : x.updatedAt;
+              return (
+                <View
+                  class={
+                    "flex-row items-center gap-2 py-3 " +
+                    (idx === 0 ? "" : "border-t border-border/60")
+                  }
+                >
+                  <View
+                    class="flex-1 gap-0.5 min-w-0"
+                    onContextMenu={(e) => {
+                      void DesktopMenu.popup(
+                        [
+                          {
+                            label: t("Unarchive"),
+                            onSelect: () => props.onUnarchiveThread(x.id),
+                          },
+                          {
+                            label: t("Delete"),
+                            destructive: true,
+                            onSelect: () => props.onDeleteThread(x.id),
+                          },
+                        ],
+                        e.pagePosition,
+                      );
+                    }}
+                  >
+                    <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                      {x.title}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">{desc}</Text>
+                  </View>
+                  <Button
+                    testID={"unarchive-" + x.id}
+                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Unarchive %{title}", { title: x.title })}
+                    onPress={() => props.onUnarchiveThread(x.id)}
+                  >
+                    <Icon name="archive-restore" size={15} />
+                  </Button>
+                  <Button
+                    testID={"delete-archived-" + x.id}
+                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                    accessibilityLabel={t("Delete %{title}", { title: x.title })}
+                    onPress={() => props.onDeleteThread(x.id)}
+                  >
+                    <Icon name="trash-2" size={15} color="#dc2626" />
+                  </Button>
+                </View>
+              );
+            })}
           </View>
         </View>
       ))}
@@ -8379,59 +10177,194 @@ const renderSourceControl = () => {
         ? t("Your instructions shape commit messages and pull request titles and descriptions.")
         : t("Commit messages and pull request titles and descriptions match each project's history.");
   const firstSelection = (): ModelSelection | null => {
-    for (const p of props.catalog?.providers ?? []) {
+    for (const p of textGenCatalog().providers) {
       if (p.id === "replay") continue;
       const m = p.models[0];
       if (m) return { providerID: p.id, modelID: m.id, label: m.label };
     }
     return null;
   };
+  // Repositories (original ProjectDefaultsSettings category="source-control"):
+  // the scope-picked project's record, or the global "__all" record.
+  const repoProject = props.settingsScopeProject;
+  const repoKey = repoProject || "__all";
+  const repoRec = (): ProjectDefaults =>
+    props.projectSettings[repoKey] ?? defaultProjectDefaults();
+  const setRepo = (patch: Partial<ProjectDefaults>) => props.onProjectChange(repoKey, patch);
+  const gitHint = t(
+    "Install Git from https://git-scm.com/downloads or with your package manager.",
+  );
+  const providerHint = (kind: string) =>
+    kind === "github"
+      ? t(
+          "Install the GitHub command-line tool (`gh`) via https://cli.github.com/ or your package manager (for example `brew install gh`).",
+        )
+      : kind === "gitlab"
+        ? t(
+            "Install the GitLab command-line tool (`glab`) from https://gitlab.com/gitlab-org/cli or your package manager (for example `brew install glab`).",
+          )
+        : "";
+  const providerSummary = (sp: (typeof SOURCE_CONTROL_PROVIDERS)[number]) => {
+    if (!sp.bin) return t("Not checked");
+    const pr = scProbes()[sp.kind];
+    if (!pr) return "";
+    if (!pr.path)
+      return t("Not available on this server: %{hint}", { hint: providerHint(sp.kind) });
+    if (pr.authenticated)
+      return pr.authDetail ? t("Authenticated") + " · " + pr.authDetail : t("Authenticated");
+    if (pr.authenticated === false)
+      return t(
+        "%{label} is not authenticated on this server. Sign in or configure credentials using the %{bin} tool on the server host to enable change request features.",
+        { label: sp.label, bin: sp.bin },
+      );
+    return t("Could not verify %{label}. %{detail}", {
+      label: sp.label,
+      detail: pr.authDetail ?? providerHint(sp.kind),
+    });
+  };
+  const mixedStyleMode = props.settingsMixed["sourceControl.writingStyleMode"] === true;
+  const mixedStyleCustom = props.settingsMixed["sourceControl.writingStyleCustom"] === true;
+  const mixedReviewGuideModel =
+    props.settingsMixed["sourceControl.reviewGuideModel"] === true;
+  const mixedReviewGuideInstructions =
+    props.settingsMixed["sourceControl.reviewGuideInstructions"] === true;
+  const mixedTemplates =
+    props.settingsMixed["sourceControl.followChangeRequestTemplates"] === true;
+  const mixedWriterModel = props.settingsMixed["sourceControl.writerModel"] === true;
   return (
     <View class="gap-6">
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Automatically pull")}
+            description={
+              repoProject
+                ? t(
+                    "Keeps this project's default branch current when the checkout has no local changes or commits.",
+                  )
+                : t(
+                    "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.",
+                  )
+            }
+            onReset={
+              repoRec().autoPull ? () => setRepo({ autoPull: false }) : undefined
+            }
+            resetLabel={t("Reset default automatic pull to default")}
+          >
+            <SettingsSwitch
+              checked={repoRec().autoPull}
+              label={t("Default automatic pull")}
+              onChange={(v) => setRepo({ autoPull: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Remove agent credits when merging")}
+            description={t(
+              "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+            )}
+            onReset={
+              repoRec().removeAgentCredits
+                ? () => setRepo({ removeAgentCredits: false })
+                : undefined
+            }
+            resetLabel={t("Reset agent credit removal to default")}
+          >
+            <SettingsSwitch
+              checked={repoRec().removeAgentCredits}
+              label={t("Remove agent credits when merging")}
+              onChange={(v) => setRepo({ removeAgentCredits: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            label={t("Default pull request merge method")}
+            description={
+              repoProject
+                ? t("Pull requests in this project start with this method.")
+                : t(
+                    "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.",
+                  )
+            }
+            onReset={
+              repoRec().prMergeMethod !== null
+                ? () => setRepo({ prMergeMethod: null })
+                : undefined
+            }
+            resetLabel={t("Reset default merge method to default")}
+          >
+            <MiniSelect
+              value={repoRec().prMergeMethod ?? "__last"}
+              options={[
+                { value: "__last", label: t("Last selected") },
+                { value: "merge", label: t("Merge") },
+                { value: "squash", label: t("Squash and merge") },
+                { value: "rebase", label: t("Rebase and merge") },
+              ]}
+              accessibilityLabel={t("Default pull request merge method")}
+              onChange={(v) =>
+                setRepo({
+                  prMergeMethod:
+                    v === "merge" || v === "squash" || v === "rebase" ? v : null,
+                })
+              }
+            />
+          </SettingRow>
+        </View>
+      </View>
       <View class="gap-3">
         <View class="flex-row items-center gap-2">
           <Text class="flex-1 text-base font-semibold text-foreground">
             {t("Version Control")}
           </Text>
           <Button
-            class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
-            accessibilityLabel={t("Refresh")}
+            class="size-8 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Rescan server environment")}
+            tooltip={t("Rescan Git and hosting integrations")}
             onPress={() => scProbes.set({})}
           >
-            <Text class="text-sm text-foreground">{t("Refresh")}</Text>
+            <Icon name="rotate-cw" size={14} />
           </Button>
         </View>
         <View class="border border-border rounded-lg px-4">
-          {SOURCE_CONTROL_PROVIDERS.map((sp, idx) => {
-            const pr = sp.bin ? scProbes()[sp.kind] : undefined;
-            const status = !sp.bin
-              ? t("Not checked")
-              : !pr
+          <SettingRow
+            first
+            label={t("Git")}
+            description={
+              !scProbes()["git"]
                 ? ""
-                : !pr.path
-                  ? t("Not installed")
-                  : pr.authenticated
-                    ? t("Authenticated")
-                    : pr.authenticated === false
-                      ? t("Not authenticated")
-                      : t("Status unknown");
-            return (
-              <SettingRow
-                first={idx === 0}
-                label={sp.label}
-                description={status || sp.bin || ""}
-              >
-                <ScopedSettingsSwitch
-                  checked={isSourceControlProviderOffered(props.sourceControl.offeredProviders, sp.kind)}
-                  mixed={props.settingsMixed["sourceControl.offeredProviders"] === true}
-                  label={sp.label}
-                  onChange={(v) =>
-                    setSc({ offeredProviders: { ...props.sourceControl.offeredProviders, [sp.kind]: v } })
-                  }
-                />
-              </SettingRow>
-            );
-          })}
+                : scProbes()["git"]!.path
+                  ? t("Available")
+                  : t("Not available on this server: %{hint}", { hint: gitHint })
+            }
+          >
+            <SettingsSwitch
+              checked={scProbes()["git"]?.path != null}
+              label={t("Git availability")}
+              onChange={() => {}}
+            />
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">
+          {t("Source control providers")}
+        </Text>
+        <View class="border border-border rounded-lg px-4">
+          {SOURCE_CONTROL_PROVIDERS.map((sp, idx) => (
+            <SettingRow first={idx === 0} label={sp.label} description={providerSummary(sp)}>
+              <ScopedSettingsSwitch
+                checked={isSourceControlProviderOffered(props.sourceControl.offeredProviders, sp.kind)}
+                mixed={props.settingsMixed["sourceControl.offeredProviders"] === true}
+                label={t("Offer %{label} when adding or publishing a project", {
+                  label: sp.label,
+                })}
+                onChange={(v) =>
+                  setSc({ offeredProviders: { ...props.sourceControl.offeredProviders, [sp.kind]: v } })
+                }
+              />
+            </SettingRow>
+          ))}
         </View>
       </View>
       <View class="gap-3">
@@ -8443,8 +10376,35 @@ const renderSourceControl = () => {
             first
             label={t("Commit and pull request writing")}
             description={styleDesc}
+            onReset={
+              mixedStyleMode ||
+              mixedStyleCustom ||
+              props.sourceControl.writingStyleMode !== "repo_conventions" ||
+              props.sourceControl.writingStyleCustom !== ""
+                ? () => setSc({ writingStyleMode: "repo_conventions", writingStyleCustom: "" })
+                : undefined
+            }
+            resetLabel={t("Reset commit and pull request writing to default")}
+            preview={
+              props.sourceControl.writingStyleMode === "custom" ? (
+                <View class="mt-3 pb-3.5" style={{ maxWidth: 672 }}>
+                  <DraftMultilineInput
+                    value={mixedStyleCustom ? "" : props.sourceControl.writingStyleCustom}
+                    placeholder={
+                      mixedStyleCustom
+                        ? t("Mixed. Enter instructions to apply to all selected targets.")
+                        : t(
+                            "Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.",
+                          )
+                    }
+                    onChange={(v) => setSc({ writingStyleCustom: v })}
+                    accessibilityLabel={t("Custom commit and pull request instructions")}
+                  />
+                </View>
+              ) : undefined
+            }
           >
-            {props.settingsMixed["sourceControl.writingStyleMode"] ? (
+            {mixedStyleMode ? (
               <MixedSelectBox label={t("Commit and pull request writing")} />
             ) : (
             <MiniSelect
@@ -8464,21 +10424,6 @@ const renderSourceControl = () => {
             />
             )}
           </SettingRow>
-          {props.sourceControl.writingStyleMode === "custom" ? (
-            <SettingRow
-              label={t("Custom instructions")}
-              description={t(
-                "Your instructions shape commit messages and pull request titles and descriptions.",
-              )}
-            >
-                            <DraftInput
-                value={props.settingsMixed["sourceControl.writingStyleCustom"] ? "" : props.sourceControl.writingStyleCustom}
-                placeholder={props.settingsMixed["sourceControl.writingStyleCustom"] ? t("Mixed") : t("Write the instructions each selected environment should use.")}
-                onChange={(v) => setSc({ writingStyleCustom: v })}
-                accessibilityLabel={t("Custom instructions")}
-              />
-            </SettingRow>
-          ) : null}
           <SettingRow
             label={t("Review guides")}
             description={t(
@@ -8492,92 +10437,119 @@ const renderSourceControl = () => {
               onChange={(v) => setSc({ reviewGuidesEnabled: v })}
             />
           </SettingRow>
-          <SettingRow
-            label={t("Use a separate review guide model")}
-            description={t(
-              "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
-            )}
-          >
-            <ScopedSettingsSwitch
-              checked={props.sourceControl.reviewGuideModel !== null}
-              mixed={props.settingsMixed["sourceControl.reviewGuideModel"] === true}
-              label={t("Use a separate review guide model")}
-              onChange={(v) => setSc({ reviewGuideModel: v ? firstSelection() : null })}
-            />
-          </SettingRow>
-          {props.sourceControl.reviewGuideModel ? (
-            <SettingRow
-              label={t("Review guide model")}
-              description={t("Model that writes pull request review guides.")}
-            >
-              {props.settingsMixed["sourceControl.reviewGuideModel"] ? (
-                <MixedSelectBox label={t("Review guide model")} />
-              ) : (
-              <ModelSelect
-                catalog={props.catalog}
-                value={props.sourceControl.reviewGuideModel}
-                accessibilityLabel={t("Review guide model")}
-                onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
-              />
-              )}
-            </SettingRow>
+          {props.sourceControl.reviewGuidesEnabled || mixedReviewGuideModel ? (
+            <>
+              <SettingRow
+                label={t("Review guide model")}
+                description={t(
+                  "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
+                )}
+              >
+                <View class="flex-row items-center gap-2 justify-end">
+                  {props.sourceControl.reviewGuideModel ? (
+                    mixedReviewGuideModel ? (
+                      <MixedSelectBox label={t("Review guide model")} />
+                    ) : (
+                      <ModelSelect
+                        catalog={textGenCatalog()}
+                        value={props.sourceControl.reviewGuideModel}
+                        accessibilityLabel={t("Review guide model")}
+                        onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
+                      />
+                    )
+                  ) : null}
+                  <ScopedSettingsSwitch
+                    checked={props.sourceControl.reviewGuideModel !== null}
+                    mixed={mixedReviewGuideModel}
+                    label={t("Use a separate review guide model")}
+                    onChange={(v) => setSc({ reviewGuideModel: v ? firstSelection() : null })}
+                  />
+                </View>
+              </SettingRow>
+              <SettingRow
+                label={t("Review guide instructions")}
+                description={t(
+                  "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.",
+                )}
+                onReset={
+                  mixedReviewGuideInstructions || props.sourceControl.reviewGuideInstructions !== ""
+                    ? () => setSc({ reviewGuideInstructions: "" })
+                    : undefined
+                }
+                resetLabel={t("Reset review guide instructions to default")}
+                preview={
+                  <View class="mt-3 pb-3.5" style={{ maxWidth: 672 }}>
+                    <DraftMultilineInput
+                      value={
+                        mixedReviewGuideInstructions
+                          ? ""
+                          : props.sourceControl.reviewGuideInstructions
+                      }
+                      placeholder={
+                        mixedReviewGuideInstructions
+                          ? t("Mixed. Enter instructions to apply to all selected targets.")
+                          : t(
+                              "Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences.",
+                            )
+                      }
+                      onChange={(v) => setSc({ reviewGuideInstructions: v })}
+                      accessibilityLabel={t("Review guide instructions")}
+                    />
+                  </View>
+                }
+              >
+                <View />
+              </SettingRow>
+            </>
           ) : null}
-          {props.sourceControl.reviewGuidesEnabled ? (
-            <SettingRow
-              label={t("Review guide instructions")}
-              description={t(
-                "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.",
-              )}
-            >
-                            <DraftInput
-                value={props.settingsMixed["sourceControl.reviewGuideInstructions"] ? "" : props.sourceControl.reviewGuideInstructions}
-                placeholder={props.settingsMixed["sourceControl.reviewGuideInstructions"] ? t("Mixed") : undefined}
-                onChange={(v) => setSc({ reviewGuideInstructions: v })}
-                accessibilityLabel={t("Review guide instructions")}
-              />
-            </SettingRow>
-          ) : null}
-          <SettingRow
-            label={t("Follow pull request templates")}
-            description={t("Use the repository's pull request template when it has one.")}
-          >
-            <ScopedSettingsSwitch
-              checked={props.sourceControl.followChangeRequestTemplates}
-              mixed={props.settingsMixed["sourceControl.followChangeRequestTemplates"] === true}
-              label={t("Follow pull request templates")}
-              onChange={(v) => setSc({ followChangeRequestTemplates: v })}
-            />
-          </SettingRow>
-          <SettingRow
-            label={t("Use a separate source control writer model")}
-            description={t(
-              "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
-            )}
-          >
-            <ScopedSettingsSwitch
-              checked={props.sourceControl.writerModel !== null}
-              mixed={props.settingsMixed["sourceControl.writerModel"] === true}
-              label={t("Use a separate source control writer model")}
-              onChange={(v) => setSc({ writerModel: v ? firstSelection() : null })}
-            />
-          </SettingRow>
-          {props.sourceControl.writerModel ? (
-            <SettingRow
-              label={t("Source control writer model")}
-              description={t("Model for commit messages, pull request text, and branch names.")}
-            >
-              {props.settingsMixed["sourceControl.writerModel"] ? (
-                <MixedSelectBox label={t("Source control writer model")} />
-              ) : (
-              <ModelSelect
-                catalog={props.catalog}
-                value={props.sourceControl.writerModel}
-                accessibilityLabel={t("Source control writer model")}
-                onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
-              />
-              )}
-            </SettingRow>
-          ) : null}
+          <AdvancedSettings>
+            <View>
+              <SettingRow
+                label={t("Follow pull request templates")}
+                description={t("Use the repository's pull request template when it has one.")}
+                onReset={
+                  mixedTemplates || !props.sourceControl.followChangeRequestTemplates
+                    ? () => setSc({ followChangeRequestTemplates: true })
+                    : undefined
+                }
+                resetLabel={t("Reset pull request templates to default")}
+              >
+                <ScopedSettingsSwitch
+                  checked={props.sourceControl.followChangeRequestTemplates}
+                  mixed={mixedTemplates}
+                  label={t("Follow pull request templates")}
+                  onChange={(v) => setSc({ followChangeRequestTemplates: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                label={t("Source control writer model")}
+                description={t(
+                  "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
+                )}
+              >
+                <View class="flex-row items-center gap-2 justify-end">
+                  {props.sourceControl.writerModel ? (
+                    mixedWriterModel ? (
+                      <MixedSelectBox label={t("Source control writer model")} />
+                    ) : (
+                      <ModelSelect
+                        catalog={textGenCatalog()}
+                        value={props.sourceControl.writerModel}
+                        accessibilityLabel={t("Source control writer model")}
+                        onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
+                      />
+                    )
+                  ) : null}
+                  <ScopedSettingsSwitch
+                    checked={props.sourceControl.writerModel !== null}
+                    mixed={mixedWriterModel}
+                    label={t("Use a separate source control writer model")}
+                    onChange={(v) => setSc({ writerModel: v ? firstSelection() : null })}
+                  />
+                </View>
+              </SettingRow>
+            </View>
+          </AdvancedSettings>
         </View>
       </View>
       <Text class="text-xs text-muted-foreground">
@@ -8588,32 +10560,68 @@ const renderSourceControl = () => {
     </View>
   );
 };
+
 const renderWorktrees = () => {
   const setWt = (patch: Partial<WorktreeSettings>) => props.onWorktreeChange(patch);
+  const scopeProject = props.settingsScopeProject;
+  const projectCleanupRec = (): ProjectDefaults =>
+    scopeProject
+      ? (props.projectSettings[scopeProject] ?? defaultProjectDefaults())
+      : defaultProjectDefaults();
+  const setProjectCleanup = (patch: Partial<ProjectDefaults>) => {
+    if (scopeProject) props.onProjectChange(scopeProject, patch);
+  };
+  const mixedMode = props.settingsMixed["worktree.branchNamingMode"] === true;
+  const mixedPrefix = props.settingsMixed["worktree.branchNamePrefix"] === true;
+  const mixedInstructions =
+    props.settingsMixed["worktree.branchNameInstructions"] === true;
   return (
     <View class="gap-6">
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Creation")}</Text>
         <View class="border border-border rounded-lg px-4">
+          {scopeProject ? null : (
+            <SettingRow
+              first
+              label={t("Worktree location")}
+              description={t(
+                "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
+              )}
+              onReset={
+                props.settingsMixed["worktree.worktreesDirectory"] ||
+                props.worktree.worktreesDirectory !== ""
+                  ? () => setWt({ worktreesDirectory: "" })
+                  : undefined
+              }
+              resetLabel={t("Reset worktree location to default")}
+            >
+              <DraftInput
+                value={props.settingsMixed["worktree.worktreesDirectory"] ? "" : props.worktree.worktreesDirectory}
+                onChange={(v) =>
+                  setWt({
+                    worktreesDirectory: resolvePastedPath(
+                      props.worktree.worktreesDirectory,
+                      v,
+                    ),
+                  })
+                }
+                accessibilityLabel={t("Worktree location")}
+                placeholder={props.settingsMixed["worktree.worktreesDirectory"] ? t("Mixed") : t("Default")}
+              />
+            </SettingRow>
+          )}
           <SettingRow
-            first
-            label={t("Worktree location")}
-            description={t(
-              "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
-            )}
-          >
-                        <DraftInput
-              value={props.settingsMixed["worktree.worktreesDirectory"] ? "" : props.worktree.worktreesDirectory}
-              onChange={(v) => setWt({ worktreesDirectory: v })}
-              accessibilityLabel={t("Worktree location")}
-              placeholder={props.settingsMixed["worktree.worktreesDirectory"] ? t("Mixed") : t("Default")}
-            />
-          </SettingRow>
-          <SettingRow
+            first={scopeProject !== ""}
             label={t("Start new worktrees from remote by default")}
             description={t(
-              "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+              "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
             )}
+            onReset={
+              props.worktree.startFromOrigin !== true
+                ? () => setWt({ startFromOrigin: true })
+                : undefined
+            }
+            resetLabel={t("Reset new worktrees start from remote to default")}
           >
             <ScopedSettingsSwitch
               checked={props.worktree.startFromOrigin}
@@ -8622,28 +10630,42 @@ const renderWorktrees = () => {
               onChange={(v) => setWt({ startFromOrigin: v })}
             />
           </SettingRow>
-          <SettingRow
-            label={t("Worktree submodules")}
-            description={t(
-              "How new worktrees populate git submodules. Projects and their t3.json can override it.",
-            )}
-          >
-            {props.settingsMixed["worktree.submodules"] ? (
-              <MixedSelectBox label={t("Worktree submodules")} />
-            ) : (
-            <MiniSelect
-              value={props.worktree.submodules ?? "__inherit"}
-              options={submodulesOptions(true)}
-              accessibilityLabel={t("Worktree submodules")}
-              onChange={(v) =>
-                setWt({
-                  submodules:
-                    v === "recursive" || v === "top-level" || v === "none" ? v : null,
-                })
-              }
-            />
-            )}
-          </SettingRow>
+          <AdvancedSettings>
+            <View>
+              <SettingRow
+                label={t("Worktree submodules")}
+                description={
+                  scopeProject
+                    ? t("How new worktrees in this project populate git submodules.")
+                    : t(
+                        "How new worktrees populate git submodules. Projects and their t3.json can override it.",
+                      )
+                }
+                onReset={
+                  !scopeProject && props.worktree.submodules !== null
+                    ? () => setWt({ submodules: null })
+                    : undefined
+                }
+                resetLabel={t("Reset worktree submodules to default")}
+              >
+                {props.settingsMixed["worktree.submodules"] ? (
+                  <MixedSelectBox label={t("Worktree submodules")} />
+                ) : (
+                <MiniSelect
+                  value={props.worktree.submodules ?? "__inherit"}
+                  options={submodulesOptions(true)}
+                  accessibilityLabel={t("Worktree submodules")}
+                  onChange={(v) =>
+                    setWt({
+                      submodules:
+                        v === "recursive" || v === "top-level" || v === "none" ? v : null,
+                    })
+                  }
+                />
+                )}
+              </SettingRow>
+            </View>
+          </AdvancedSettings>
         </View>
       </View>
       <View class="gap-3">
@@ -8653,14 +10675,22 @@ const renderWorktrees = () => {
             first
             label={t("Worktree branch naming")}
             description={
-              props.worktree.branchNamingMode === "semantic"
-                ? t(
+              t("Choose how new worktree branches are named from your first message.") +
+              (!mixedMode && props.worktree.branchNamingMode === "semantic"
+                ? " " +
+                  t(
                     "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.",
                   )
-                : t("Choose how new worktree branches are named from your first message.")
+                : "")
             }
+            onReset={
+              mixedMode || props.worktree.branchNamingMode !== "static"
+                ? () => setWt({ branchNamingMode: "static" })
+                : undefined
+            }
+            resetLabel={t("Reset branch naming to default")}
           >
-            {props.settingsMixed["worktree.branchNamingMode"] ? (
+            {mixedMode ? (
               <MixedSelectBox label={t("Worktree branch naming")} />
             ) : (
             <MiniSelect
@@ -8680,41 +10710,107 @@ const renderWorktrees = () => {
             />
             )}
           </SettingRow>
-          {props.worktree.branchNamingMode === "static" ? (
+          {!mixedMode && props.worktree.branchNamingMode === "static" ? (
             <SettingRow
               label={t("Branch prefix")}
               description={t(
                 "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.",
               )}
+              onReset={
+                mixedPrefix || props.worktree.branchNamePrefix !== "t3"
+                  ? () => setWt({ branchNamePrefix: "t3" })
+                  : undefined
+              }
+              resetLabel={t("Reset branch prefix to default")}
             >
-                            <DraftInput
-                value={props.settingsMixed["worktree.branchNamePrefix"] ? "" : props.worktree.branchNamePrefix}
-                placeholder={props.settingsMixed["worktree.branchNamePrefix"] ? t("Mixed") : t("No prefix")}
+              <DraftInput
+                value={mixedPrefix ? "" : props.worktree.branchNamePrefix}
+                placeholder={mixedPrefix ? t("Mixed") : t("No prefix")}
                 onChange={(v) => setWt({ branchNamePrefix: v })}
                 accessibilityLabel={t("Branch prefix")}
               />
             </SettingRow>
           ) : null}
-          {props.worktree.branchNamingMode === "custom" ? (
+          {!mixedMode && props.worktree.branchNamingMode === "custom" ? (
             <SettingRow
               label={t("Branch naming instructions")}
               description={t(
                 "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.",
               )}
+              onReset={
+                mixedInstructions || props.worktree.branchNameInstructions !== ""
+                  ? () => setWt({ branchNameInstructions: "" })
+                  : undefined
+              }
+              resetLabel={t("Reset branch naming instructions to default")}
+              preview={
+                <View class="mt-3 pb-3.5" style={{ maxWidth: 672 }}>
+                  <DraftMultilineInput
+                    value={mixedInstructions ? "" : props.worktree.branchNameInstructions}
+                    placeholder={
+                      mixedInstructions
+                        ? t("Mixed. Enter instructions to apply to all selected targets.")
+                        : t("Use julius/ followed by the issue ID and a short description.")
+                    }
+                    onChange={(v) => setWt({ branchNameInstructions: v })}
+                    accessibilityLabel={t("Branch naming instructions")}
+                  />
+                </View>
+              }
             >
-                            <DraftInput
-                value={props.settingsMixed["worktree.branchNameInstructions"] ? "" : props.worktree.branchNameInstructions}
-                placeholder={props.settingsMixed["worktree.branchNameInstructions"] ? t("Mixed") : t("Use julius/ followed by the issue ID and a short description.")}
-                onChange={(v) => setWt({ branchNameInstructions: v })}
-                accessibilityLabel={t("Branch naming instructions")}
-              />
+              <View />
             </SettingRow>
           ) : null}
         </View>
       </View>
       <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Cleanup")}</Text>
-        {props.settingsMixed["worktree.cleanup"] ? (
+        {scopeProject ? (
+          <View class="gap-3">
+            <View class="border border-border rounded-lg px-4">
+              <SettingRow
+                first
+                label={t("Automatic worktree cleanup")}
+                description={
+                  projectCleanupRec().worktreeCleanupMode === "off"
+                    ? t("Keep this project's worktrees until you delete them manually.")
+                    : projectCleanupRec().worktreeCleanupMode === "custom"
+                      ? t("Use these rules for this project.")
+                      : t("Use each machine's worktree cleanup settings.")
+                }
+              >
+                <MiniSelect
+                  value={projectCleanupRec().worktreeCleanupMode}
+                  options={[
+                    { value: "inherit", label: t("Inherit") },
+                    { value: "off", label: t("Off") },
+                    { value: "custom", label: t("Custom") },
+                  ]}
+                  accessibilityLabel={t("Automatic worktree cleanup")}
+                  onChange={(v) =>
+                    setProjectCleanup({
+                      worktreeCleanupMode:
+                        v === "off" || v === "custom" ? v : "inherit",
+                    })
+                  }
+                />
+              </SettingRow>
+            </View>
+            {projectCleanupRec().worktreeCleanupMode === "custom"
+              ? cleanupRows(
+                  projectCleanupRec().worktreeCleanupRules,
+                  (patch) =>
+                    setProjectCleanup({
+                      worktreeCleanupRules: {
+                        ...projectCleanupRec().worktreeCleanupRules,
+                        ...patch,
+                      },
+                    }),
+                  false,
+                )
+              : null}
+          </View>
+        ) : props.settingsMixed["worktree.cleanup"] ? (
           <View class="border border-border rounded-lg px-4">
             <SettingRow
               first
@@ -8736,9 +10832,16 @@ const renderWorktrees = () => {
     </View>
   );
 };
+
 // Projects / Source control / Worktrees pages (single-device collapse of the
 // original scoped panels; sources cited in persistence.ts).
 const projId = signal("");
+const iconPickerOpen = signal(false);
+const iconPickerMode = signal<"lucide" | "monogram">("lucide");
+const iconPickerName = signal("terminal");
+const iconPickerText = signal("");
+const iconPickerColor = signal<ProjectIconColor>("gray");
+const iconPickerQuery = signal("");
 const actionFormOpen = signal(false);
 const actionEditId = signal<string | null>(null);
 const actionNameDraft = signal("");
@@ -8779,9 +10882,9 @@ effect(() => {
 });
 effect(() => {
   if (section() !== "source-control") return;
-  for (const kind of ["github", "gitlab"]) {
+  for (const kind of ["git", "github", "gitlab"]) {
     if (scProbes()[kind]) continue;
-    void probeProviderBinary(kind, "", [])
+    void probeProviderBinary(kind, kind === "git" ? "git" : "", [])
       .then((pr) => scProbes.set({ ...scProbes(), [kind]: pr }))
       .catch(() =>
         scProbes.set({
@@ -8886,6 +10989,8 @@ const cleanupRows = (
         onChange={(n) => update({ afterDays: n })}
       />
     </SettingRow>
+    <AdvancedSettings>
+      <View>
     <SettingRow
       label={t("Delete settled worktrees")}
       description={t(
@@ -8930,6 +11035,8 @@ const cleanupRows = (
         onChange={(v) => update({ keepWhen: v as WorktreeCleanupRules["keepWhen"] })}
       />
     </SettingRow>
+      </View>
+    </AdvancedSettings>
   </View>
 );
 const submodulesOptions = (allowInherit: boolean) => [
@@ -8938,6 +11045,14 @@ const submodulesOptions = (allowInherit: boolean) => [
   { value: "top-level", label: t("Top level only") },
   { value: "none", label: t("Skip") },
 ];
+const PROJECT_ICON_COLOR_LABELS: Record<ProjectIconColor, TranslationKey> = {
+  gray: "Gray", red: "Red", orange: "Orange", amber: "Amber", yellow: "Yellow",
+  lime: "Lime", green: "Green", emerald: "Emerald", teal: "Teal", cyan: "Cyan",
+  sky: "Sky", blue: "Blue", indigo: "Indigo", violet: "Violet", purple: "Purple",
+  fuchsia: "Fuchsia", pink: "Pink", rose: "Rose",
+};
+const projectIconPickerLabel = (name: string) =>
+  name.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
 const ACTION_ICON_OPTIONS: { icon: ProjectActionIcon; label: TranslationKey }[] = [
   { icon: "play", label: "Play" },
   { icon: "test", label: "Test" },
@@ -9007,6 +11122,100 @@ const renderProjects = () => {
       </View>
     );
   };
+  const checkoutEnvLabel = () => {
+    const p = selectedProject();
+    const env = p?.envId
+      ? props.environments.find((e) => e.id === p.envId)
+      : undefined;
+    return env?.label ?? t("Local");
+  };
+  const renderProjectBadge = (
+    project: { name: string; icon?: ProjectIconOverride | null },
+    size: "sm" | "md" | "lg",
+  ) => {
+    const icon = project.icon;
+    const boxClass =
+      size === "lg"
+        ? "size-6 rounded-md items-center justify-center shrink-0"
+        : size === "md"
+          ? "size-5 rounded items-center justify-center shrink-0"
+          : "size-4 rounded items-center justify-center shrink-0";
+    const textClass =
+      size === "lg"
+        ? "text-[11px] font-semibold"
+        : size === "md"
+          ? "text-[10px] font-semibold"
+          : "text-[9px] font-semibold";
+    if (icon?.kind === "lucide" && icon.name) {
+      const hex = projectIconColorHex(icon.color);
+      return (
+        <View class={boxClass} style={{ backgroundColor: hex + "24" }}>
+          <Icon
+            name={icon.name}
+            size={size === "lg" ? 16 : size === "md" ? 14 : 11}
+            color={hex}
+            scheme={activeScheme()}
+          />
+        </View>
+      );
+    }
+    if (icon?.kind === "monogram" && icon.text) {
+      const hex = projectIconColorHex(icon.color);
+      return (
+        <View class={boxClass} style={{ backgroundColor: hex + "24" }}>
+          <Text class={textClass} style={{ color: hex }}>
+            {icon.text}
+          </Text>
+        </View>
+      );
+    }
+    return renderMonogram(project.name, size);
+  };
+  const openIconPicker = () => {
+    const proj = selectedProject();
+    if (!proj) return;
+    const icon = proj.icon;
+    iconPickerMode.set(icon?.kind === "monogram" ? "monogram" : "lucide");
+    iconPickerName.set(icon?.kind === "lucide" && icon.name ? icon.name : "terminal");
+    iconPickerColor.set(icon?.color ?? "gray");
+    iconPickerText.set(
+      icon?.kind === "monogram" && icon.text
+        ? icon.text
+        : projectMonogramStyle(proj.name, activeScheme()).text,
+    );
+    iconPickerQuery.set("");
+    iconPickerOpen.set(true);
+  };
+  const pickerMonogram = () =>
+    iconPickerText().normalize("NFKC").trim().toUpperCase();
+  const pickerMonogramValid = () => {
+    const glyphs = [...pickerMonogram()];
+    return (
+      glyphs.length >= 1 &&
+      glyphs.length <= 2 &&
+      glyphs.every((g) => /[0-9A-Za-z]/.test(g))
+    );
+  };
+  const filteredPickerIcons = () => {
+    const q = iconPickerQuery().trim().toLowerCase().replaceAll(" ", "-");
+    const all = lucideIconNames();
+    return q ? all.filter((n) => n.includes(q)) : all;
+  };
+  const saveIconPicker = () => {
+    const id = projId();
+    if (!id) return;
+    if (iconPickerMode() === "monogram") {
+      if (!pickerMonogramValid()) return;
+      props.onProjectOverrideChange(id, {
+        icon: { kind: "monogram", text: pickerMonogram(), color: iconPickerColor() },
+      });
+    } else {
+      props.onProjectOverrideChange(id, {
+        icon: { kind: "lucide", name: iconPickerName(), color: iconPickerColor() },
+      });
+    }
+    iconPickerOpen.set(false);
+  };
   const renderActionsCard = () => (
     <View class="gap-3">
       <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
@@ -9014,7 +11223,7 @@ const renderProjects = () => {
         <SettingRow
           first
           label={t("Actions")}
-          description={t("Commands that run in this project's checkout.")}
+          description={t("Commands that run in this project's checkout or its worktree, with optional shortcuts.")}
         >
           <View class="flex-row items-center gap-2 justify-end">
             {projId() && importableScripts().length > 0 ? (
@@ -9098,7 +11307,7 @@ const renderProjects = () => {
                 ) : null}
                 {a.previewUrl ? (
                   <View class="rounded px-1.5 py-0.5 border border-border bg-muted">
-                    <Text class="text-[10px] text-muted-foreground">{t("preview")}</Text>
+                    <Text class="text-[10px] text-muted-foreground">{t("preview · desktop only")}</Text>
                   </View>
                 ) : null}
               </View>
@@ -9118,7 +11327,7 @@ const renderProjects = () => {
             </Button>
             <Button
               class="size-8 items-center justify-center rounded-md hover:bg-accent"
-              accessibilityLabel={t("Edit action")}
+              accessibilityLabel={t("Edit %{name}", { name: a.name || t("Untitled action") })}
               onPress={() => openEditActionForm(a)}
             >
               <Icon name="settings" size={14} />
@@ -9149,7 +11358,7 @@ const renderProjects = () => {
               accessibilityLabel={selectedProject() ? selectedProject()!.name : t("All projects")}
             >
               {selectedProject() ? (
-                renderMonogram(selectedProject()!.name, "sm")
+                renderProjectBadge(selectedProject()!, "sm")
               ) : (
                 <Icon name="folder-tree" size={14} />
               )}
@@ -9180,7 +11389,7 @@ const renderProjects = () => {
                 resetActionForm();
               }}
             >
-              {renderMonogram(p.name, "sm")}
+              {renderProjectBadge(p, "sm")}
               <View class="flex-1">
                 <Text class="text-sm text-foreground">{p.name}</Text>
                 {p.path ? (
@@ -9220,7 +11429,7 @@ const renderProjects = () => {
                     resetActionForm();
                   }}
                 >
-                  {renderMonogram(p.name, "md")}
+                  {renderProjectBadge(p, "md")}
                   <View class="flex-1 items-start gap-0.5">
                     <Text class="text-sm font-medium text-foreground">{p.name}</Text>
                     {p.path ? (
@@ -9248,28 +11457,87 @@ const renderProjects = () => {
               first
               label={t("Name")}
               description={t("The shared name for this project group in the sidebar and thread lists.")}
+              onReset={
+                props.projectOverrides[projId()]?.name
+                  ? () => props.onProjectOverrideChange(projId(), { name: undefined })
+                  : undefined
+              }
+              resetLabel={t("Reset project name to default")}
             >
-              <View class="items-end">
-                <Text class="text-sm font-medium text-foreground">
-                  {selectedProject()!.name}
-                </Text>
-              </View>
+              <DraftInput
+                value={selectedProject()!.name}
+                accessibilityLabel={t("Project name")}
+                onChange={(v) => props.onRenameProject(projId(), v)}
+              />
             </SettingRow>
-            <SettingRow label={t("Project icon")} description={t("Automatic")}>
+            <SettingRow
+              label={t("Project icon")}
+              description={
+                selectedProject()!.icon?.kind === "lucide"
+                  ? (selectedProject()!.icon!.name ?? "") +
+                    " · " +
+                    selectedProject()!.icon!.color
+                  : selectedProject()!.icon?.kind === "monogram"
+                    ? (selectedProject()!.icon!.text ?? "") +
+                      " · " +
+                      selectedProject()!.icon!.color
+                    : t("Automatic")
+              }
+              onReset={
+                props.projectOverrides[projId()]?.icon
+                  ? () => props.onProjectOverrideChange(projId(), { icon: null })
+                  : undefined
+              }
+              resetLabel={t("Reset project icon to default")}
+            >
               <View class="flex-row items-center gap-2 justify-end">
-                {renderMonogram(selectedProject()!.name, "lg")}
+                {renderProjectBadge(selectedProject()!, "lg")}
+                <Button
+                  class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Choose a project icon")}
+                  onPress={openIconPicker}
+                >
+                  <Text class="text-sm text-foreground">{t("Choose icon")}</Text>
+                </Button>
               </View>
             </SettingRow>
-            {selectedProject()!.path ? (
-              <SettingRow label={t("Checkout")} description={selectedProject()!.path!}>
-                <View class="items-end">
-                  <Text class="text-xs font-mono text-muted-foreground">
-                    {t("Local")}
-                  </Text>
-                </View>
-              </SettingRow>
-            ) : null}
+            <SettingRow
+              label={t("Pin")}
+              description={t("Pinned projects come first in project pickers.")}
+            >
+              <SettingsSwitch
+                checked={selectedProject()!.pinned === true}
+                label={t("Pin project")}
+                onChange={(v) => props.onProjectOverrideChange(projId(), { pinned: v })}
+              />
+            </SettingRow>
+            <SettingRow
+              controlWidth={120}
+              label={t("Archive")}
+              description={
+                selectedProject()!.archived
+                  ? t("Hidden from project pickers. Threads and files are kept.")
+                  : t("Hides the project from project pickers. Threads and files are kept.")
+              }
+            >
+              <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={
+                  selectedProject()!.archived ? t("Unarchive") : t("Archive")
+                }
+                onPress={() =>
+                  props.onProjectOverrideChange(projId(), {
+                    archived: selectedProject()!.archived !== true,
+                  })
+                }
+              >
+                <Text class="text-sm text-foreground">
+                  {selectedProject()!.archived ? t("Unarchive") : t("Archive")}
+                </Text>
+              </Button>
+            </SettingRow>
           </View>
+
           <View class="gap-3">
             <Text class="text-base font-semibold text-foreground">{t("New threads")}</Text>
             <View class="border border-border rounded-lg px-4">
@@ -9277,6 +11545,10 @@ const renderProjects = () => {
                 first
                 label={t("Model")}
                 description={t("Model for new threads in this project.")}
+                onReset={
+                  pd().model !== null ? () => setPd({ model: null }) : undefined
+                }
+                resetLabel={t("Reset default model to default")}
               >
                 <ModelSelect
                   catalog={props.catalog}
@@ -9287,25 +11559,6 @@ const renderProjects = () => {
                 />
               </SettingRow>
               <SettingRow
-                label={t("Default permissions")}
-                description={t("Permissions for new threads in this project.")}
-              >
-                <MiniSelect
-                  value={pd().permissionMode ?? "__none"}
-                  options={[
-                    { value: "__none", label: t("App default") },
-                    ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
-                      value: m,
-                      label: t(PERMISSION_MODE_LABELS[m]),
-                    })),
-                  ]}
-                  accessibilityLabel={t("Default permissions")}
-                  onChange={(v) =>
-                    setPd({ permissionMode: v === "__none" ? null : (v as PermissionMode) })
-                  }
-                />
-              </SettingRow>
-              <SettingRow
                 label={t("Workspace")}
                 description={t("Where new threads in this project start.")}
               >
@@ -9313,8 +11566,8 @@ const renderProjects = () => {
                   value={pd().envMode ?? "__inherit"}
                   options={[
                     { value: "__inherit", label: t("Inherit") },
-                    { value: "local", label: t("Local") },
-                    { value: "worktree", label: t("Worktree") },
+                    { value: "local", label: t("Current checkout") },
+                    { value: "worktree", label: t("New worktree") },
                   ]}
                   accessibilityLabel={t("Default workspace")}
                   onChange={(v) =>
@@ -9328,115 +11581,200 @@ const renderProjects = () => {
           </View>
           {renderActionsCard()}
           <View class="gap-3">
-            <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
+            <Text class="text-base font-semibold text-foreground">{t("Checkouts")}</Text>
+            <View class="border border-border rounded-lg px-4">
+              <Text class="py-2.5 text-xs text-muted-foreground">
+                {t(
+                  "Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project.",
+                )}
+              </Text>
+              {selectedProject()!.path ? (
+                <SettingRow label={checkoutEnvLabel()} description={selectedProject()!.path!}>
+                  <View />
+                </SettingRow>
+              ) : null}
+            </View>
+          </View>
+          <View class="gap-3">
+            <Text class="text-base font-semibold text-foreground">{t("Danger")}</Text>
             <View class="border border-border rounded-lg px-4">
               <SettingRow
                 first
-                label={t("Automatically pull")}
+                label={t("Remove project")}
                 description={t(
-                  "Keeps this project's default branch current when the checkout has no local changes or commits.",
+                  "Deletes the project entry and its threads. Files on disk are not touched.",
                 )}
               >
-                <SettingsSwitch
-                  checked={pd().autoPull}
-                  label={t("Automatically pull")}
-                  onChange={(v) => setPd({ autoPull: v })}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Remove agent credits when merging")}
-                description={t(
-                  "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
-                )}
-              >
-                <SettingsSwitch
-                  checked={pd().removeAgentCredits}
-                  label={t("Remove agent credits when merging")}
-                  onChange={(v) => setPd({ removeAgentCredits: v })}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Default pull request merge method")}
-                description={t("Pull requests in this project start with this method.")}
-              >
-                <MiniSelect
-                  value={pd().prMergeMethod ?? "__last"}
-                  options={[
-                    { value: "__last", label: t("Last selected") },
-                    { value: "merge", label: t("Merge") },
-                    { value: "squash", label: t("Squash and merge") },
-                    { value: "rebase", label: t("Rebase and merge") },
-                  ]}
-                  accessibilityLabel={t("Default pull request merge method")}
-                  onChange={(v) =>
-                    setPd({
-                      prMergeMethod:
-                        v === "merge" || v === "squash" || v === "rebase" ? v : null,
-                    })
-                  }
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Worktree submodules")}
-                description={t("How new worktrees in this project populate git submodules.")}
-              >
-                <MiniSelect
-                  value={pd().worktreeSubmodules ?? "__inherit"}
-                  options={submodulesOptions(true)}
-                  accessibilityLabel={t("Worktree submodules")}
-                  onChange={(v) =>
-                    setPd({
-                      worktreeSubmodules:
-                        v === "recursive" || v === "top-level" || v === "none" ? v : null,
-                    })
-                  }
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Automatic worktree cleanup")}
-                description={t(
-                  pd().worktreeCleanupMode === "off"
-                    ? "Keep this project's worktrees until you delete them manually."
-                    : pd().worktreeCleanupMode === "custom"
-                      ? "Use these rules for this project."
-                      : "Use each machine's worktree cleanup settings.",
-                )}
-              >
-                <MiniSelect
-                  value={pd().worktreeCleanupMode}
-                  options={[
-                    { value: "inherit", label: t("Inherit") },
-                    { value: "off", label: t("Off") },
-                    { value: "custom", label: t("Custom") },
-                  ]}
-                  accessibilityLabel={t("Automatic worktree cleanup")}
-                  onChange={(v) =>
-                    setPd({
-                      worktreeCleanupMode:
-                        v === "off" || v === "custom" ? v : "inherit",
-                    })
-                  }
-                />
+                <Button
+                  class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-red-600/40 hover:bg-accent"
+                  accessibilityLabel={t("Remove project")}
+                  onPress={() => props.onRemoveProject(projId())}
+                >
+                  <Icon name="trash-2" size={14} color="#dc2626" />
+                  <Text class="text-sm text-red-600">{t("Remove project")}</Text>
+                </Button>
               </SettingRow>
             </View>
-            {pd().worktreeCleanupMode === "custom"
-              ? cleanupRows(
-                  pd().worktreeCleanupRules,
-                  (patch) =>
-                    setPd({
-                      worktreeCleanupRules: { ...pd().worktreeCleanupRules, ...patch },
-                    }),
-                  false,
-                )
-              : null}
           </View>
+
           <Text class="text-xs text-muted-foreground">
             {t(
-              "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.",
+              "Tracked folders and worktree layout commands are not available in NSH yet — there is no server project record to store them on.",
             )}
           </Text>
         </View>
       )}
+      {iconPickerOpen() && selectedProject() ? (
+        <SettingsModalDialog
+          testID="project-icon-picker-dialog"
+          title={t("Choose project icon")}
+          description={t("Choose an icon or monogram.")}
+          width={512}
+          onClose={() => iconPickerOpen.set(false)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => iconPickerOpen.set(false)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                accessibilityLabel={t("Save icon")}
+                disabled={iconPickerMode() === "monogram" && !pickerMonogramValid()}
+                onPress={saveIconPicker}
+              >
+                <Text class="text-sm font-medium text-primary-foreground">
+                  {t("Save icon")}
+                </Text>
+              </Button>
+            </>
+          }
+        >
+          <View class="gap-4">
+            <View class="flex-row gap-1.5">
+              <Button
+                class={
+                  "h-8 px-3 items-center justify-center rounded-md border " +
+                  (iconPickerMode() === "lucide"
+                    ? "border-border bg-accent"
+                    : "border-border hover:bg-accent")
+                }
+                accessibilityLabel={t("Icons")}
+                onPress={() => iconPickerMode.set("lucide")}
+              >
+                <Text class="text-sm text-foreground">{t("Icons")}</Text>
+              </Button>
+              <Button
+                class={
+                  "h-8 px-3 items-center justify-center rounded-md border " +
+                  (iconPickerMode() === "monogram"
+                    ? "border-border bg-accent"
+                    : "border-border hover:bg-accent")
+                }
+                accessibilityLabel={t("Monogram")}
+                onPress={() => iconPickerMode.set("monogram")}
+              >
+                <Text class="text-sm text-foreground">{t("Monogram")}</Text>
+              </Button>
+            </View>
+            <View class="gap-2">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Color")}</Text>
+              <View class="flex-row flex-wrap gap-1.5">
+                {PROJECT_ICON_COLORS.map((c) => (
+                  <Button
+                    class={
+                      "size-6 items-center justify-center rounded-full border " +
+                      (iconPickerColor() === c.value
+                        ? "border-foreground"
+                        : "border-transparent")
+                    }
+                    accessibilityLabel={t(PROJECT_ICON_COLOR_LABELS[c.value])}
+                    onPress={() => iconPickerColor.set(c.value)}
+                  >
+                    <View
+                      class="size-4 rounded-full"
+                      style={{ backgroundColor: c.hex }}
+                    />
+                  </Button>
+                ))}
+              </View>
+            </View>
+            {iconPickerMode() === "lucide" ? (
+              <View class="gap-2">
+                <Input
+                  value={iconPickerQuery()}
+                  onChange={(e) => iconPickerQuery.set(e.value)}
+                  placeholder={t("Search all Lucide icons")}
+                  accessibilityLabel={t("Search Lucide icons")}
+                  class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+                />
+                <Scroll class="h-64">
+                  {filteredPickerIcons().length === 0 ? (
+                    <Text class="py-8 text-center text-sm text-muted-foreground">
+                      {t("No icons found.")}
+                    </Text>
+                  ) : (
+                    <View class="flex-row flex-wrap gap-1 p-0.5">
+                      {filteredPickerIcons().map((name) => (
+                        <Button
+                          class={
+                            "size-9 items-center justify-center rounded-md border " +
+                            (iconPickerName() === name
+                              ? "border-border bg-accent"
+                              : "border-transparent hover:bg-accent")
+                          }
+                          accessibilityLabel={projectIconPickerLabel(name)}
+                          onPress={() => iconPickerName.set(name)}
+                        >
+                          <Icon
+                            name={name}
+                            size={18}
+                            color={projectIconColorHex(iconPickerColor())}
+                            scheme={activeScheme()}
+                          />
+                        </Button>
+                      ))}
+                    </View>
+                  )}
+                </Scroll>
+              </View>
+            ) : (
+              <View class="flex-row items-center gap-4 py-2">
+                <View
+                  class="size-12 items-center justify-center rounded-lg shrink-0"
+                  style={{
+                    backgroundColor: projectIconColorHex(iconPickerColor()) + "24",
+                  }}
+                >
+                  <Text
+                    class="text-lg font-semibold"
+                    style={{ color: projectIconColorHex(iconPickerColor()) }}
+                  >
+                    {pickerMonogramValid()
+                      ? pickerMonogram()
+                      : projectMonogramStyle(selectedProject()!.name, activeScheme()).text}
+                  </Text>
+                </View>
+                <View class="flex-1 gap-2">
+                  <Text class="text-sm font-medium text-foreground">{t("Letters")}</Text>
+                  <Input
+                    value={iconPickerText()}
+                    onChange={(e) => iconPickerText.set(e.value)}
+                    accessibilityLabel={t("Letters")}
+                    class="w-full text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                  <Text class="text-xs text-muted-foreground">
+                    {t("One or two letters or numbers.")}
+                  </Text>
+                </View>
+              </View>
+            )}
+          </View>
+        </SettingsModalDialog>
+      ) : null}
     </View>
   );
 };
@@ -9480,6 +11818,7 @@ const renderProjects = () => {
             <Button
               class="size-8 items-center justify-center rounded-md hover:bg-accent"
               accessibilityLabel={t("Close settings")}
+              tooltip={t("Close (Esc)")}
               onPress={props.onClose}
             >
               <Icon name="x" size={16} />
@@ -9795,7 +12134,7 @@ const renderProjects = () => {
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.general.confirmThreadUnpin}
-                        accessibilityLabel={t("Unpin confirmation")}
+                        accessibilityLabel={t("Confirm thread unpinning")}
                         onChange={(e) => props.onGeneralChange({ confirmThreadUnpin: e.checked })}
                       />
                     </View>
@@ -9817,7 +12156,7 @@ const renderProjects = () => {
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.general.confirmThreadArchive}
-                        accessibilityLabel={t("Archive confirmation")}
+                        accessibilityLabel={t("Confirm thread archiving")}
                         onChange={(e) => props.onGeneralChange({ confirmThreadArchive: e.checked })}
                       />
                     </View>
@@ -9837,7 +12176,7 @@ const renderProjects = () => {
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.general.confirmThreadDelete}
-                        accessibilityLabel={t("Delete confirmation")}
+                        accessibilityLabel={t("Confirm thread deletion")}
                         onChange={(e) => props.onGeneralChange({ confirmThreadDelete: e.checked })}
                       />
                     </View>
@@ -9859,10 +12198,59 @@ const renderProjects = () => {
                         trackClass="w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary"
                         thumbClass="size-4 rounded-full bg-white shadow-sm checked:translate-x-4 transition-transform"
                         checked={props.general.confirmTerminalClose}
-                        accessibilityLabel={t("Terminal close confirmation")}
+                        accessibilityLabel={t("Confirm terminal closing")}
                         onChange={(e) => props.onGeneralChange({ confirmTerminalClose: e.checked })}
                       />
                     </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Quit shortcut")}
+                    description={t("Hold mode also quits on two quick presses.")}
+                    controlWidth={160}
+                    onReset={
+                      props.general.confirmQuit !== "hold"
+                        ? () => props.onGeneralChange({ confirmQuit: "hold" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset quit shortcut behavior to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.confirmQuit === "direct"
+                              ? t("Direct")
+                              : props.general.confirmQuit === "double-click"
+                                ? t("Double press")
+                                : t("Hold")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.confirmQuit}
+                      onChange={(e) => {
+                        if (
+                          e.value === "direct" ||
+                          e.value === "hold" ||
+                          e.value === "double-click"
+                        ) {
+                          props.onGeneralChange({ confirmQuit: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "direct", title: t("Direct") },
+                        { value: "hold", title: t("Hold") },
+                        { value: "double-click", title: t("Double press") },
+                      ]}
+                      accessibilityLabel={t("Quit shortcut behavior")}
+                    />
                   </SettingRow>
                 </View>
               </View>
@@ -9875,6 +12263,30 @@ const renderProjects = () => {
                 <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
                   <SettingRow
                     first
+                    label={t("Show usage consumed")}
+                    description={t(
+                      "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
+                    )}
+                    onReset={
+                      props.general.usageLimitsShowUsed !== false
+                        ? () => props.onGeneralChange({ usageLimitsShowUsed: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset usage limit bar direction to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.usageLimitsShowUsed}
+                        accessibilityLabel={t("Show usage consumed")}
+                        onChange={(e) =>
+                          props.onGeneralChange({ usageLimitsShowUsed: e.checked })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
                     label={t("Language")}
                     description={t(
                       "System default follows your browser or OS language.",
@@ -10004,9 +12416,9 @@ const renderProjects = () => {
                         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
                           <Text class="flex-1 text-sm text-foreground">
                             {props.general.sendShortcut === "mod-enter"
-                              ? t("⌘ + Enter always")
+                              ? t("%{modifier} + Enter always", { modifier: modifierLabel })
                               : props.general.sendShortcut === "mod-enter-multiline"
-                                ? t("⌘ + Enter for multiline prompts")
+                                ? t("%{modifier} + Enter for multiline prompts", { modifier: modifierLabel })
                                 : t("Enter")}
                           </Text>
                           <Icon name="chevron-down" size={14} />
@@ -10026,9 +12438,9 @@ const renderProjects = () => {
                         { value: "enter", title: t("Enter") },
                         {
                           value: "mod-enter-multiline",
-                          title: t("⌘ + Enter for multiline prompts"),
+                          title: t("%{modifier} + Enter for multiline prompts", { modifier: modifierLabel }),
                         },
-                        { value: "mod-enter", title: t("⌘ + Enter always") },
+                        { value: "mod-enter", title: t("%{modifier} + Enter always", { modifier: modifierLabel }) },
                       ]}
                       accessibilityLabel={t("Send shortcut")}
                     />
@@ -10123,11 +12535,11 @@ const renderProjects = () => {
                       props.general.sideThreadOpenTarget === "panel"
                         ? t(
                             "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the main view instead.",
-                            { modifier: "⌘" },
+                            { modifier: modifierLabel },
                           )
                         : t(
                             "Where a click opens a subagent, a side chat, or a thread on a linked environment. %{modifier}-click or middle-click opens it in the side panel instead.",
-                            { modifier: "⌘" },
+                            { modifier: modifierLabel },
                           )
                     }
                     controlWidth={160}
@@ -10320,159 +12732,246 @@ const renderProjects = () => {
             </View>
 
           ) : section() === "diffs" ? (
-            <View class="border border-border rounded-lg px-4">
-              <SettingRow
-                first
-                label={t("Diff layout")}
-                description={t(
-                  "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
-                )}
-              >
-                <Select
-                  class="w-full"
-                  placement="bottom"
-                  align="end"
-                  cover={false}
-                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
-                  listClass="max-h-[320px]"
-                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
-                  trigger={
-                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-                      <Text class="flex-1 text-sm text-foreground">
-                        {props.general.diffLayout === "split"
-                          ? t("Split")
-                          : t("Stacked")}
-                      </Text>
-                      <Icon name="chevron-down" size={14} />
-                    </View>
-                  }
-                  value={props.general.diffLayout}
-                  onChange={(e) => {
-                    if (e.value === "stacked" || e.value === "split") {
-                      props.onGeneralChange({ diffLayout: e.value });
-                    }
-                  }}
-                  items={[
-                    { value: "stacked", title: t("Stacked") },
-                    { value: "split", title: t("Split") },
-                  ]}
-                  accessibilityLabel={t("Diff layout")}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Hide whitespace changes by default")}
-                description={t(
-                  "Set whether the diff panel ignores whitespace-only edits by default.",
-                )}
-              >
-                <View class="flex-row justify-end">
-                  <Switch
-                    trackClass={SWITCH_TRACK}
-                    thumbClass={SWITCH_THUMB}
-                    checked={props.general.diffIgnoreWhitespace}
-                    accessibilityLabel={t("Hide whitespace changes by default")}
-                    onChange={(e) =>
-                      props.onGeneralChange({
-                        diffIgnoreWhitespace: e.checked,
-                      })
-                    }
-                  />
+                        <View class="gap-8">
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">{t("Diffs")}</Text>
                 </View>
-              </SettingRow>
-              <SettingRow
-                label={t("Default diff file state")}
-                description={t(
-                  "Start with files expanded or collapsed when opening diffs or a pull request's Code tab.",
-                )}
-              >
-                <Select
-                  class="w-full"
-                  placement="bottom"
-                  align="end"
-                  cover={false}
-                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
-                  listClass="max-h-[320px]"
-                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
-                  trigger={
-                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-                      <Text class="flex-1 text-sm text-foreground">
-                        {props.general.diffFilesCollapsed
-                          ? t("Collapsed")
-                          : t("Expanded")}
-                      </Text>
-                      <Icon name="chevron-down" size={14} />
-                    </View>
-                  }
-                  value={props.general.diffFilesCollapsed ? "collapsed" : "expanded"}
-                  onChange={(e) => {
-                    if (e.value === "expanded" || e.value === "collapsed") {
-                      props.onGeneralChange({
-                        diffFilesCollapsed: e.value === "collapsed",
-                      });
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  <SettingRow
+                    first
+                    label={t("Diff layout")}
+                    description={t(
+                      "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
+                    )}
+                    controlWidth={160}
+                    onReset={
+                      props.general.diffLayout !== "stacked"
+                        ? () => props.onGeneralChange({ diffLayout: "stacked" })
+                        : undefined
                     }
-                  }}
-                  items={[
-                    { value: "expanded", title: t("Expanded") },
-                    { value: "collapsed", title: t("Collapsed") },
-                  ]}
-                  accessibilityLabel={t("Default diff file state")}
-                />
-              </SettingRow>
-              <SettingRow
-                label={t("Diff colors")}
-                description={t("Choose colors for additions and deletions, including change counts.")}
-                controlWidth={160}
-                onReset={
-                  props.settings.diffColorScheme !== "red-green"
-                    ? () => set({ diffColorScheme: "red-green" })
-                    : undefined
-                }
-                resetLabel={t("Reset diff colors to default")}
-              >
-                <Select
-                  class="w-full"
-                  placement="bottom"
-                  align="end"
-                  cover={false}
-                  popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
-                  listClass="max-h-[320px]"
-                  itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
-                  trigger={
-                    <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
-                      {props.settings.diffColorScheme === "blue-orange" ? (
-                        <>
-                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#2563eb" }} />
-                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#ea580c" }} />
-                        </>
-                      ) : (
-                        <>
-                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#dc2626" }} />
-                          <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#16a34a" }} />
-                        </>
-                      )}
-                      <Text class="flex-1 text-sm text-foreground">
-                        {props.settings.diffColorScheme === "blue-orange"
-                          ? t("Blue & orange")
-                          : t("Red & green")}
-                      </Text>
-                      <Icon name="chevron-down" size={14} />
-                    </View>
-                  }
-                  value={props.settings.diffColorScheme}
-                  onChange={(e) => {
-                    if (e.value === "red-green" || e.value === "blue-orange") {
-                      set({ diffColorScheme: e.value });
+                    resetLabel={t("Reset diff layout to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.diffLayout === "split"
+                              ? t("Split")
+                              : t("Stacked")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.diffLayout}
+                      onChange={(e) => {
+                        if (e.value === "stacked" || e.value === "split") {
+                          props.onGeneralChange({ diffLayout: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "stacked", title: t("Stacked") },
+                        { value: "split", title: t("Split") },
+                      ]}
+                      accessibilityLabel={t("Diff layout")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Hide whitespace changes")}
+                    description={t(
+                      "Set whether the diff panel ignores whitespace-only edits by default.",
+                    )}
+                    onReset={
+                      props.general.diffIgnoreWhitespace !== true
+                        ? () => props.onGeneralChange({ diffIgnoreWhitespace: true })
+                        : undefined
                     }
-                  }}
-                  items={[
-                    { value: "red-green", title: t("Red & green (default)") },
-                    { value: "blue-orange", title: t("Blue & orange") },
-                  ]}
-                  accessibilityLabel={t("Diff colors")}
-                />
-              </SettingRow>
+                    resetLabel={t("Reset diff whitespace changes to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.diffIgnoreWhitespace}
+                        accessibilityLabel={t("Hide whitespace changes by default")}
+                        onChange={(e) =>
+                          props.onGeneralChange({
+                            diffIgnoreWhitespace: e.checked,
+                          })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Default diff file state")}
+                    description={t(
+                      "Start with files expanded or collapsed when opening diffs or a pull request's Code tab.",
+                    )}
+                    controlWidth={160}
+                    onReset={
+                      props.general.diffFilesCollapsed !== true
+                        ? () => props.onGeneralChange({ diffFilesCollapsed: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset default diff file state to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.general.diffFilesCollapsed
+                              ? t("Collapsed")
+                              : t("Expanded")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.diffFilesCollapsed ? "collapsed" : "expanded"}
+                      onChange={(e) => {
+                        if (e.value === "expanded" || e.value === "collapsed") {
+                          props.onGeneralChange({
+                            diffFilesCollapsed: e.value === "collapsed",
+                          });
+                        }
+                      }}
+                      items={[
+                        { value: "expanded", title: t("Expanded") },
+                        { value: "collapsed", title: t("Collapsed") },
+                      ]}
+                      accessibilityLabel={t("Default diff file state")}
+                    />
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Diff colors")}
+                    description={t("Choose colors for additions and deletions, including change counts.")}
+                    controlWidth={160}
+                    onReset={
+                      props.settings.diffColorScheme !== "red-green"
+                        ? () => set({ diffColorScheme: "red-green" })
+                        : undefined
+                    }
+                    resetLabel={t("Reset diff colors to default")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          {props.settings.diffColorScheme === "blue-orange" ? (
+                            <>
+                              <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#2563eb" }} />
+                              <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#ea580c" }} />
+                            </>
+                          ) : (
+                            <>
+                              <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#dc2626" }} />
+                              <View class="size-2 rounded-full shrink-0" style={{ backgroundColor: "#16a34a" }} />
+                            </>
+                          )}
+                          <Text class="flex-1 text-sm text-foreground">
+                            {props.settings.diffColorScheme === "blue-orange"
+                              ? t("Blue & orange")
+                              : t("Red & green")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.settings.diffColorScheme}
+                      onChange={(e) => {
+                        if (e.value === "red-green" || e.value === "blue-orange") {
+                          set({ diffColorScheme: e.value });
+                        }
+                      }}
+                      items={[
+                        { value: "red-green", title: t("Red & green (default)") },
+                        { value: "blue-orange", title: t("Blue & orange") },
+                      ]}
+                      accessibilityLabel={t("Diff colors")}
+                    />
+                  </SettingRow>
+                </View>
+              </View>
+              <View class="gap-2.5">
+                <View class="px-4">
+                  <Text class="text-base font-semibold text-foreground">
+                    {t("Pull requests")}
+                  </Text>
+                </View>
+                <View class="border border-border/60 bg-card/40 rounded-xl shadow-xs/5 px-4">
+                  <SettingRow
+                    first
+                    label={t("Open subagents, pull requests, and changes panels proactively")}
+                    description={t(
+                      "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
+                    )}
+                    onReset={
+                      props.general.proactivePanelsEnabled !== false
+                        ? () => props.onGeneralChange({ proactivePanelsEnabled: false })
+                        : undefined
+                    }
+                    resetLabel={t("Reset proactive panels to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.proactivePanelsEnabled}
+                        accessibilityLabel={t(
+                          "Open subagents, pull requests, and changes panels proactively",
+                        )}
+                        onChange={(e) =>
+                          props.onGeneralChange({ proactivePanelsEnabled: e.checked })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                  <SettingRow
+                    label={t("Open pull requests in T3 Code")}
+                    description={t(
+                      "Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host.",
+                    )}
+                    onReset={
+                      props.general.pullRequestLinksOpenInApp !== true
+                        ? () => props.onGeneralChange({ pullRequestLinksOpenInApp: true })
+                        : undefined
+                    }
+                    resetLabel={t("Reset open pull requests in T3 Code to default")}
+                  >
+                    <View class="flex-row justify-end">
+                      <Switch
+                        trackClass={SWITCH_TRACK}
+                        thumbClass={SWITCH_THUMB}
+                        checked={props.general.pullRequestLinksOpenInApp}
+                        accessibilityLabel={t("Open pull requests in T3 Code")}
+                        onChange={(e) =>
+                          props.onGeneralChange({ pullRequestLinksOpenInApp: e.checked })
+                        }
+                      />
+                    </View>
+                  </SettingRow>
+                </View>
+              </View>
             </View>
-           ) : section() === "providers" ? (
+) : section() === "providers" ? (
             <View class="gap-8" style={{ position: "relative" }}>
               {/* Providers section: header + single unified split card (ProviderSettingsPanel.tsx) */}
               <View class="gap-2.5">
@@ -10844,7 +13343,7 @@ const renderProjects = () => {
 
                           {/* Section 2: Setup (only shown when this driver has install, auth, or dedicated env fields — matches ProviderInstanceCard.tsx) */}
                           {showSetupInstallFor(selectedInstance()!) ||
-                          showSetupAccountFor(selectedInstance()!) ||
+                          showAccountFor(selectedInstance()!) ||
                           envFieldsFor(selectedInstance()!).length > 0 ? (
                             <View>
                               <Text class="px-4 pb-2 text-base font-semibold text-foreground">
@@ -10877,32 +13376,70 @@ const renderProjects = () => {
                                   </Button>
                                 </View>
                               ) : null}
-                              {showSetupAccountFor(selectedInstance()!) ? (
+                              {showAccountFor(selectedInstance()!) ? (
+                                <>
                                 <View
-                                  class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
-                                    showSetupInstallFor(selectedInstance()!)
-                                      ? "border-t border-border/50"
-                                      : ""
-                                  }`}
+                                  class={
+                                    "flex-row items-center justify-between gap-4 px-4 py-3" +
+                                    (showSetupInstallFor(selectedInstance()!)
+                                      ? " border-t border-border/50"
+                                      : "")
+                                  }
                                 >
                                   <View class="flex-1 gap-0.5 min-w-0">
                                     <Text class="text-sm font-medium text-foreground">
                                       {t("Account")}
                                     </Text>
-                                    <Text class="text-xs text-muted-foreground">
-                                      {t("Sign in on this device.")}
-                                    </Text>
+                                    {accountDescriptionNode(selectedInstance()!)}
                                   </View>
-                                  <Button
-                                    class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent shrink-0"
-                                    accessibilityLabel={t("Sign in")}
-                                    onPress={() => props.onLoginRequest(selectedInstance()!)}
-                                  >
-                                    <Text class="text-xs font-medium text-foreground">
-                                      {t("Sign in")}
-                                    </Text>
-                                  </Button>
+                                  <View class="flex-row items-center gap-1.5 shrink-0">
+                                    {accountKindFor(
+                                      selectedInstance()!,
+                                      probeOf(selectedInstance()!),
+                                    ) === "signedIn" &&
+                                    logoutCommandFor(selectedInstance()!) &&
+                                    signOutForId() !== selectedInstance()!.id ? (
+                                      <Button
+                                        class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                        accessibilityLabel={t("Sign out")}
+                                        onPress={() => signOutInstance(selectedInstance()!)}
+                                      >
+                                        <Text class="text-xs text-foreground">{t("Sign out")}</Text>
+                                      </Button>
+                                    ) : null}
+                                    {primaryAccountButton(selectedInstance()!)}
+                                  </View>
                                 </View>
+                                {signOutForId() === selectedInstance()!.id ? (
+                                  <View class="flex-row items-center gap-2 px-4 py-2 border-t border-border/50">
+                                    <Text class="flex-1 text-xs text-muted-foreground">
+                                      {t(
+                                        "Sign out of %{provider} on %{environment}? This stops running threads that share this sign-in. Thread history is kept.",
+                                        {
+                                          provider: selectedInstance()!.displayName,
+                                          environment: machineName() ?? t("This machine"),
+                                        },
+                                      )}
+                                    </Text>
+                                    <Button
+                                      class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                      accessibilityLabel={t("Cancel")}
+                                      onPress={() => signOutForId.set(null)}
+                                    >
+                                      <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                                    </Button>
+                                    <Button
+                                      class="h-8 px-3 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                      accessibilityLabel={t("Sign out")}
+                                      onPress={() => void confirmSignOut(selectedInstance()!)}
+                                    >
+                                      <Text class="text-xs font-medium" style={{ color: "#dc2626" }}>
+                                        {t("Sign out")}
+                                      </Text>
+                                    </Button>
+                                  </View>
+                                ) : null}
+                                </>
                               ) : null}
                               {envFieldsFor(selectedInstance()!).map((ef, idx) => (
                                 <View
@@ -11553,23 +14090,25 @@ const renderProjects = () => {
                   <View class="flex-row items-center gap-2">
                     <Button
                       class="h-7 px-2.5 flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-accent"
-                      accessibilityLabel={t("Add relay station")}
+                      accessibilityLabel={t("Add hub")}
                       onPress={() => {
-                        usageAdding.set("relay");
-                        usageFormError.set("");
+                        usageAdding.set("cliproxy");
+                        usageUrlDraft.set("");
+                        usageKeyDraft.set("");
+                        usageLabelDraft.set("");
                       }}
                     >
                       <Icon name="plus" size={12} />
-                      <Text class="text-xs font-medium text-foreground">
-                        {t("Add relay station")}
-                      </Text>
+                      <Text class="text-xs font-medium text-foreground">{t("Add hub")}</Text>
                     </Button>
                     <Button
                       class="h-7 px-2.5 flex-row items-center gap-1 rounded-md border border-border bg-background hover:bg-accent"
                       accessibilityLabel={t("Add HTTP source")}
                       onPress={() => {
                         usageAdding.set("http");
-                        usageFormError.set("");
+                        usageUrlDraft.set("");
+                        usageKeyDraft.set("");
+                        usageLabelDraft.set("");
                       }}
                     >
                       <Icon name="plus" size={12} />
@@ -11581,97 +14120,200 @@ const renderProjects = () => {
                 </View>
                 <View class="rounded-xl border border-border bg-card overflow-hidden">
                   {usageAdding() ? (
-                    <View class="flex-row items-center gap-2 px-4 py-3 border-b border-border/50">
-                      <Input
-                        value={usageNameDraft()}
-                        onChange={(e) => usageNameDraft.set(e.value)}
-                        placeholder={t("Name")}
-                        accessibilityLabel={t("Usage source name")}
-                        class="flex-1 min-w-0 h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
-                      />
-                      <Input
-                        value={usageUrlDraft()}
-                        onChange={(e) => usageUrlDraft.set(e.value)}
-                        placeholder="https://example.com"
-                        accessibilityLabel={t("URL")}
-                        class="flex-1 min-w-0 h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
-                      />
-                      <Button
-                        class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                        accessibilityLabel={t("Save")}
-                        onPress={() => {
-                          const name = usageNameDraft().trim();
-                          const url = usageUrlDraft().trim();
-                          if (!name || !url.includes("://")) {
-                            usageFormError.set(t("Enter a name and a valid URL."));
-                            return;
-                          }
-                          props.onUsageSourcesChange([
-                            ...props.usageSources,
-                            {
-                              id: usageAdding() + "-" + String(Date.now()),
-                              kind: usageAdding() === "http" ? "http" : "relay",
-                              name,
-                              url,
-                            },
-                          ]);
-                          usageAdding.set("");
-                          usageNameDraft.set("");
-                          usageUrlDraft.set("");
-                          usageFormError.set("");
-                        }}
-                      >
-                        <Text class="text-xs font-medium text-primary-foreground">
-                          {t("Save")}
+                    <View class="flex-col gap-3 px-4 py-3.5 border-b border-border/50">
+                      <View class="flex-col gap-1.5">
+                        <Text class="text-sm font-medium text-foreground">
+                          {usageAdding() === "http" ? t("Endpoint URL") : t("Hub URL")}
                         </Text>
-                      </Button>
-                      <Button
-                        class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
-                        accessibilityLabel={t("Cancel")}
-                        onPress={() => usageAdding.set("")}
-                      >
-                        <Text class="text-xs text-foreground">{t("Cancel")}</Text>
-                      </Button>
+                        <Input
+                          value={usageUrlDraft()}
+                          onChange={(e) => usageUrlDraft.set(e.value)}
+                          placeholder="https://hub.example.ts.net:8318"
+                          accessibilityLabel={
+                            usageAdding() === "http" ? t("Endpoint URL") : t("Hub URL")
+                          }
+                          class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                        />
+                      </View>
+                      <View class="flex-col gap-1.5">
+                        <Text class="text-sm font-medium text-foreground">
+                          {usageAdding() === "http"
+                            ? t("Bearer token (optional)")
+                            : t("Management key")}
+                        </Text>
+                        <Input
+                          value={usageKeyDraft()}
+                          onChange={(e) => usageKeyDraft.set(e.value)}
+                          accessibilityLabel={
+                            usageAdding() === "http"
+                              ? t("Bearer token (optional)")
+                              : t("Management key")
+                          }
+                          class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                        />
+                      </View>
+                      <View class="flex-col gap-1.5">
+                        <Text class="text-sm font-medium text-foreground">
+                          {t("Label (optional)")}
+                        </Text>
+                        <Input
+                          value={usageLabelDraft()}
+                          onChange={(e) => usageLabelDraft.set(e.value)}
+                          placeholder={t("Defaults to the hub's host name")}
+                          accessibilityLabel={t("Label (optional)")}
+                          class="h-8 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                        />
+                      </View>
+                      <View class="flex-row gap-2">
+                        <Button
+                          class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                          accessibilityLabel={t("Cancel")}
+                          onPress={() => usageAdding.set("")}
+                        >
+                          <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                        </Button>
+                        <Button
+                          class="h-8 px-3 items-center justify-center rounded-md bg-primary"
+                          accessibilityLabel={
+                            usageAdding() === "http" ? t("Add source") : t("Add hub")
+                          }
+                          disabled={!usageCanSave()}
+                          onPress={() => {
+                            if (!usageCanSave()) return;
+                            const kind = usageAdding() === "http" ? "http" : "cliproxy";
+                            const url = usageUrlDraft().trim();
+                            const id = sourceIdFromUrl(url, props.usageSources, kind);
+                            const label = usageLabelDraft().trim();
+                            const entry: UsageSource = {
+                              id,
+                              kind,
+                              ...(label ? { label } : {}),
+                              url,
+                              key: usageKeyDraft().trim(),
+                              enabled: true,
+                            };
+                            props.onUsageSourcesChange([
+                              ...props.usageSources.filter((x) => x.id !== id),
+                              entry,
+                            ]);
+                            usageAdding.set("");
+                            usageUrlDraft.set("");
+                            usageKeyDraft.set("");
+                            usageLabelDraft.set("");
+                          }}
+                        >
+                          <Text class="text-xs font-medium text-primary-foreground">
+                            {usageAdding() === "http" ? t("Add source") : t("Add hub")}
+                          </Text>
+                        </Button>
+                      </View>
                     </View>
-                  ) : null}
-                  {usageFormError() ? (
-                    <Text class="px-4 py-2 text-xs text-red-600">{usageFormError()}</Text>
                   ) : null}
                   {props.usageSources.length === 0 ? (
                     <View class="px-4 py-3.5">
-                      <Text class="text-sm text-muted-foreground">
+                      <Text class="text-sm font-medium text-foreground">
                         {t("No usage sources configured.")}
                       </Text>
                     </View>
                   ) : (
-                    props.usageSources.map((src, idx) => (
-                      <View
-                        class={`flex-row items-center justify-between gap-4 px-4 py-3 ${
-                          idx > 0 ? "border-t border-border/50" : ""
-                        }`}
-                      >
-                        <View class="flex-1 min-w-0 gap-0.5">
-                          <Text class="text-sm font-medium text-foreground">{src.name}</Text>
-                          <Text
-                            class="text-xs text-muted-foreground"
-                            style={{ numberOfLines: 1 }}
-                          >
-                            {`${src.kind === "http" ? t("HTTP") : t("Relay")} · ${src.url}`}
-                          </Text>
+                    props.usageSources.map((src, idx) => {
+                      const label = usageSourceLabelOf(src);
+                      const kindLabel = src.kind === "http" ? t("HTTP quota source") : t("CLI Proxy");
+                      const description =
+                        (src.enabled ? kindLabel : kindLabel + " · " + t("Disabled")) +
+                        (label !== src.url ? " · " + src.url : "");
+                      const snapshot = usageSnapshotOf(src);
+                      return (
+                        <View class={idx > 0 ? "border-t border-border/50" : ""}>
+                          {usageRemoving() === src.id ? (
+                            <View class="flex-col gap-2 px-4 py-3.5">
+                              <Text class="text-sm font-medium text-foreground">
+                                {t("Remove %{label}?", { label })}
+                              </Text>
+                              <Text class="text-xs text-muted-foreground">
+                                {t(
+                                  "The saved connection and its credentials are removed from this environment.",
+                                )}
+                              </Text>
+                              <View class="flex-row gap-2">
+                                <Button
+                                  class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                                  accessibilityLabel={t("Cancel")}
+                                  onPress={() => usageRemoving.set(null)}
+                                >
+                                  <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                                </Button>
+                                <Button
+                                  class="h-8 px-3 items-center justify-center rounded-md border border-red-200 bg-red-600"
+                                  accessibilityLabel={t("Remove")}
+                                  onPress={() => {
+                                    props.onUsageSourcesChange(
+                                      props.usageSources.filter((x) => x.id !== src.id),
+                                    );
+                                    usageRemoving.set(null);
+                                  }}
+                                >
+                                  <Text class="text-xs font-medium text-white">{t("Remove")}</Text>
+                                </Button>
+                              </View>
+                            </View>
+                          ) : (
+                            <View class="flex-row items-center justify-between gap-4 px-4 py-3">
+                              <View class="flex-1 min-w-0 gap-0.5">
+                                <Text class="text-sm font-medium text-foreground">{label}</Text>
+                                <Text
+                                  class="text-xs text-muted-foreground"
+                                  style={{ numberOfLines: 1 }}
+                                >
+                                  {description}
+                                </Text>
+                              </View>
+                              <Button
+                                class="h-7 px-2.5 items-center justify-center rounded-md hover:bg-accent shrink-0"
+                                accessibilityLabel={t("Remove")}
+                                onPress={() => usageRemoving.set(src.id)}
+                              >
+                                <Text class="text-xs font-medium text-foreground">
+                                  {t("Remove")}
+                                </Text>
+                              </Button>
+                            </View>
+                          )}
+                          {snapshot && snapshot.error ? (
+                            <Text class="px-4 pb-3 text-xs text-red-600">
+                              {t("Could not read usage from this source.")}
+                            </Text>
+                          ) : null}
+                          {snapshot && !snapshot.error
+                            ? snapshot.accounts.map((account) => {
+                                const name = account.email || account.plan || account.id;
+                                const windowsText = account.windows
+                                  .map(
+                                    (w) =>
+                                      w.label + " " + String(Math.round(w.usedPercent)) + "%",
+                                  )
+                                  .join(" · ");
+                                const creditsText = account.resetCredits
+                                  ? String(account.resetCredits.availableCount) +
+                                    " " +
+                                    t("reset credits available")
+                                  : "";
+                                const detail =
+                                  account.unavailable?.message ||
+                                  [windowsText, creditsText].filter(Boolean).join(" · ");
+                                return (
+                                  <View class="flex-row items-center justify-between gap-4 px-4 pb-2.5">
+                                    <Text class="text-xs font-medium text-foreground">
+                                      {name}
+                                    </Text>
+                                    <Text class="text-xs text-muted-foreground">{detail}</Text>
+                                  </View>
+                                );
+                              })
+                            : null}
                         </View>
-                        <Button
-                          class="h-7 px-2.5 items-center justify-center rounded-md hover:bg-accent shrink-0"
-                          accessibilityLabel={t("Remove")}
-                          onPress={() =>
-                            props.onUsageSourcesChange(
-                              props.usageSources.filter((x) => x.id !== src.id),
-                            )
-                          }
-                        >
-                          <Text class="text-xs text-foreground">{t("Remove")}</Text>
-                        </Button>
-                      </View>
-                    ))
+                      );
+                    })
                   )}
                 </View>
               </View>
@@ -11920,15 +14562,49 @@ const renderProjects = () => {
                         <>
                           <Text class="text-sm text-muted-foreground">
                             {tgConnected()!.count === 1
-                              ? t("%{name} is connected and lists %{count} model.", {
-                                  name: tgConnected()!.name,
-                                  count: String(tgConnected()!.count),
-                                })
-                              : t("%{name} is connected and lists %{count} models.", {
-                                  name: tgConnected()!.name,
-                                  count: String(tgConnected()!.count),
-                                })}
+                              ? t(
+                                  "%{name} is connected and lists %{count} model. Switch any of these to it, or keep what they use now.",
+                                  {
+                                    name: tgConnected()!.name,
+                                    count: String(tgConnected()!.count),
+                                  },
+                                )
+                              : t(
+                                  "%{name} is connected and lists %{count} models. Switch any of these to it, or keep what they use now.",
+                                  {
+                                    name: tgConnected()!.name,
+                                    count: String(tgConnected()!.count),
+                                  },
+                                )}
                           </Text>
+                          {renderTgTaskRow({
+                            label: t("Thread titles and other generated text"),
+                            own: props.threadDefaults.textGenerationModel,
+                            effective: props.threadDefaults.textGenerationModel,
+                            noneLabel: t("Use default"),
+                            onChange: (sel) =>
+                              props.onThreadDefaultsChange({ textGenerationModel: sel }),
+                          })}
+                          {renderTgTaskRow({
+                            label: t("Commit messages, pull requests, and branch names"),
+                            own: props.sourceControl.writerModel,
+                            effective:
+                              props.sourceControl.writerModel ??
+                              props.threadDefaults.textGenerationModel,
+                            noneLabel: t("Follows the text generation model"),
+                            onChange: (sel) =>
+                              props.onSourceControlChange({ writerModel: sel }),
+                          })}
+                          {renderTgTaskRow({
+                            label: t("Voice transcript cleanup"),
+                            own: props.general.speechPostProcessingModel,
+                            effective:
+                              props.general.speechPostProcessingModel ??
+                              props.threadDefaults.textGenerationModel,
+                            noneLabel: t("Follows the text generation model"),
+                            onChange: (sel) =>
+                              props.onGeneralChange({ speechPostProcessingModel: sel }),
+                          })}
                           <View class="flex flex-row">
                             <Button
                               class="h-8 px-3 items-center justify-center rounded-md bg-primary"
@@ -12220,9 +14896,21 @@ const renderProjects = () => {
                   </View>
                   <View class="flex-row items-center justify-between gap-4 px-4 py-3 border-t border-border/50">
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-sm font-medium text-foreground">
-                        {t("Compact idle threads")}
-                      </Text>
+                      <View class="flex flex-row items-center gap-1.5">
+                        <Text class="text-sm font-medium text-foreground">
+                          {t("Compact idle threads")}
+                        </Text>
+                        {props.general.idleCompaction !== "onReturn" ? (
+                          <Button
+                            class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                            accessibilityLabel={t("Reset compact idle threads to default")}
+                            tooltip={t("Reset compact idle threads to default")}
+                            onPress={() => props.onGeneralChange({ idleCompaction: "onReturn" })}
+                          >
+                            <Icon name="undo-2" size={13} />
+                          </Button>
+                        ) : null}
+                      </View>
                       <Text class="text-xs text-muted-foreground">
                         {t(
                           "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
@@ -12302,28 +14990,26 @@ const renderProjects = () => {
                   class="flex-1 text-sm py-1.5"
                 />
               </View>
-              <Text class="text-base font-semibold text-foreground">
-                {t("Composer")}
-              </Text>
-              {kbRows().length ? (
-                <View class="border border-border rounded-lg px-4">
-                  {kbRows().map((r, i) => (
-                    <View
-                      class={`flex-row items-center gap-2 py-3 ${i > 0 ? "border-t border-border/60" : ""}`}
-                    >
-                      <Text class="flex-1 text-sm text-foreground">
-                        {r.label}
-                      </Text>
-                      <View class="rounded-md border border-border bg-muted px-2 py-1">
-                        <Text class="text-xs text-foreground">{r.keys}</Text>
-                      </View>
+                            {kbGroups().length ? (
+                kbGroups().map((g) => (
+                  <View class="flex flex-col gap-2.5">
+                    <Text class="text-base font-semibold text-foreground">{t(g.title)}</Text>
+                    <View class="border border-border rounded-lg px-4">
+                      {g.rows.map((r, i) => (
+                        <View
+                          class={"flex-row items-center gap-2 py-3 " + (i > 0 ? "border-t border-border/60" : "")}
+                        >
+                          <Text class="flex-1 text-sm text-foreground">{r.label}</Text>
+                          <View class="rounded-md border border-border bg-muted px-2 py-1">
+                            <Text class="text-xs text-foreground">{r.keys}</Text>
+                          </View>
+                        </View>
+                      ))}
                     </View>
-                  ))}
-                </View>
+                  </View>
+                ))
               ) : (
-                <Text class="text-sm text-muted-foreground">
-                  {t("No matching actions.")}
-                </Text>
+                <Text class="text-sm text-muted-foreground">{t("No matching actions.")}</Text>
               )}
               <Text class="text-xs text-muted-foreground">
                 {t(
@@ -12374,7 +15060,7 @@ const renderProjects = () => {
                       { value: "hold", title: t("Hold") },
                       { value: "toggle", title: t("Toggle") },
                     ]}
-                    accessibilityLabel={t("Dictation shortcut")}
+                    accessibilityLabel={t("Dictation shortcut mode")}
                   />
                 </SettingRow>
                 <SettingRow label={t("Speech recognition")} description="">
@@ -13457,7 +16143,7 @@ const renderProjects = () => {
         <SettingsModalDialog
           testID="action-editor-dialog"
           title={actionEditId() === null ? t("Add action") : t("Edit action")}
-          description={t("Commands that run in this project's checkout.")}
+          description={t("Commands that run in this project's checkout or its worktree, with optional shortcuts.")}
           width={560}
           onClose={resetActionForm}
           footer={
@@ -13613,9 +16299,23 @@ const renderProjects = () => {
             )
           }
           onClose={() => mcpDialog.set(null)}
-          onSave={(name, config) => {
-            saveMcpServersLocal({ ...mcpServers(), [name]: config });
-            mcpDialog.set(null);
+          serverExists={
+            mcpDialog()!.kind !== "edit" ||
+            Object.hasOwn(
+              mcpServers(),
+              (mcpDialog() as Extract<McpDialogMode, { kind: "edit" }>).name,
+            )
+          }
+          onSave={async (name, config) => {
+            const ok = await saveMcpServersLocal({ ...mcpServers(), [name]: config });
+            if (ok) {
+              flashSettingsToast(
+                mcpDialog()!.kind === "edit"
+                  ? t("Saved %{server}", { server: name })
+                  : t("Added %{server}", { server: name }),
+              );
+            }
+            return ok;
           }}
         />
       ) : null}
@@ -13637,13 +16337,15 @@ const renderProjects = () => {
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
                 accessibilityLabel={t("Remove")}
-                onPress={() => {
+                onPress={async () => {
                   const name = mcpRemoveTarget();
-                  mcpRemoveTarget.set(null);
-                  if (name) {
-                    const next = { ...mcpServers() };
-                    delete next[name];
-                    saveMcpServersLocal(next);
+                  if (!name) return;
+                  const next = { ...mcpServers() };
+                  delete next[name];
+                  const ok = await saveMcpServersLocal(next);
+                  if (ok) {
+                    flashSettingsToast(t("Removed %{server}", { server: name }));
+                    mcpRemoveTarget.set(null);
                   }
                 }}
               >
@@ -13655,10 +16357,29 @@ const renderProjects = () => {
           <Text class="text-sm text-muted-foreground">{t("Agents stop getting it from T3 Code.")}</Text>
         </SettingsModalDialog>
       ) : null}
+      {settingsToast() ? (
+        <View
+          class="absolute self-center rounded-md border border-border bg-card px-3 py-2 shadow-lg"
+          style={{ bottom: 24, zIndex: 80 }}
+        >
+          <Text class="text-sm text-foreground">{settingsToast()}</Text>
+        </View>
+      ) : null}
       {secretPanelOpen() ? (
         <SettingsModalDialog
           testID="secret-editor-dialog"
-          title={secretEditId() ? t("Edit provider") : t("Add provider")}
+          title={
+            secretEditId()
+              ? t("Edit %{label}", {
+                  label:
+                    props.secretProviders.find((e) => e.id === secretEditId())?.label ?? "",
+                })
+              : t("Add a 1Password provider")
+          }
+          description={t(
+            "Provider variables on %{environment} can read values from it by name. Values are read with the op CLI on that server when a provider starts.",
+            { environment: scopeEnvLabel() },
+          )}
           width={460}
           onClose={() => secretPanelOpen.set(false)}
           footer={
@@ -13672,10 +16393,12 @@ const renderProjects = () => {
               </Button>
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={t("Save")}
+                accessibilityLabel={secretEditId() ? t("Save changes") : t("Add provider")}
                 onPress={() => saveSecretPanel()}
               >
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+                <Text class="text-sm font-medium text-primary-foreground">
+                  {secretEditId() ? t("Save changes") : t("Add provider")}
+                </Text>
               </Button>
             </>
           }
@@ -13685,29 +16408,69 @@ const renderProjects = () => {
               <Text class="text-xs font-medium text-muted-foreground">{t("Name")}</Text>
               <DraftInput
                 value={secretNameDraft()}
-                onChange={(v) => secretNameDraft.set(v)}
+                onChange={(v) => {
+                  secretNameDraft.set(v);
+                  secretNameError.set("");
+                }}
+                placeholder={t("Personal")}
                 accessibilityLabel={t("Name")}
               />
+              {secretNameError() ? (
+                <Text class="text-xs text-red-600">{secretNameError()}</Text>
+              ) : null}
             </View>
             <View class="gap-1">
               <Text class="text-xs font-medium text-muted-foreground">{t("Account")}</Text>
               <DraftInput
                 value={secretAccountDraft()}
-                onChange={(v) => secretAccountDraft.set(v)}
-                placeholder="my-account"
+                onChange={(v) => {
+                  secretAccountDraft.set(v);
+                  secretAccountError.set("");
+                }}
+                placeholder="my.1password.com"
                 accessibilityLabel={t("Account")}
               />
+              {secretAccountError() ? (
+                <Text class="text-xs text-red-600">{secretAccountError()}</Text>
+              ) : null}
+              <Text class="text-xs text-muted-foreground">
+                {t(
+                  "The account shorthand, sign-in address without https://, or ID that op account list shows.",
+                )}
+              </Text>
             </View>
-            {secretError() ? (
-              <Text class="text-xs text-red-600">{secretError()}</Text>
-            ) : null}
           </>
         </SettingsModalDialog>
       ) : null}
       {deviceEdit() !== null ? (
         <SettingsModalDialog
           testID="device-editor-dialog"
-          title={deviceEdit()?.id ? t("Edit host") : t("Add host")}
+          title={
+            deviceEdit()?.kind === "eas"
+              ? deviceEdit()?.id
+                ? t("Edit Expo host")
+                : t("Add Expo host")
+              : deviceEdit()?.kind === "simlock"
+                ? deviceEdit()?.id
+                  ? t("Edit Simlock host")
+                  : t("Add Simlock host")
+                : deviceEdit()?.id
+                  ? t("Edit device host")
+                  : t("Add device host")
+          }
+          description={
+            deviceEdit()?.kind === "eas"
+              ? t(
+                  "The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login.",
+                )
+              : deviceEdit()?.kind === "simlock"
+                ? t(
+                    "The environment's server leases devices from your Simlock gateway and releases them when they close.",
+                  )
+                : t("Connect from %{environment}.", { environment: scopeEnvLabel() }) +
+                  " " +
+                  t("Hosts on the same machine are skipped.")
+          }
           width={480}
           onClose={() => deviceEdit.set(null)}
           footer={
@@ -13721,10 +16484,10 @@ const renderProjects = () => {
               </Button>
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-                accessibilityLabel={t("Save")}
+                accessibilityLabel={t("Save host")}
                 onPress={() => saveDeviceEditor()}
               >
-                <Text class="text-sm text-primary-foreground">{t("Save")}</Text>
+                <Text class="text-sm font-medium text-primary-foreground">{t("Save host")}</Text>
               </Button>
             </>
           }
@@ -13735,20 +16498,22 @@ const renderProjects = () => {
               <DraftInput
                 value={devLabel()}
                 onChange={(v) => devLabel.set(v)}
+                placeholder={deviceEdit()?.kind === "ssh" ? "Mac mini" : undefined}
                 accessibilityLabel={t("Name")}
               />
             </View>
             {deviceEdit()?.kind === "ssh" ? (
               <>
                 <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Target")}</Text>
+                  <Text class="text-xs font-medium text-muted-foreground">{t("SSH target")}</Text>
                   <DraftInput
                     value={devTarget()}
                     onChange={(v) => devTarget.set(v)}
                     placeholder={t("user@host or SSH alias")}
-                    accessibilityLabel={t("Target")}
+                    accessibilityLabel={t("SSH target")}
                   />
                 </View>
+                <Text class="text-xs font-medium text-muted-foreground">{t("SSH options")}</Text>
                 <View class="gap-1">
                   <Text class="text-xs font-medium text-muted-foreground">{t("Identity file")}</Text>
                   <DraftInput
@@ -13766,6 +16531,25 @@ const renderProjects = () => {
                     placeholder={t("Default")}
                     accessibilityLabel={t("Port")}
                   />
+                  <Text class="text-xs text-muted-foreground">
+                    {t("Optional. Resolved separately on each environment.")}
+                  </Text>
+                </View>
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Test connection")}
+                    onPress={() => testDeviceDraft()}
+                  >
+                    <Text class="text-sm text-foreground">{t("Test connection")}</Text>
+                  </Button>
+                  <Text class="text-xs text-muted-foreground">
+                    {devTestProbe().testing
+                      ? t("Testing connection")
+                      : devTestProbe().ok === true
+                        ? devTestProbe().detail || t("Connected")
+                        : devTestProbe().detail}
+                  </Text>
                 </View>
               </>
             ) : null}
@@ -13780,21 +16564,22 @@ const renderProjects = () => {
                   />
                 </View>
                 <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Access token")}</Text>
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Expo access token")}</Text>
                   <DraftInput
                     value={devAccessToken()}
                     onChange={(v) => devAccessToken.set(v)}
-                    accessibilityLabel={t("Access token")}
+                    placeholder={t("Optional")}
+                    accessibilityLabel={t("Expo access token")}
                   />
                 </View>
                 <View class="gap-1">
                   <Text class="text-xs font-medium text-muted-foreground">
-                    {t("Max session minutes")}
+                    {t("Session minutes")}
                   </Text>
                   <DraftInput
                     value={devMaxSession()}
                     onChange={(v) => devMaxSession.set(v)}
-                    accessibilityLabel={t("Max session minutes")}
+                    accessibilityLabel={t("Session minutes")}
                   />
                 </View>
                 <View class="gap-1">
@@ -13807,14 +16592,24 @@ const renderProjects = () => {
                 </View>
                 <View class="gap-1">
                   <Text class="text-xs font-medium text-muted-foreground">
-                    {t("Max concurrent sessions")}
+                    {t("Sessions at once")}
                   </Text>
                   <DraftInput
                     value={devMaxConcurrent()}
                     onChange={(v) => devMaxConcurrent.set(v)}
-                    accessibilityLabel={t("Max concurrent sessions")}
+                    accessibilityLabel={t("Sessions at once")}
                   />
                 </View>
+                <Text class="text-xs text-muted-foreground">
+                  {t(
+                    "Expo Simulators needs a paid Expo account. A session runs for up to 115 minutes and stops early when it is idle for the idle minutes, so idle minutes must be less than session minutes.",
+                  )}
+                </Text>
+                {deviceEdit()?.id ? (
+                  <Text class="text-xs text-muted-foreground">
+                    {t("Saving restarts this host and stops its running sessions.")}
+                  </Text>
+                ) : null}
               </>
             ) : null}
             {deviceEdit()?.kind === "simlock" ? (
@@ -13824,7 +16619,7 @@ const renderProjects = () => {
                   <DraftInput
                     value={devGatewayUrl()}
                     onChange={(v) => devGatewayUrl.set(v)}
-                    placeholder="https://gateway.example.com:4700"
+                    placeholder="https://gateway.example.ts.net:4700"
                     accessibilityLabel={t("Gateway URL")}
                   />
                 </View>
@@ -13836,24 +16631,36 @@ const renderProjects = () => {
                     accessibilityLabel={t("Agent token")}
                   />
                 </View>
+                <Text class="text-xs text-muted-foreground">
+                  {t(
+                    "Leases, drives, and streams devices. Create one with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway.",
+                  )}
+                </Text>
                 <View class="gap-1">
-                  <Text class="text-xs font-medium text-muted-foreground">{t("Max leases")}</Text>
+                  <Text class="text-xs font-medium text-muted-foreground">{t("Devices at once")}</Text>
                   <DraftInput
                     value={devMaxLeases()}
                     onChange={(v) => devMaxLeases.set(v)}
-                    accessibilityLabel={t("Max leases")}
+                    accessibilityLabel={t("Devices at once")}
                   />
                 </View>
                 <View class="gap-1">
                   <Text class="text-xs font-medium text-muted-foreground">
-                    {t("Max lease minutes")}
+                    {t("Lease minutes")}
                   </Text>
                   <DraftInput
                     value={devMaxLeaseMinutes()}
                     onChange={(v) => devMaxLeaseMinutes.set(v)}
-                    accessibilityLabel={t("Max lease minutes")}
+                    accessibilityLabel={t("Lease minutes")}
                   />
                 </View>
+                <Text class="text-xs text-muted-foreground">
+                  {deviceEdit()?.id
+                    ? t(
+                        "A lease ends after the lease minutes even while in use. Saving restarts this host, which releases its devices.",
+                      )
+                    : t("A lease ends after the lease minutes even while in use.")}
+                </Text>
               </>
             ) : null}
             {deviceError() ? (
@@ -13865,7 +16672,7 @@ const renderProjects = () => {
       {envEdit() !== null ? (
         <SettingsModalDialog
           testID="environment-editor-dialog"
-          title={envEdit()?.id ? t("Edit environment") : t("Add environment")}
+          title={envEdit()?.id ? t("Edit environment") : t("Add Environment")}
           width={480}
           onClose={() => envEdit.set(null)}
           footer={
@@ -14050,7 +16857,13 @@ const renderProjects = () => {
               ? t("Link %{label} to another machine", { label: envLabelOf(linkDialog()!.sourceId) })
               : t("Link %{source} to %{target}", {
                   source: envLabelOf(linkDialog()!.sourceId),
-                  target: envLabelOf(linkChoice()),
+                  target:
+                    selectedRoute()?.label ??
+                    envLabelOf(
+                      linkChoice().startsWith("route:")
+                        ? linkChoice().slice("route:".length)
+                        : linkChoice(),
+                    ),
                 })
           }
           width={480}
@@ -14088,12 +16901,46 @@ const renderProjects = () => {
                   ...props.environments
                     .filter((e) => e.id !== linkDialog()!.sourceId)
                     .map((e) => ({ value: e.id, label: e.label })),
+                  ...Array.from(linkRoutesFor(linkDialog()!.sourceId).values())
+                    .filter(
+                      (r) =>
+                        r.environmentId !== LOCAL_ENVIRONMENT_ID &&
+                        !props.environments.some((e) => e.id === r.environmentId),
+                    )
+                    .map((r) => ({
+                      value: "route:" + r.environmentId,
+                      label:
+                        r.label +
+                        " · " +
+                        t("via %{via}", { via: envLabelOf(r.viaEnvironmentId) }),
+                    })),
                   { value: "__another__", label: t("Another address…") },
                 ]}
                 accessibilityLabel={t("Machine")}
                 onChange={(v) => linkChoice.set(v)}
               />
             </View>
+            {selectedRoute() ? (
+              <Text class="text-xs text-muted-foreground">
+                {t(
+                  "%{via} links to %{target} at full access, so it gets the pairing code. No code to paste.",
+                  {
+                    via: envLabelOf(selectedRoute()!.viaEnvironmentId),
+                    target: selectedRoute()!.label,
+                  },
+                )}
+              </Text>
+            ) : null}
+            {linkChoice() !== "__another__" &&
+            linkChoice() !== "" &&
+            !linkChoice().startsWith("route:") &&
+            (props.peerLinks[linkDialog()!.sourceId] ?? []).some(
+              (l) => l.environmentId === linkChoice() && l.expiresAt > Date.now(),
+            ) ? (
+              <Text class="text-xs text-muted-foreground">
+                {t("Already linked. Linking again renews it with the access you pick.")}
+              </Text>
+            ) : null}
             {linkChoice() === "__another__" ? (
               <>
                 <View class="gap-1">
@@ -14137,7 +16984,7 @@ const renderProjects = () => {
                   )}
               </Text>
             </View>
-            {linkChoice() !== "__another__" && linkChoice() !== "" ? (
+            {linkBackForChoice().kind === "offered" ? (
               <View class="flex-row items-start gap-2.5">
                 <View class="flex-1 min-w-0">
                   <Text class="text-sm font-medium text-foreground">
@@ -14162,6 +17009,10 @@ const renderProjects = () => {
                   onChange={(v) => linkAlsoBack.set(v)}
                 />
               </View>
+            ) : linkBackForChoice().kind === "blocked" ? (
+              <Text class="text-xs text-muted-foreground">
+                {linkBackBlockText(linkBackForChoice())}
+              </Text>
             ) : null}
             {linkError() ? (
               <Text class="text-xs text-red-600">{linkError()}</Text>
@@ -14297,10 +17148,13 @@ const renderProjects = () => {
           <View />
         </SettingsModalDialog>
       ) : null}
-      {taskFormOpen() ? (
+            {taskFormOpen() ? (
         <SettingsModalDialog
           testID="task-editor-dialog"
           title={editingTaskId() ? t("Edit task") : t("New task")}
+          description={t(
+            "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.",
+          )}
           width={560}
           onClose={() => {
             taskFormOpen.set(false);
@@ -14332,116 +17186,17 @@ const renderProjects = () => {
         >
           <>
             <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Title")}</Text>
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Name")}</Text>
               <Input
                 value={fTitle()}
                 onChange={(e) => fTitle.set(e.value)}
-                accessibilityLabel={t("Title")}
+                placeholder={t("e.g. Check for Sentry issues")}
+                accessibilityLabel={t("Name")}
                 class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
               />
             </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Prompt")}</Text>
-              <Input
-                value={fPrompt()}
-                onChange={(e) => fPrompt.set(e.value)}
-                accessibilityLabel={t("Prompt")}
-                class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Schedule type")}</Text>
-              <MiniSelect
-                value={fKind()}
-                options={[
-                  { value: "interval", label: t("Interval") },
-                  { value: "fixed_time", label: t("Fixed time") },
-                  { value: "once", label: t("Once") },
-                ]}
-                accessibilityLabel={t("Schedule type")}
-                onChange={(v) =>
-                  fKind.set(v === "fixed_time" || v === "once" ? v : "interval")
-                }
-              />
-            </View>
-            {fKind() === "interval" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-32 shrink-0 text-sm text-foreground">
-                  {t("Interval (minutes)")}
-                </Text>
-                <Input
-                  value={fIntervalMin()}
-                  onChange={(e) => fIntervalMin.set(e.value)}
-                  accessibilityLabel={t("Interval (minutes)")}
-                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                />
-              </View>
-            ) : null}
-            {fKind() === "fixed_time" ? (
-              <View class="gap-2">
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Time")}</Text>
-                  <Input
-                    value={fTime()}
-                    onChange={(e) => fTime.set(e.value)}
-                    placeholder="09:00"
-                    accessibilityLabel={t("Time")}
-                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                  />
-                </View>
-                <View class="flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 text-sm text-foreground">
-                    {t("Days to run")}
-                  </Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    {[0, 1, 2, 3, 4, 5, 6].map((d) => (
-                      <Button
-                        class={`h-7 px-2.5 items-center rounded-full border ${
-                          fWeekdays().includes(d)
-                            ? "border-primary bg-primary/10"
-                            : "border-border hover:bg-accent"
-                        }`}
-                        accessibilityLabel={weekdayLabel(d)}
-                        onPress={() =>
-                          fWeekdays.set(
-                            fWeekdays().includes(d)
-                              ? fWeekdays().filter((x) => x !== d)
-                              : [...fWeekdays(), d],
-                          )
-                        }
-                      >
-                        <Text class="text-xs text-foreground">{weekdayLabel(d)}</Text>
-                      </Button>
-                    ))}
-                  </View>
-                </View>
-              </View>
-            ) : null}
-            {fKind() === "once" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Run at")}</Text>
-                <Input
-                  value={fOnce()}
-                  onChange={(e) => fOnce.set(e.value)}
-                  placeholder="2026-12-11T09:00"
-                  accessibilityLabel={t("Run at")}
-                  class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
-                />
-              </View>
-            ) : null}
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Project")}</Text>
-              <MiniSelect
-                value={fProject()}
-                options={props.projects.map((p) => ({ value: p.id, label: p.name }))}
-                accessibilityLabel={t("Project")}
-                onChange={(v) => fProject.set(v)}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">
-                {t("Destination thread")}
-              </Text>
+            <View class="flex flex-col gap-1.5">
+              <Text class="text-sm text-foreground">{t("Destination")}</Text>
               <MiniSelect
                 value={fThreadMode()}
                 options={[
@@ -14455,77 +17210,236 @@ const renderProjects = () => {
                     label: t("One thread, fresh session each run"),
                   },
                 ]}
-                accessibilityLabel={t("Destination thread")}
+                accessibilityLabel={t("Destination")}
                 onChange={(v) =>
                   fThreadMode.set(
                     v === "continue" || v === "fresh_session" ? v : "new_thread",
                   )
                 }
               />
-            </View>
-            {fThreadMode() !== "new_thread" ? (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-32 shrink-0 text-sm text-foreground">{t("Thread")}</Text>
+              {fThreadMode() !== "new_thread" ? (
                 <MiniSelect
                   value={fThreadId()}
                   options={[
-                    { value: "", label: t("None (start a new thread)") },
-                    ...props.threads.map((x) => ({
-                      value: x.id,
-                      label: `${x.title} · ${props.projects.find((p) => p.id === x.projectId)?.name ?? ""}`,
-                    })),
+                    {
+                      value: "",
+                      label:
+                        fThreadMode() === "continue" || fThreadMode() === "fresh_session"
+                          ? t("Started by the first run")
+                          : t("Search all threads..."),
+                    },
+                    ...props.threads
+                      .filter((x) => x.projectId === fProject() && !x.archived)
+                      .map((x) => ({
+                        value: x.id,
+                        label: x.title || t("Untitled thread"),
+                      })),
                   ]}
-                  accessibilityLabel={t("Thread")}
-                  onChange={(v) => fThreadId.set(v)}
+                  accessibilityLabel={t("Destination thread")}
+                  onChange={(v) => {
+                    fThreadId.set(v);
+                    const picked = props.threads.find((x) => x.id === v);
+                    if (picked) {
+                      fProject.set(picked.projectId);
+                      if (fThreadMode() === "new_thread") fThreadMode.set("continue");
+                    }
+                  }}
                 />
-              </View>
-            ) : null}
+              ) : null}
+              <Text class="text-xs text-muted-foreground">
+                {fThreadMode() === "new_thread"
+                  ? t("Each run starts a new thread with the workspace and model below.")
+                  : !fThreadId()
+                    ? fThreadMode() === "continue"
+                      ? t(
+                          "The first run starts a thread with the workspace and model below. Later runs continue that conversation.",
+                        )
+                      : t(
+                          "The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.",
+                        )
+                    : fThreadMode() === "continue"
+                      ? t(
+                          "Each run continues this conversation, in its workspace and with its current model.",
+                        )
+                      : t(
+                          "Each run starts a fresh session in this thread, without earlier runs' context.",
+                        )}
+              </Text>
+              {fThreadId() ? (
+                <Text class="text-xs text-muted-foreground">
+                  {t("Deleting the thread also deletes this task.")}
+                </Text>
+              ) : null}
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Project")}</Text>
+              <MiniSelect
+                value={fProject()}
+                options={props.projects.map((p) => ({ value: p.id, label: p.name }))}
+                accessibilityLabel={t("Project")}
+                onChange={(v) => fProject.set(v)}
+              />
+            </View>
             <View class="flex-row items-center gap-2">
               <Text class="w-32 shrink-0 text-sm text-foreground">{t("Workspace")}</Text>
               <MiniSelect
                 value={fEnvMode()}
                 options={[
-                  { value: "local", label: t("Local") },
-                  { value: "worktree", label: t("Worktree") },
+                  { value: "local", label: t("Use the project checkout") },
+                  { value: "worktree", label: t("Create a new worktree") },
                 ]}
                 accessibilityLabel={t("Workspace")}
                 onChange={(v) => fEnvMode.set(v === "worktree" ? "worktree" : "local")}
               />
             </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">{t("Model")}</Text>
+            <View class="flex-row items-start gap-2">
+              <Text class="w-32 shrink-0 text-sm text-foreground pt-1.5">{t("Prompt")}</Text>
+              <Input
+                multiline
+                value={fPrompt()}
+                onChange={(e) => fPrompt.set(e.value)}
+                placeholder={t("What should the agent do each time this runs?")}
+                accessibilityLabel={t("Prompt")}
+                class="flex-1 h-[76px] text-sm px-2 py-1.5 border border-border rounded-md"
+              />
+            </View>
+            <View class="flex flex-col gap-1.5">
+              <Text class="text-sm text-foreground">{t("Model")}</Text>
               <ModelSelect
                 catalog={props.catalog}
                 value={fModel()}
-                noneLabel={t("App default")}
                 accessibilityLabel={t("Model")}
                 onChange={(sel) => fModel.set(sel)}
               />
+              {(() => {
+                const sel = fModel();
+                if (!sel) return null;
+                const efforts =
+                  props.catalog?.providers
+                    .find((p) => p.id === sel.providerID)
+                    ?.models.find((m) => m.id === sel.modelID)?.efforts ?? [];
+                if (efforts.length <= 1) return null;
+                return (
+                  <MiniSelect
+                    value={sel.effort ?? "default"}
+                    options={[
+                      { value: "default", label: t("Default") },
+                      ...efforts.map((e) => ({ value: e, label: e })),
+                    ]}
+                    accessibilityLabel={t("Effort")}
+                    onChange={(v) =>
+                      fModel.set(
+                        v === "default" ? { ...sel, effort: undefined } : { ...sel, effort: v },
+                      )
+                    }
+                  />
+                );
+              })()}
             </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="w-32 shrink-0 text-sm text-foreground">
-                {t("Default permissions")}
+            <View class="flex flex-col gap-2">
+              <View class="flex flex-row flex-wrap items-center justify-between gap-2">
+                <Text class="text-sm text-foreground">{t("Schedule")}</Text>
+                <View class="flex flex-row border border-border rounded-lg bg-muted p-0.5 gap-0.5" style={{ width: 320 }}>
+                  <SegmentedOption
+                    label={t("At a time")}
+                    small
+                    selected={fKind() === "fixed_time"}
+                    onPress={() => fKind.set("fixed_time")}
+                  />
+                  <SegmentedOption
+                    label={t("Once")}
+                    small
+                    selected={fKind() === "once"}
+                    onPress={() => fKind.set("once")}
+                  />
+                  <SegmentedOption
+                    label={t("Every interval")}
+                    small
+                    selected={fKind() === "interval"}
+                    onPress={() => fKind.set("interval")}
+                  />
+                </View>
+              </View>
+              {fKind() === "interval" ? (
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">
+                    {t("Interval (minutes)")}
+                  </Text>
+                  <Input
+                    value={fIntervalMin()}
+                    onChange={(e) => fIntervalMin.set(e.value)}
+                    accessibilityLabel={t("Interval (minutes)")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+              ) : null}
+              {fKind() === "fixed_time" ? (
+                <View class="gap-2">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="w-32 shrink-0 text-sm text-foreground">{t("Time")}</Text>
+                    <Input
+                      value={fTime()}
+                      onChange={(e) => fTime.set(e.value)}
+                      placeholder="09:00"
+                      accessibilityLabel={t("Time")}
+                      class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                    />
+                  </View>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="w-32 shrink-0 text-sm text-foreground">
+                      {t("Days to run")}
+                    </Text>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+                        <Button
+                          class={
+                            "h-7 px-2.5 items-center rounded-full border " +
+                            (fWeekdays().includes(d)
+                              ? "border-primary bg-primary/10"
+                              : "border-border hover:bg-accent")
+                          }
+                          accessibilityLabel={weekdayLabel(d)}
+                          onPress={() => {
+                            if (fWeekdays().includes(d)) {
+                              if (fWeekdays().length <= 1) return;
+                              fWeekdays.set(fWeekdays().filter((x) => x !== d));
+                            } else {
+                              fWeekdays.set([...fWeekdays(), d]);
+                            }
+                          }}
+                        >
+                          <Text class="text-xs text-foreground">{weekdayLabel(d)}</Text>
+                        </Button>
+                      ))}
+                    </View>
+                  </View>
+                </View>
+              ) : null}
+              {fKind() === "once" ? (
+                <View class="flex-row items-center gap-2">
+                  <Text class="w-32 shrink-0 text-sm text-foreground">{t("Run at")}</Text>
+                  <Input
+                    value={fOnce()}
+                    onChange={(e) => fOnce.set(e.value)}
+                    placeholder="2026-12-11T09:00"
+                    accessibilityLabel={t("Run at")}
+                    class="flex-1 text-sm px-2 py-1.5 border border-border rounded-md"
+                  />
+                </View>
+              ) : null}
+            </View>
+            <View class="flex flex-col gap-1">
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
+                <SettingsSwitch
+                  checked={fEnabled()}
+                  label={t("Enabled")}
+                  onChange={(v) => fEnabled.set(v)}
+                />
+              </View>
+              <Text class="text-xs text-muted-foreground">
+                {t("Disabled tasks stay saved but do not run.")}
               </Text>
-              <MiniSelect
-                value={fPermission()}
-                options={[
-                  { value: "__none", label: t("App default") },
-                  ...(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
-                    value: m,
-                    label: t(PERMISSION_MODE_LABELS[m]),
-                  })),
-                ]}
-                accessibilityLabel={t("Default permissions")}
-                onChange={(v) => fPermission.set(v)}
-              />
-            </View>
-            <View class="flex-row items-center gap-2">
-              <Text class="flex-1 text-sm text-foreground">{t("Enabled")}</Text>
-              <SettingsSwitch
-                checked={fEnabled()}
-                label={t("Enabled")}
-                onChange={(v) => fEnabled.set(v)}
-              />
             </View>
             {fError() ? (
               <Text class="text-xs" style={{ color: "#dc2626" }}>
@@ -14535,6 +17449,41 @@ const renderProjects = () => {
           </>
         </SettingsModalDialog>
       ) : null}
+      {deleteTaskTarget() ? (
+        <SettingsModalDialog
+          testID="task-delete-dialog"
+          title={t('Delete "%{title}"?', {
+            title: props.scheduledTasks.find((x) => x.id === deleteTaskTarget())?.title ?? "",
+          })}
+          width={440}
+          onClose={() => deleteTaskTarget.set(null)}
+          footer={
+            <>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => deleteTaskTarget.set(null)}
+              >
+                <Text class="text-sm text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 px-3 items-center justify-center rounded-md bg-red-600"
+                accessibilityLabel={t("Delete")}
+                onPress={() => {
+                  const id = deleteTaskTarget();
+                  deleteTaskTarget.set(null);
+                  if (id) props.onDeleteScheduledTask(id);
+                }}
+              >
+                <Text class="text-sm font-medium text-white">{t("Delete")}</Text>
+              </Button>
+            </>
+          }
+        >
+          <Text class="text-sm text-muted-foreground">{t("This cannot be undone.")}</Text>
+        </SettingsModalDialog>
+      ) : null}
+
     </View>
   );
 }
@@ -14561,6 +17510,10 @@ function SettingsContentZh(props: SettingsContentProps) {
       onSourceControlChange={props.onSourceControlChange}
       catalog={props.catalog}
       onRunProjectAction={props.onRunProjectAction}
+      onRenameProject={props.onRenameProject}
+      onProjectOverrideChange={props.onProjectOverrideChange}
+      onRemoveProject={props.onRemoveProject}
+      projectOverrides={props.projectOverrides}
       threadDefaults={props.threadDefaults}
       onThreadDefaultsChange={props.onThreadDefaultsChange}
       threads={props.threads}
@@ -14652,6 +17605,10 @@ function SettingsContentEn(props: SettingsContentProps) {
       onSourceControlChange={props.onSourceControlChange}
       catalog={props.catalog}
       onRunProjectAction={props.onRunProjectAction}
+      onRenameProject={props.onRenameProject}
+      onProjectOverrideChange={props.onProjectOverrideChange}
+      onRemoveProject={props.onRemoveProject}
+      projectOverrides={props.projectOverrides}
       threadDefaults={props.threadDefaults}
       onThreadDefaultsChange={props.onThreadDefaultsChange}
       threads={props.threads}

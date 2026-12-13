@@ -2,7 +2,7 @@ import { homedir } from "os";
 import { readFile, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { signal, Storage } from "nsh";
-import { t, type TranslationKey } from "./i18n";
+import { formatDateTimeTimestamp, formatRelativeElapsedLabel, formatTimeOfDay, t, type TranslationKey } from "./i18n";
 import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import type { CustomModelDefinition, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
@@ -276,6 +276,8 @@ export interface ProviderProbe {
   version: string | null;
   authenticated: boolean | null;
   authDetail: string | null;
+  /** Signed-in account email when the CLI status reports one (claude). */
+  email?: string | null;
   /** Latest published version (opencode/pi/fx/muse only, as original). */
   latestVersion?: string | null;
 }
@@ -321,6 +323,85 @@ export function providerBinaryCandidates(binName: string, home: string | null): 
     ...(home ? [`${home}/.local/bin`, `${home}/.bun/bin`, `${home}/.opencode/bin`, `${home}/bin`] : []),
   ];
   return dirs.map((d) => `${d}/${binName}`);
+}
+
+export interface ServeProcessInfo {
+  pid: number;
+  ppid: number;
+  cpu: number;
+  memPct: number;
+  rssKb: number;
+  command: string;
+}
+
+export function parseServeProcessList(output: string): ServeProcessInfo[] {
+  const out: ServeProcessInfo[] = [];
+  for (const line of output.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+([0-9.]+)\s+([0-9.]+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    out.push({
+      pid: Number(m[1]),
+      ppid: Number(m[2]),
+      cpu: Number(m[3]),
+      memPct: Number(m[4]),
+      rssKb: Number(m[5]),
+      command: (m[6] ?? "").trim(),
+    });
+  }
+  return out;
+}
+
+export function serveProcessTree(
+  all: ServeProcessInfo[],
+  rootPid: number,
+): ServeProcessInfo[] {
+  const byPpid = new Map<number, ServeProcessInfo[]>();
+  for (const p of all) {
+    const arr = byPpid.get(p.ppid) ?? [];
+    arr.push(p);
+    byPpid.set(p.ppid, arr);
+  }
+  const out: ServeProcessInfo[] = [];
+  const seen = new Set<number>();
+  const queue = [rootPid];
+  while (queue.length) {
+    const pid = queue.shift()!;
+    if (seen.has(pid)) continue;
+    seen.add(pid);
+    const proc = all.find((p) => p.pid === pid);
+    if (proc) out.push(proc);
+    for (const child of byPpid.get(pid) ?? []) queue.push(child.pid);
+  }
+  return out;
+}
+
+/** Live process tree of this app's opencode serve (original Diagnostics
+ * "Live Processes" reads the server process tree server-side). */
+export async function probeServeProcesses(): Promise<{
+  rootPid: number | null;
+  processes: ServeProcessInfo[];
+}> {
+  const pidFile = isolatedDataDir() + "/opencode.pid";
+  const q = (s: string) => '"' + s.replace(/"/g, '\"') + '"';
+  const pidOut = await runQuiet(
+    "/bin/zsh",
+    ["-c", "cat " + q(pidFile) + " 2>/dev/null; true"],
+    3000,
+  );
+  const rootPid = pidOut ? parseInt(pidOut.trim(), 10) : NaN;
+  if (!Number.isInteger(rootPid) || rootPid <= 0) {
+    return { rootPid: null, processes: [] };
+  }
+  const psOut = await runQuiet(
+    "/bin/zsh",
+    ["-c", "ps -axo pid=,ppid=,%cpu=,%mem=,rss=,args= 2>/dev/null; true"],
+    8000,
+  );
+  if (!psOut) return { rootPid, processes: [] };
+  return {
+    rootPid,
+    processes: serveProcessTree(parseServeProcessList(psOut), rootPid),
+  };
 }
 
 export async function probeProviderBinary(
@@ -415,7 +496,7 @@ export async function probeProviderBinary(
   const envPrefix = env
     .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
     .map((e) => `export ${e.name}=${q(e.value)}; `)
-    .join("");
+    .join("") + "export MISE_OFFLINE=1; "
   const runCli = (args: string) =>
     runQuiet("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(path!)} ${args}`], 15000);
   const versionOut = await runCli("--version");
@@ -431,6 +512,8 @@ export async function probeProviderBinary(
         const j = JSON.parse(out) as Record<string, unknown>;
         if (typeof j.loggedIn === "boolean") {
           probe.authenticated = j.loggedIn;
+          const em = j.emailAddress ?? j.email;
+          if (typeof em === "string" && em.trim()) probe.email = em.trim();
           if (
             j.loggedIn &&
             typeof j.apiProvider === "string" &&
@@ -465,6 +548,36 @@ export async function probeProviderBinary(
     probe.latestVersion = await probeLatestVersion(kind, probe.version, env);
   }
   return probe;
+}
+
+/** Pure: CLI logout argv per driver (original server logout command). */
+export function providerLogoutArgs(driver: string): string[] | null {
+  if (driver === "codex") return ["logout"];
+  if (driver === "claudeAgent" || driver === "claude") return ["auth", "logout"];
+  return null;
+}
+
+/** Run the provider CLI logout command (invisible; caller re-probes). */
+export async function runProviderLogout(
+  driver: string,
+  executable: string,
+  env: { name: string; value: string }[],
+): Promise<boolean> {
+  const args = providerLogoutArgs(driver);
+  if (!args) return false;
+  const bin = executable.trim() || KIND_BINS[driver] || "";
+  if (!bin) return false;
+  const q = (s: string) => '"' + s.replaceAll('"', '\"') + '"';
+  const envPrefix = env
+    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => "export " + e.name + "=" + q(e.value) + "; ")
+    .join("");
+  const out = await runQuiet(
+    "/bin/zsh",
+    ["-ilc", envPrefix + "exec " + q(bin) + " " + args.join(" ")],
+    30000,
+  );
+  return out !== null;
 }
 
 /**
@@ -572,18 +685,765 @@ function compareMuseVersions(current: string, latest: string): number {
     : compareSemverVersions(current.replace(MUSE_REVISION, ""), latest.replace(MUSE_REVISION, ""));
 }
 
+export type ProviderCompatibilityStatus = "unknown" | "supported" | "graceful" | "unsupported" | "broken";
+
+export interface ProviderCompatibilityAdvisory {
+  status: ProviderCompatibilityStatus;
+  latestVersionStatus?: ProviderCompatibilityStatus;
+  message: string | null;
+  recommendedVersion: string | null;
+  recommendedRange: string | null;
+}
+
+interface ProviderCompatibilityPolicy {
+  driver: string;
+  t3CodeRange: string;
+  versionPattern?: string;
+  recommendedRange?: string;
+  recommendedVersion?: string;
+  ranges: { range: string; status: ProviderCompatibilityStatus }[];
+}
+
+/** Bundled compatibility policies, verbatim from the original
+ * apps/server model-manifest.json (compatibility array). NSH matches
+ * them against its own app version below. */
+export const BUNDLED_COMPATIBILITY_POLICIES: ProviderCompatibilityPolicy[] = [
+  {
+    driver: "codex",
+    t3CodeRange: ">=0.0.44",
+    recommendedRange: ">=0.159.0",
+    ranges: [
+      { range: ">=0.156.0", status: "supported" },
+      { range: ">=0.149.0 <0.156.0", status: "unsupported" },
+      { range: "<0.149.0", status: "broken" },
+    ],
+  },
+  {
+    driver: "codex",
+    t3CodeRange: ">=0.0.42 <0.0.44",
+    recommendedRange: ">=0.156.0",
+    ranges: [
+      { range: ">=0.156.0", status: "supported" },
+      { range: ">=0.149.0 <0.156.0", status: "unsupported" },
+      { range: "<0.149.0", status: "broken" },
+    ],
+  },
+  {
+    driver: "claudeAgent",
+    t3CodeRange: ">=0.0.42",
+    recommendedRange: ">=2.1.301",
+    ranges: [
+      { range: ">=2.1.280", status: "supported" },
+      { range: ">=2.1.111 <2.1.280", status: "graceful" },
+      { range: "<2.1.111", status: "unsupported" },
+    ],
+  },
+  {
+    driver: "cursor",
+    t3CodeRange: ">=0.0.42",
+    versionPattern: "^(\\d{4}\\.\\d{2}\\.\\d{2})-[a-f0-9]+$",
+    recommendedRange: ">=2026.05.09",
+    ranges: [
+      { range: ">=2026.05.09", status: "supported" },
+      { range: "<2026.05.09", status: "unknown" },
+    ],
+  },
+  {
+    driver: "opencode",
+    t3CodeRange: ">=0.0.42 <0.0.46",
+    recommendedRange: ">=1.14.19 <2.0.0",
+    recommendedVersion: "1.14.19",
+    ranges: [
+      { range: ">=2.0.0", status: "broken" },
+      { range: ">=1.14.19 <2.0.0", status: "supported" },
+      { range: "<1.14.19", status: "broken" },
+    ],
+  },
+  {
+    driver: "opencode",
+    t3CodeRange: ">=0.0.46",
+    versionPattern: "^(\\d+\\.\\d+\\.\\d+)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+    recommendedRange: ">=2.0.18",
+    ranges: [
+      { range: ">=2.0.18", status: "supported" },
+      { range: ">=2.0.0 <2.0.18", status: "unsupported" },
+      { range: ">=1.14.19 <2.0.0", status: "graceful" },
+      { range: "<1.14.19", status: "broken" },
+    ],
+  },
+  {
+    driver: "antigravity",
+    t3CodeRange: ">=0.0.42 <0.1.10",
+    versionPattern: "^(?:agy_acp_server_)?(\\d+\\.\\d+\\.\\d+)(?:-[0-9A-Za-z.-]+)?$",
+    ranges: [
+      { range: "=1.4.5", status: "supported" },
+      { range: "=1.4.1", status: "supported" },
+      { range: "=1.3.0", status: "supported" },
+      { range: "=1.1.1", status: "supported" },
+    ],
+  },
+  {
+    driver: "antigravity",
+    t3CodeRange: ">=0.1.10",
+    versionPattern: "^(?:agy_acp_server_)?(\\d+\\.\\d+\\.\\d+)(?:-[0-9A-Za-z.-]+)?$",
+    recommendedRange: ">=1.5.22 <2",
+    ranges: [
+      { range: ">=1.5.1 <2", status: "supported" },
+      { range: "<1.5.1", status: "broken" },
+    ],
+  },
+  {
+    driver: "kiro",
+    t3CodeRange: ">=0.0.46",
+    recommendedRange: ">=2.27.0",
+    ranges: [{ range: ">=2.27.0", status: "supported" }],
+  },
+  {
+    driver: "pi",
+    t3CodeRange: ">=0.0.46",
+    recommendedRange: ">=1.0.0",
+    ranges: [
+      { range: ">=0.84.3", status: "supported" },
+      { range: "<0.84.3", status: "broken" },
+    ],
+  },
+  {
+    driver: "muse",
+    t3CodeRange: ">=0.0.46",
+    versionPattern: "^(\\d+\\.\\d+\\.\\d+)-R\\d+(?:\\.\\d+)?$",
+    recommendedRange: ">=1.4.2",
+    ranges: [
+      { range: ">=1.4.2", status: "supported" },
+      { range: "<1.4.2", status: "unknown" },
+    ],
+  },
+  {
+    driver: "fx",
+    t3CodeRange: ">=0.0.46",
+    recommendedRange: ">=0.0.13",
+    ranges: [
+      { range: ">=0.0.13", status: "supported" },
+      { range: "<0.0.13", status: "unsupported" },
+    ],
+  },
+];
+
+/** NSH app version used for t3CodeRange matching (nsh.json version). */
+export const T3_COMPAT_VERSION = "1.0.0";
+
+/** Port of satisfiesSemverRange (packages/shared semver.ts). */
+export function satisfiesSemverRange(rawVersion: string, range: string): boolean {
+  const normalizedVersion = String(rawVersion).trim().replace(/^v/, "");
+  const versionMatch = normalizedVersion.match(
+    /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/,
+  );
+  if (!versionMatch) return false;
+  const version = {
+    major: Number(versionMatch[1]),
+    minor: Number(versionMatch[2] || 0),
+    patch: Number(versionMatch[3] || 0),
+  };
+  return range.split("||").some((group) => {
+    const comparators = group
+      .trim()
+      .replace(/(^|>=|>|<=|<|=)\s+(?=v?\d)/g, "$1")
+      .split(/\s+/)
+      .filter(Boolean);
+    if (comparators.length === 0) return false;
+    return comparators.every((comparator) => {
+      const match = comparator.trim().match(/^(\^|>=|>|<=|<|=)?\s*v?(\d+(?:\.\d+){0,2})$/);
+      if (!match) return false;
+      const targetVersion = match[2];
+      if (targetVersion === undefined) return false;
+      const targetMatch = targetVersion.match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/);
+      if (!targetMatch) return false;
+      const target = {
+        major: Number(targetMatch[1]),
+        minor: Number(targetMatch[2] || 0),
+        patch: Number(targetMatch[3] || 0),
+      };
+      const compared =
+        version.major !== target.major
+          ? version.major > target.major
+            ? 1
+            : -1
+          : version.minor !== target.minor
+            ? version.minor > target.minor
+              ? 1
+              : -1
+            : version.patch !== target.patch
+              ? version.patch > target.patch
+                ? 1
+                : -1
+              : 0;
+      const operator = match[1] || "=";
+      switch (operator) {
+        case "^":
+          if (compared < 0) return false;
+          if (target.major > 0 || targetMatch[2] === undefined) {
+            return version.major === target.major;
+          }
+          if (target.minor > 0 || targetMatch[3] === undefined) {
+            return version.major === 0 && version.minor === target.minor;
+          }
+          return version.major === 0 && version.minor === 0 && version.patch === target.patch;
+        case ">=":
+          return compared >= 0;
+        case ">":
+          return compared > 0;
+        case "<=":
+          return compared <= 0;
+        case "<":
+          return compared < 0;
+        case "=":
+          return compared === 0;
+        default:
+          return false;
+      }
+    });
+  });
+}
+
+function compileVersionPattern(pattern: string | undefined): RegExp | undefined {
+  if (!pattern) return undefined;
+  try {
+    return new RegExp(pattern, "u");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Port of resolveProviderCompatibility (apps/server providerCompatibility.ts)
+ * over the bundled policies only (NSH fetches no remote manifest). */
+export function resolveProviderCompatibility(
+  driver: string,
+  version: string | null,
+  t3Version: string = T3_COMPAT_VERSION,
+): ProviderCompatibilityAdvisory | undefined {
+  const policy = BUNDLED_COMPATIBILITY_POLICIES.find(
+    (entry) => entry.driver === driver && satisfiesSemverRange(t3Version, entry.t3CodeRange),
+  );
+  if (!policy) return undefined;
+  const unprefixed = version?.replace(/^v/, "");
+  const pattern = compileVersionPattern(policy.versionPattern);
+  const stable = (pattern && unprefixed?.match(pattern)?.[1]) || unprefixed;
+  const status: ProviderCompatibilityStatus =
+    stable && /^\d+\.\d+\.\d+$/.test(stable)
+      ? (policy.ranges.find((entry) => satisfiesSemverRange(stable, entry.range))?.status ??
+        "unknown")
+      : "unknown";
+  const message =
+    status === "broken"
+      ? "This provider version is known to be incompatible with this T3 Code release."
+      : status === "unsupported"
+        ? "This provider version is outside the supported range for this T3 Code release."
+        : status === "graceful"
+          ? "This provider version has limited compatibility with this T3 Code release."
+          : null;
+  const recommendedVersion = policy.recommendedVersion ?? null;
+  const recommendedRange = policy.recommendedRange ?? null;
+  const recommendation = recommendedVersion ?? recommendedRange;
+  return {
+    status,
+    message: message && recommendation ? message + " Use " + recommendation + "." : message,
+    recommendedVersion,
+    recommendedRange,
+  };
+}
+
+/** Port of applyProviderCompatibility's advisory composition (minus the
+ * remote-manifest layer): latest-version status plus the Homebrew
+ * stale-metadata suffix when the update command is a brew upgrade. */
+export function providerCompatibilityAdvisory(
+  driver: string,
+  version: string | null,
+  latestVersion?: string | null,
+  updateCommand?: string | null,
+): ProviderCompatibilityAdvisory | undefined {
+  const advisory = resolveProviderCompatibility(driver, version);
+  if (!advisory) return undefined;
+  const latestAdvisory = latestVersion ? resolveProviderCompatibility(driver, latestVersion) : undefined;
+  const needsHomebrewRefresh =
+    updateCommand?.startsWith("brew upgrade ") &&
+    (advisory.status === "unsupported" || advisory.status === "broken") &&
+    (latestAdvisory?.status === "unsupported" || latestAdvisory?.status === "broken");
+  return {
+    ...advisory,
+    message: needsHomebrewRefresh
+      ? advisory.message +
+        " Homebrew's local package metadata may be stale. Run brew update && " +
+        updateCommand +
+        " on this environment's host, then refresh provider status."
+      : advisory.message,
+    ...(latestAdvisory ? { latestVersionStatus: latestAdvisory.status } : {}),
+  };
+}
+
+/** Port of brokenVersionDetail (provider-core compatibility.ts). */
+export function brokenVersionDetail(input: {
+  name: string;
+  version: string;
+  advisory: ProviderCompatibilityAdvisory | undefined;
+  action?: string;
+}): string | undefined {
+  if (input.advisory?.status !== "broken") return undefined;
+  const target =
+    input.advisory.recommendedVersion ?? input.advisory.recommendedRange ?? "a newer version";
+  return (
+    input.name +
+    " " +
+    input.version +
+    " does not work with this T3 Code release. " +
+    (input.action ?? "Update " + input.name) +
+    " to " +
+    target +
+    ", then retry."
+  );
+}
+
+export function normalizeCommandPath(commandPath: string): string {
+  return commandPath.replaceAll("\\", "/").toLowerCase();
+}
+
+function isMiseCommandPath(commandPath: string): boolean {
+  const normalized = normalizeCommandPath(commandPath);
+  return (
+    (normalized.includes("/mise/installs/") && !normalized.includes("/mise/installs/node/")) ||
+    normalized.includes("/mise/shims/") ||
+    normalized.includes("/mise/command-wrappers/")
+  );
+}
+
+function isMiseExecutablePath(commandPath: string): boolean {
+  return /(?:^|\/)mise(?:\.exe)?$/.test(normalizeCommandPath(commandPath));
+}
+
+export function isNixStoreCommandPath(commandPath: string): boolean {
+  return normalizeCommandPath(commandPath).startsWith("/nix/store/");
+}
+
+function isVitePlusGlobalCommandPath(commandPath: string): boolean {
+  return /\/(?:\.vite-plus|\.local\/share\/vite-plus|appdata\/local\/vite-plus)\/bin\//.test(
+    normalizeCommandPath(commandPath),
+  );
+}
+
+function isBunGlobalCommandPath(commandPath: string): boolean {
+  return /\/\.bun\/bin\/[^/]+$/.test(normalizeCommandPath(commandPath));
+}
+
+function isYarnGlobalCommandPath(commandPath: string): boolean {
+  return /\/yarn\/(?:data\/)?global\/node_modules\//.test(
+    normalizeCommandPath(commandPath),
+  );
+}
+
+function isPnpmGlobalCommandPath(commandPath: string): boolean {
+  const normalized = normalizeCommandPath(commandPath);
+  return (
+    normalized.includes("/.local/share/pnpm/") ||
+    normalized.includes("/library/pnpm/") ||
+    normalized.includes("/local/share/pnpm/") ||
+    normalized.includes("/appdata/local/pnpm/") ||
+    normalized.includes("/pnpm/global/")
+  );
+}
+
+/** Port of npmGlobalPrefixFromCommandPath (maintenanceResolver.ts). */
+export function npmGlobalPrefixFromCommandPath(realCommandPath: string, packageName: string): string | null {
+  const slashPath = realCommandPath.replaceAll("\\", "/");
+  const normalized = slashPath.toLowerCase();
+  const packageSegment = "/lib/node_modules/" + packageName.toLowerCase() + "/";
+  const packageIndex = normalized.lastIndexOf(packageSegment);
+  if (packageIndex < 0 || normalized.slice(0, packageIndex).includes("/node_modules/")) {
+    return null;
+  }
+  const miseTool = /\/mise\/installs\/([^/]+)\/[^/]+$/.exec(
+    normalized.slice(0, packageIndex),
+  )?.[1];
+  if (miseTool && miseTool !== "node") {
+    return null;
+  }
+  return packageIndex === 0 ? "/" : slashPath.slice(0, packageIndex);
+}
+
+const HOMEBREW_KEG_PATTERN = /^(.*)\/(cellar|caskroom)\/([^/]+)\/[^/]+\//i;
+
+export interface HomebrewOwnership {
+  kind: "formula" | "cask";
+  name: string;
+  prefix: string;
+}
+
+/** Port of homebrewOwnershipFromCommandPath (maintenanceResolver.ts). */
+export function homebrewOwnershipFromCommandPath(realCommandPath: string): HomebrewOwnership | null {
+  const match = HOMEBREW_KEG_PATTERN.exec(realCommandPath.replaceAll("\\", "/"));
+  if (!match) return null;
+  return {
+    kind: match[2]!.toLowerCase() === "cellar" ? "formula" : "cask",
+    name: match[3]!,
+    prefix: match[1]!,
+  };
+}
+
+function isOpenCodeNativeCommandPath(commandPath: string): boolean {
+  const normalized = normalizeCommandPath(commandPath);
+  return (
+    normalized.endsWith("/.opencode/bin/opencode") ||
+    normalized.endsWith("/.opencode/bin/opencode.exe")
+  );
+}
+
+function openCodeNativeHome(commandPath: string): string | null {
+  const slashed = commandPath.replaceAll("\\", "/");
+  const match = /\/\.opencode\/bin\/opencode(?:\.exe)?$/i.exec(slashed);
+  if (!match) return null;
+  return match.index === 0 ? "/" : slashed.slice(0, match.index);
+}
+
+function isClaudeNativeCommandPath(commandPath: string): boolean {
+  const normalized = normalizeCommandPath(commandPath);
+  return (
+    normalized.endsWith("/.local/bin/claude.exe") ||
+    normalized.includes("/.local/share/claude/") ||
+    normalized.includes("/claude/versions/")
+  );
+}
+
+const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
+
+export function codexStandaloneHome(commandPath: string): string | null {
+  const match = CODEX_STANDALONE_HOME_PATTERN.exec(commandPath.replaceAll("\\", "/"));
+  if (!match) return null;
+  const home = match[1]!;
+  const isRoot = home === "" || /^[a-z]:$/i.test(home);
+  return commandPath.slice(0, home.length + (isRoot ? 1 : 0));
+}
+
+interface ProviderMaintenanceDef {
+  packageName: string | null;
+  miseTool?: string;
+  miseUpgrade?: boolean;
+  nativeArgs?: string[];
+  nativePath?: (commandPath: string) => boolean;
+  requiresPath?: boolean;
+}
+
+function maintenanceDefFor(driver: string, version?: string | null): ProviderMaintenanceDef | null {
+  switch (driver) {
+    case "opencode": {
+      const major = version ? Number.parseInt(version, 10) : NaN;
+      const gen2 = Number.isFinite(major) && major >= 2;
+      return {
+        packageName: gen2 ? "@opencode/cli" : "opencode-ai",
+        miseTool: "opencode",
+        miseUpgrade: gen2,
+        nativeArgs: ["upgrade", "--method", "curl"],
+        nativePath: isOpenCodeNativeCommandPath,
+        requiresPath: true,
+      };
+    }
+    case "claudeAgent":
+    case "claude":
+      return {
+        packageName: "@anthropic-ai/claude-code",
+        miseTool: "claude",
+        nativeArgs: ["update"],
+        nativePath: isClaudeNativeCommandPath,
+        requiresPath: true,
+      };
+    case "codex":
+      return {
+        packageName: "@openai/codex",
+        miseTool: "codex",
+        nativeArgs: ["update"],
+        nativePath: (p) => codexStandaloneHome(p) !== null,
+        requiresPath: true,
+      };
+    case "pi":
+      return {
+        packageName: "@earendil-works/pi-coding-agent",
+        miseTool: "pi",
+        nativeArgs: ["update", "--self"],
+      };
+    case "fx":
+      return { packageName: null, nativeArgs: ["upgrade"] };
+    default:
+      return null;
+  }
+}
+
+export interface ProviderUpdateDetection {
+  kind: string;
+  command: string | null;
+  env: Record<string, string>;
+}
+
+function shellQuoteWord(word: string): string {
+  return /^[\w./:@=-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
+}
+
+/** Path-based install-method detection (original resolution order:
+ * mise, nix manual, native, vite-plus, bun, pnpm, yarn, volta, npm,
+ * homebrew, fallback). NSH has only the probed command path (no
+ * realpath/shim following, no mise ls verification, no brew prefix
+ * confirmation), recorded as deviations. */
+export function detectProviderUpdate(
+  driver: string,
+  commandPath: string,
+  version?: string | null,
+): ProviderUpdateDetection {
+  const def = maintenanceDefFor(driver, version);
+  if (!def || !commandPath) return { kind: "manual", command: null, env: {} };
+  const pkg = def.packageName;
+  const nativeCommand = (extraEnv: Record<string, string> = {}): ProviderUpdateDetection => ({
+    kind: "native",
+    command: shellQuoteWord(commandPath) + " " + (def.nativeArgs ?? []).join(" "),
+    env: extraEnv,
+  });
+  if (
+    def.miseTool &&
+    (isMiseCommandPath(commandPath) || isMiseExecutablePath(commandPath))
+  ) {
+    if (def.miseUpgrade === false) return { kind: "manual", command: null, env: {} };
+    return { kind: "mise", command: "mise upgrade " + def.miseTool, env: {} };
+  }
+  if (isNixStoreCommandPath(commandPath)) return { kind: "manual", command: null, env: {} };
+  const npmPrefix = pkg ? npmGlobalPrefixFromCommandPath(commandPath, pkg) : null;
+  if (def.nativeArgs && def.nativePath?.(commandPath) && !npmPrefix) {
+    const extra: Record<string, string> = {};
+    if (driver === "opencode") {
+      const home = openCodeNativeHome(commandPath);
+      if (home) extra.HOME = home;
+    }
+    if (driver === "codex") {
+      const home = codexStandaloneHome(commandPath);
+      if (home) extra.CODEX_HOME = home;
+    }
+    return nativeCommand(extra);
+  }
+  if (pkg && isVitePlusGlobalCommandPath(commandPath)) {
+    return { kind: "vite-plus", command: "vp i -g " + pkg, env: {} };
+  }
+  if (pkg && isBunGlobalCommandPath(commandPath)) {
+    const binDir = commandPath.slice(0, commandPath.lastIndexOf("/"));
+    const bunInstall = binDir.slice(0, binDir.lastIndexOf("/"));
+    return {
+      kind: "bun",
+      command: "bun i -g " + pkg + "@latest",
+      env: bunInstall ? { BUN_INSTALL: bunInstall } : {},
+    };
+  }
+  if (pkg && isPnpmGlobalCommandPath(commandPath)) {
+    return { kind: "pnpm", command: "pnpm add -g " + pkg + "@latest", env: {} };
+  }
+  if (pkg && isYarnGlobalCommandPath(commandPath)) {
+    return { kind: "yarn", command: "yarn global add " + pkg + "@latest", env: {} };
+  }
+  if (
+    pkg &&
+    normalizeCommandPath(commandPath).includes(
+      "/.volta/tools/image/packages/" + pkg.toLowerCase().split("/").join("/") + "/",
+    )
+  ) {
+    return { kind: "volta", command: "volta install " + pkg + "@latest", env: {} };
+  }
+  if (pkg && npmPrefix) {
+    return {
+      kind: "npm-global",
+      command:
+        "npm install -g --prefix " +
+        shellQuoteWord(npmPrefix) +
+        " --allow-scripts=" +
+        pkg +
+        " " +
+        pkg +
+        "@latest",
+      env: {},
+    };
+  }
+  const brew = homebrewOwnershipFromCommandPath(commandPath);
+  if (brew) {
+    if (driver === "fx" && !(brew.kind === "formula" && brew.name === "fx-agent")) {
+      return { kind: "manual", command: null, env: {} };
+    }
+    return {
+      kind: "homebrew",
+      command: brew.kind === "cask" ? "brew upgrade --cask " + brew.name : "brew upgrade " + brew.name,
+      env: {},
+    };
+  }
+  if (def.requiresPath || normalizeCommandPath(commandPath).includes("/node_modules/")) {
+    return { kind: "manual", command: null, env: {} };
+  }
+  if (def.nativeArgs) return nativeCommand();
+  return { kind: "manual", command: null, env: {} };
+}
+
+/** Slug aliases per driver, verbatim from contracts model.ts
+ * MODEL_SLUG_ALIASES_BY_PROVIDER (codex/cursor only). */
+export const MODEL_SLUG_ALIASES_BY_PROVIDER: Record<string, Record<string, string>> = {
+  codex: {
+    "gpt-5-codex": "gpt-5.4",
+    "5.4": "gpt-5.4",
+    "5.3": "gpt-5.3-codex",
+    "gpt-5.3": "gpt-5.3-codex",
+    "5.3-spark": "gpt-5.3-codex-spark",
+    "gpt-5.3-spark": "gpt-5.3-codex-spark",
+  },
+  cursor: {
+    composer: "composer-2.5",
+    "composer-1.5": "composer-1.5",
+    "composer-1": "composer-1.5",
+    "opus-4.6-thinking": "claude-opus-4-6",
+    "opus-4.6": "claude-opus-4-6",
+    "sonnet-4.6-thinking": "claude-sonnet-4-6",
+    "sonnet-4.6": "claude-sonnet-4-6",
+    "opus-4.5-thinking": "claude-opus-4-5",
+    "opus-4.5": "claude-opus-4-5",
+  },
+};
+
+/** Default model per driver when a catalog reports none (contracts
+ * DEFAULT_MODEL_BY_PROVIDER + DEFAULT_MODEL). */
+export const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
+  codex: "gpt-6.3-astra",
+  claudeAgent: "claude-opus-5-5",
+  cursor: "auto",
+  fx: "default",
+  kiro: "default",
+  muse: "default",
+  acpRegistry: "default",
+  pi: "default",
+  opencode: "openai/gpt-5",
+  antigravity: "antigravity-default",
+};
+
+export const DEFAULT_MODEL = "gpt-6.3-astra";
+
+/** Port of normalizeModelSlug (shared/model): trim, then driver alias. */
+export function normalizeModelSlug(model: string | null | undefined, provider: string): string | null {
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim();
+  if (!trimmed) return null;
+  const aliases = MODEL_SLUG_ALIASES_BY_PROVIDER[provider] ?? {};
+  const aliased = Object.prototype.hasOwnProperty.call(aliases, trimmed) ? aliases[trimmed] : undefined;
+  return typeof aliased === "string" ? aliased : trimmed;
+}
+
+/** Port of resolveSelectableModel (shared/model): exact slug, then
+ * case-insensitive name, then case-insensitive alias, then the
+ * driver-normalized slug. */
+export function resolveSelectableModelId(
+  provider: string,
+  value: string | null | undefined,
+  options: ReadonlyArray<{ slug: string; name: string; aliases?: ReadonlyArray<string> }>,
+): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const direct = options.find((option) => option.slug === trimmed);
+  if (direct) return direct.slug;
+  const lower = trimmed.toLowerCase();
+  const byName = options.find((option) => option.name.toLowerCase() === lower);
+  if (byName) return byName.slug;
+  const byAlias = options.find((option) =>
+    option.aliases?.some((alias) => alias.toLowerCase() === lower),
+  );
+  if (byAlias) return byAlias.slug;
+  const normalized = normalizeModelSlug(trimmed, provider);
+  if (!normalized) return null;
+  const resolved = options.find((option) => option.slug === normalized);
+  return resolved ? resolved.slug : null;
+}
+
+/** Port of getDefaultServerModel fallback tail (isDefault flags are not
+ * carried by NSH catalog parses, so: first model, then per-driver
+ * default, then DEFAULT_MODEL). */
+export function getDefaultServerModelSlug(
+  provider: string,
+  models: ReadonlyArray<{ id: string }>,
+): string {
+  return models[0]?.id ?? DEFAULT_MODEL_BY_PROVIDER[provider] ?? DEFAULT_MODEL;
+}
+
+export const RUNTIME_MODEL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "opencode",
+  "antigravity",
+  "cursor",
+  "pi",
+  "acpRegistry",
+]);
+
+export function isRuntimeModelDefaultAlias(provider: string, model: string | null | undefined): boolean {
+  return (
+    (provider === "antigravity" || provider === "acpRegistry") &&
+    model === DEFAULT_MODEL_BY_PROVIDER[provider]
+  );
+}
+
+/** Stable rank sort by modelOrder preference (original
+ * sortModelsForProviderInstance without favorites grouping; unlisted
+ * models keep their original relative order after listed ones). */
+export function sortModelsByOrder<T extends { id: string }>(
+  models: T[],
+  modelOrder?: ReadonlyArray<string>,
+): T[] {
+  if (!modelOrder?.length) return models;
+  const rank = new Map(modelOrder.map((slug, i) => [slug, i] as const));
+  return models
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => {
+      const ra = rank.get(a.m.id) ?? Number.POSITIVE_INFINITY;
+      const rb = rank.get(b.m.id) ?? Number.POSITIVE_INFINITY;
+      return ra === rb ? a.i - b.i : ra - rb;
+    })
+    .map((x) => x.m);
+}
+
 /**
- * Version-advisory presentation subset (original
+ * Version-advisory presentation (original
  * getProviderVersionAdvisoryPresentation over the server snapshot):
- * only "Update available" is derived — NSH performs no install-method
- * detection, so the detail is always the manual-update message and no
- * run-update action is offered. Non-enriched drivers always null.
+ * compatibility policies first, then the behind-latest update
+ * advisory for enriched drivers.
  */
 export function providerVersionAdvisory(
   inst: { enabled: boolean; driver: string },
   pr: { path: string | null; version: string | null; latestVersion?: string | null } | null | undefined,
 ): { title: string; detail: string; latestVersion: string } | null {
-  if (!inst.enabled || !pr?.path || !pr.version || !pr.latestVersion) return null;
+  if (!inst.enabled || !pr?.path || !pr.version) return null;
+  const detected = detectProviderUpdate(inst.driver, pr.path, pr.version);
+  const compat = providerCompatibilityAdvisory(
+    inst.driver,
+    pr.version,
+    pr.latestVersion ?? null,
+    detected?.command ?? null,
+  );
+  const latestIncompatible =
+    compat?.latestVersionStatus === "broken" || compat?.latestVersionStatus === "unsupported";
+  if (
+    compat &&
+    (compat.status === "graceful" || compat.status === "unsupported" || compat.status === "broken")
+  ) {
+    const recommendation = getProviderVersionLabel(compat.recommendedVersion) ?? compat.recommendedRange;
+    return {
+      title:
+        compat.status === "graceful"
+          ? t("Limited support")
+          : compat.status === "unsupported"
+            ? t("Unsupported version")
+            : t("Known broken version"),
+      detail:
+        compat.message ??
+        (recommendation
+          ? t("Use %{version} for full support.", { version: recommendation })
+          : t("Update for full support.")),
+      latestVersion: pr.latestVersion ?? "",
+    };
+  }
+  if (latestIncompatible) return null;
+  if (!pr.latestVersion) return null;
   if (!["opencode", "pi", "fx", "muse"].includes(inst.driver)) return null;
   const cmp =
     inst.driver === "muse"
@@ -651,6 +1511,740 @@ export async function listTextGeneratorModels(
     return null;
   }
 }
+/**
+ * Chat request for a text generator endpoint, mirroring the original
+ * server drivers (textGeneratorDrivers.ts): OpenAI-compatible
+ * POST {base}/chat/completions {model, messages}; Anthropic
+ * POST {base}/messages {model, max_tokens: 8192, messages} with
+ * x-api-key + anthropic-version headers.
+ */
+export function buildTextGeneratorChatRequest(
+  kind: string,
+  baseUrl: string,
+  model: string,
+  prompt: string,
+): { url: string; headers: Record<string, string>; body: string } {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  if (kind === "anthropic") {
+    return {
+      url: base + "/messages",
+      headers: {
+        "content-type": "application/json",
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8192,
+        messages: [{ role: "user", content: prompt }],
+      }),
+    };
+  }
+  return {
+    url: base + "/chat/completions",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: prompt }],
+    }),
+  };
+}
+
+/** Completion text from a text generator response (original driver parse). */
+export function parseTextGeneratorCompletion(kind: string, payload: unknown): string {
+  const root = asRecord(payload);
+  if (!root) return "";
+  if (kind === "anthropic") {
+    if (root.stop_reason === "max_tokens") return "";
+    const content = Array.isArray(root.content) ? root.content : [];
+    const parts: string[] = [];
+    for (const block of content) {
+      const b = asRecord(block);
+      if (b?.type === "text" && typeof b.text === "string") parts.push(b.text);
+    }
+    return parts.join("").trim();
+  }
+  const choices = Array.isArray(root.choices) ? root.choices : [];
+  const first = asRecord(choices[0]);
+  const message = asRecord(first?.message);
+  return typeof message?.content === "string" ? message.content.trim() : "";
+}
+
+export interface TextGeneratorEndpoint {
+  kind: "openaiCompatible" | "anthropic";
+  baseUrl: string;
+  apiKey: string;
+}
+
+/**
+ * One generation round-trip to a text generator endpoint over the
+ * granted zsh spawn (original driver generate): resolves to the
+ * trimmed text, or the error detail the UI shows.
+ */
+export async function runTextGenerator(
+  entry: TextGeneratorEndpoint,
+  model: string,
+  prompt: string,
+): Promise<{ text: string } | { error: string }> {
+  const req = buildTextGeneratorChatRequest(entry.kind, entry.baseUrl, model, prompt);
+  if (!req.url || !model) return { error: "That text generator no longer exists." };
+  const q = (s: string) => "'" + s.replace(/'/g, "'\''") + "'";
+  const headerFlags = Object.entries(req.headers)
+    .map(([k, v]) => "-H " + q(k + ": " + v))
+    .join(" ");
+  const keyFlag =
+    entry.kind === "anthropic"
+      ? '-H "x-api-key: $TG_API_KEY"'
+      : entry.apiKey
+        ? '-H "Authorization: Bearer $TG_API_KEY"'
+        : "";
+  const script =
+    "export TG_API_KEY=" + q(entry.apiKey) +
+    "; export TG_BODY=" + q(req.body) +
+    "; curl -fsSL --max-time 30 -X POST " + headerFlags + " " + keyFlag +
+    ' -d "$TG_BODY" ' + q(req.url) + "; true";
+  const out = await runQuiet("/bin/zsh", ["-c", script], 40000);
+  if (!out) return { error: "The model API could not be reached." };
+  try {
+    const text = parseTextGeneratorCompletion(entry.kind, JSON.parse(out) as unknown);
+    return text ? { text } : { error: "The model API returned no text." };
+  } catch {
+    return { error: "The model API returned an unreadable response." };
+  }
+}
+
+/**
+ * Proves a saved generator's key+endpoint+model together with one tiny
+ * request (original testTextGeneratorModel: "Reply with OK.").
+ */
+export async function testTextGeneratorModel(
+  entry: TextGeneratorEndpoint,
+  model: string,
+): Promise<string | null> {
+  const res = await runTextGenerator(entry, model, "Reply with OK.");
+  return "error" in res ? res.error : null;
+}
+
+/**
+ * Short-text generation for a selection: a text generator selection
+ * goes straight to its endpoint; anything else rides the OpenCode
+ * textgen session (existing generateTextWithModel).
+ */
+export async function generateTextWithSelection(input: {
+  selection: ModelSelection | null;
+  generators: Record<string, TextGeneratorEndpoint>;
+  workspace: string;
+  prompt: string;
+}): Promise<string> {
+  const sel = input.selection;
+  const entry = sel ? input.generators[sel.providerID] : undefined;
+  if (sel && entry) {
+    const res = await runTextGenerator(entry, sel.modelID, input.prompt);
+    if ("error" in res) throw new Error(res.error);
+    return res.text;
+  }
+  return generateTextWithModel({ model: sel, workspace: input.workspace, prompt: input.prompt });
+}
+
+// --- Usage limit sources (original UsageLimitSources/cliproxyApi) -----
+// Window conversions ported from provider-core usageLimits.ts,
+// server codexUsageLimits.ts / claudeUsageLimits.ts, and
+// cliproxyApi.ts (hub providers + grok). Collection rides curl over
+// the granted zsh spawn; key/body travel via env, never argv.
+
+export interface UsageLimitWindow {
+  id: string;
+  kind: string;
+  label: string;
+  usedPercent: number;
+  resetsAt?: string;
+  windowDurationMins?: number;
+}
+
+export interface UsageLimitAccount {
+  id: string;
+  driver: string;
+  email?: string;
+  plan?: string;
+  workspaceId?: string;
+  models?: string[];
+  windows: UsageLimitWindow[];
+  unavailable?: { reason: string; message?: string };
+  resetCredits?: { availableCount: number; nextExpiresAt?: string };
+}
+
+export interface UsageLimitSourceFetch {
+  sourceId: string;
+  checkedAt: string;
+  accounts: UsageLimitAccount[];
+  error?: string;
+}
+
+export function clampPercent(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+}
+
+const WINDOW_KIND_ORDER: Record<string, number> = {
+  session: 0,
+  weekly: 1,
+  monthly: 2,
+  other: 3,
+};
+
+export function sortUsageWindows(windows: UsageLimitWindow[]): UsageLimitWindow[] {
+  return [...windows].sort(
+    (a, b) =>
+      (WINDOW_KIND_ORDER[a.kind] ?? 3) - (WINDOW_KIND_ORDER[b.kind] ?? 3) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+function isoFromEpochSeconds(value: number | null | undefined): string | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  const d = new Date(value * 1000);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : undefined;
+}
+
+function isoFromString(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+}
+
+/** Port of codexPlanLabel (CodexProvider.ts). */
+export function codexPlanLabel(planType: string | null | undefined): string | undefined {
+  switch (planType) {
+    case "free":
+      return "ChatGPT Free Subscription";
+    case "go":
+      return "ChatGPT Go Subscription";
+    case "plus":
+      return "ChatGPT Plus Subscription";
+    case "pro":
+      return "ChatGPT Pro 200 Subscription";
+    case "prolite":
+      return "ChatGPT Pro 100 Subscription";
+    case "promax":
+      return "ChatGPT Pro 500 Subscription";
+    case "self_serve_business_prolite":
+      return "ChatGPT Business Premium Subscription";
+    default:
+      return planType ? planType : undefined;
+  }
+}
+
+interface CodexWindowInput {
+  usedPercent: number;
+  resetsAt?: number | null;
+  windowDurationMins?: number | null;
+}
+
+/** Port of codexRateLimitsToWindows + codexRateLimitsToLimits (hub path). */
+export function codexRateLimitsToWindows(input: {
+  planType?: string | null;
+  primary?: CodexWindowInput | null;
+  secondary?: CodexWindowInput | null;
+}): UsageLimitWindow[] {
+  const SESSION_MINS = 5 * 60;
+  const WEEK_MINS = 7 * 24 * 60;
+  const MONTH_MINS = 30 * 24 * 60;
+  const isMonthlyPlan = input.planType === "free" || input.planType === "go";
+  const positions: [string, CodexWindowInput | null | undefined, number][] = [
+    ["primary", input.primary, isMonthlyPlan ? MONTH_MINS : SESSION_MINS],
+    ["secondary", input.secondary, WEEK_MINS],
+  ];
+  const windows: UsageLimitWindow[] = [];
+  for (const [id, w, fallbackMins] of positions) {
+    if (!w || !Number.isFinite(w.usedPercent)) continue;
+    const mins =
+      typeof w.windowDurationMins === "number" && Number.isFinite(w.windowDurationMins)
+        ? w.windowDurationMins
+        : fallbackMins;
+    const kind = mins >= MONTH_MINS ? "monthly" : mins >= WEEK_MINS ? "weekly" : "session";
+    const resetsAt = isoFromEpochSeconds(w.resetsAt);
+    windows.push({
+      id,
+      kind,
+      label: kind === "session" ? "Session" : kind === "weekly" ? "Weekly" : "Monthly",
+      usedPercent: clampPercent(w.usedPercent),
+      windowDurationMins: mins,
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  return sortUsageWindows(windows);
+}
+
+interface ClaudeWindowInput {
+  utilization?: number | null;
+  resets_at?: string | null;
+}
+
+/** Port of claudeUsageResponseToLimits for the hub oauth-usage shape. */
+export function claudeHubUsageToWindows(response: unknown): {
+  windows: UsageLimitWindow[];
+  unavailable?: { reason: string };
+} {
+  const root = asRecord(response);
+  const rateLimits = asRecord(root?.rate_limits);
+  if (!root || root.rate_limits_available !== true || !rateLimits) {
+    return {
+      windows: [],
+      unavailable: { reason: root?.rate_limits_available ? "probeFailed" : "unsupported" },
+    };
+  }
+  const SESSION_MINS = 5 * 60;
+  const WEEK_MINS = 7 * 24 * 60;
+  const windows: UsageLimitWindow[] = [];
+  const defs: [string, string, string, number][] = [
+    ["five_hour", "session", "Session", SESSION_MINS],
+    ["seven_day", "weekly", "Weekly", WEEK_MINS],
+  ];
+  for (const [id, kind, label, mins] of defs) {
+    const w = asRecord(rateLimits[id]) as ClaudeWindowInput | null;
+    if (!w || typeof w.utilization !== "number") continue;
+    const resetsAt = isoFromString(w.resets_at);
+    windows.push({
+      id,
+      kind,
+      label,
+      windowDurationMins: mins,
+      usedPercent: clampPercent(w.utilization),
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  const scoped = Array.isArray(rateLimits.model_scoped) ? rateLimits.model_scoped : [];
+  for (const entry of scoped) {
+    const e = asRecord(entry);
+    if (!e || typeof e.utilization !== "number" || typeof e.display_name !== "string") continue;
+    const token = e.display_name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const resetsAt = isoFromString(typeof e.resets_at === "string" ? e.resets_at : null);
+    windows.push({
+      id: "seven_day_" + token,
+      kind: "weekly",
+      label: "Weekly · " + e.display_name,
+      windowDurationMins: WEEK_MINS,
+      usedPercent: clampPercent(e.utilization),
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  const spendPercent = claudeSpendPercent(rateLimits);
+  if (spendPercent !== undefined) {
+    windows.push({
+      id: "monthly_spend",
+      kind: "monthly",
+      label: "Monthly spend",
+      usedPercent: spendPercent,
+    });
+  }
+  return { windows: sortUsageWindows(windows) };
+}
+
+function percentFromAmounts(
+  used: number | null | undefined,
+  limit: number | null | undefined,
+): number | undefined {
+  if (
+    typeof used !== "number" ||
+    typeof limit !== "number" ||
+    !Number.isFinite(used) ||
+    !Number.isFinite(limit) ||
+    used < 0 ||
+    limit <= 0
+  ) {
+    return undefined;
+  }
+  const percent = (used / limit) * 100;
+  return Number.isFinite(percent) ? clampPercent(percent) : undefined;
+}
+
+function claudeSpendPercent(rateLimits: Record<string, unknown>): number | undefined {
+  const spend = asRecord(rateLimits.spend);
+  const used = asRecord(spend?.used);
+  const limit = asRecord(spend?.limit);
+  if (
+    spend?.enabled === true &&
+    typeof used?.currency === "string" &&
+    used.currency.trim().length > 0 &&
+    used.currency === limit?.currency &&
+    used.exponent === limit?.exponent
+  ) {
+    const percent = percentFromAmounts(
+      typeof used.amount_minor === "number" ? used.amount_minor : null,
+      typeof limit?.amount_minor === "number" ? limit.amount_minor : null,
+    );
+    if (percent !== undefined) return percent;
+  }
+  const extra = asRecord(rateLimits.extra_usage);
+  if (extra?.is_enabled !== true) return undefined;
+  const percent =
+    percentFromAmounts(
+      typeof extra.used_credits === "number" ? extra.used_credits : null,
+      typeof extra.monthly_limit === "number" ? extra.monthly_limit : null,
+    ) ?? (typeof extra.utilization === "number" ? extra.utilization : undefined);
+  return typeof percent === "number" && Number.isFinite(percent) && percent >= 0
+    ? clampPercent(percent)
+    : undefined;
+}
+
+function parsePeriodBoundary(value: string | undefined): number {
+  if (
+    !value ||
+    value !== value.trim() ||
+    !/^(?:\d{4}|[+-]\d{6})-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?)(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(
+      value,
+    )
+  ) {
+    return Number.NaN;
+  }
+  const datePart = value.slice(0, value.indexOf("T"));
+  const month = Number(datePart.slice(-5, -3));
+  const day = Number(datePart.slice(-2));
+  const probe = new Date(datePart + "T00:00:00.000Z");
+  if (
+    !Number.isFinite(probe.getTime()) ||
+    probe.getUTCMonth() + 1 !== month ||
+    probe.getUTCDate() !== day
+  ) {
+    return Number.NaN;
+  }
+  return Date.parse(value);
+}
+
+/** Port of grokUsageResponseToLimits (cliproxyApi.ts). */
+export function grokUsageToWindows(response: unknown): UsageLimitWindow[] {
+  const root = asRecord(response);
+  const config = asRecord(root?.config);
+  const period = asRecord(config?.currentPeriod);
+  const periodTypeRaw = typeof period?.type === "string" ? period.type : "";
+  const periodType = periodTypeRaw.replace(/^USAGE_PERIOD_TYPE_/, "");
+  const kind = periodType === "WEEKLY" ? "weekly" : periodType === "MONTHLY" ? "monthly" : "other";
+  const start = typeof period?.start === "string" ? parsePeriodBoundary(period.start) : Number.NaN;
+  const end = typeof period?.end === "string" ? parsePeriodBoundary(period.end) : Number.NaN;
+  const windowDurationMins = Math.round((end - start) / 60000);
+  let usedPercent = typeof config?.creditUsagePercent === "number" ? config.creditUsagePercent : undefined;
+  if (usedPercent === undefined && (kind === "weekly" || kind === "monthly") && start < end) {
+    usedPercent = 0;
+  }
+  if (usedPercent === undefined || !Number.isFinite(usedPercent)) return [];
+  const resetsAt = typeof period?.end === "string" ? isoFromString(period.end) : undefined;
+  return [
+    {
+      id: "subscription",
+      kind,
+      label: kind === "weekly" ? "Weekly" : kind === "monthly" ? "Monthly" : "Subscription",
+      usedPercent: clampPercent(usedPercent),
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(windowDurationMins > 0 ? { windowDurationMins } : {}),
+    },
+  ];
+}
+
+export interface CliproxyAuthFile {
+  id: string;
+  authIndex: string;
+  provider: string;
+  email?: string;
+  disabled?: boolean;
+  chatgptAccountId?: string;
+  planType?: string;
+}
+
+export function parseCliproxyAuthFiles(payload: unknown): CliproxyAuthFile[] {
+  const root = asRecord(payload);
+  const files = Array.isArray(root?.files) ? root.files : [];
+  const out: CliproxyAuthFile[] = [];
+  for (const f of files) {
+    const r = asRecord(f);
+    if (!r || typeof r.id !== "string" || typeof r.auth_index !== "string") continue;
+    const idToken = asRecord(r.id_token);
+    out.push({
+      id: r.id,
+      authIndex: r.auth_index,
+      provider: typeof r.provider === "string" ? r.provider : "",
+      ...(typeof r.email === "string" && r.email ? { email: r.email } : {}),
+      ...(r.disabled === true ? { disabled: true } : {}),
+      ...(typeof idToken?.chatgpt_account_id === "string" && idToken.chatgpt_account_id.trim()
+        ? { chatgptAccountId: idToken.chatgpt_account_id.trim() }
+        : {}),
+      ...(typeof idToken?.plan_type === "string"
+        ? { planType: idToken.plan_type }
+        : typeof idToken?.chatgpt_plan_type === "string"
+          ? { planType: idToken.chatgpt_plan_type }
+          : {}),
+    });
+  }
+  return out;
+}
+
+/** Hub management URL (cliproxyApi management): strip management.html panel suffix. */
+export function cliproxyManagementUrl(baseUrl: string, path: string): string {
+  const base = baseUrl.trim();
+  const stripped = base.replace(/(\/management\.html)?\/?$/i, "/");
+  return stripped + "v0/management/" + path;
+}
+
+export interface HttpQuotaAccountParsed {
+  id: string;
+  label: string;
+  windows: UsageLimitWindow[];
+}
+
+export function parseHttpQuotaResponse(payload: unknown): HttpQuotaAccountParsed[] | null {
+  const root = asRecord(payload);
+  if (!root || root.version !== 1 || !Array.isArray(root.accounts)) return null;
+  const out: HttpQuotaAccountParsed[] = [];
+  for (const a of root.accounts) {
+    const r = asRecord(a);
+    if (!r || typeof r.id !== "string" || !r.id.trim() || typeof r.label !== "string") continue;
+    const windows: UsageLimitWindow[] = [];
+    const rawWindows = Array.isArray(r.windows) ? r.windows : [];
+    for (const w of rawWindows) {
+      const wr = asRecord(w);
+      if (!wr || typeof wr.id !== "string" || typeof wr.usedPercent !== "number") continue;
+      windows.push({
+        id: wr.id,
+        kind: typeof wr.kind === "string" ? wr.kind : "other",
+        label: typeof wr.label === "string" ? wr.label : wr.id,
+        usedPercent: clampPercent(wr.usedPercent),
+        ...(typeof wr.resetsAt === "string" && wr.resetsAt ? { resetsAt: wr.resetsAt } : {}),
+      });
+    }
+    out.push({ id: r.id.trim(), label: r.label, windows: sortUsageWindows(windows) });
+  }
+  return out;
+}
+
+async function curlJsonRequest(input: {
+  url: string;
+  key: string;
+  keyHeader: string;
+  body?: string;
+  timeoutMs?: number;
+}): Promise<unknown> {
+  const q = (s: string) => "'" + s.replace(/'/g, "'\''") + "'";
+  const timeoutSec = Math.max(1, Math.round((input.timeoutMs ?? 15000) / 1000));
+  let script = "export USAGE_KEY=" + q(input.key) + "; ";
+  if (input.body !== undefined) script += "export USAGE_BODY=" + q(input.body) + "; ";
+  script +=
+    "curl -fsSL --max-time " + String(timeoutSec) +
+    (input.body !== undefined ? " -X POST" : "") +
+    ' -H "' + input.keyHeader + ': $USAGE_KEY"' +
+    (input.body !== undefined ? ' -d "$USAGE_BODY"' : "") +
+    " " + q(input.url) + "; true";
+  const out = await runQuiet("/bin/zsh", ["-c", script], (input.timeoutMs ?? 15000) + 5000);
+  if (!out) throw new Error("request failed");
+  return JSON.parse(out) as unknown;
+}
+
+const HUB_READABLE_PROVIDERS = new Set(["codex", "claude", "xai"]);
+
+function hubFailureAccount(
+  file: CliproxyAuthFile,
+  driver: string,
+  checkedAt: string,
+  message: string,
+): UsageLimitAccount {
+  return {
+    id: file.id,
+    driver,
+    ...(file.email ? { email: file.email } : {}),
+    ...(file.chatgptAccountId ? { workspaceId: file.chatgptAccountId } : {}),
+    windows: [],
+    unavailable: { reason: "probeFailed", message },
+  };
+}
+
+/**
+ * Fetches one usage limit source (original UsageLimitSources.readSource):
+ * HTTP quota v1 endpoint, or CLIProxyAPI hub management (auth files +
+ * per-account hub api-call reads for codex/claude/grok).
+ */
+export async function fetchUsageLimitSource(input: {
+  id: string;
+  kind: "cliproxy" | "http";
+  url: string;
+  key: string;
+}): Promise<UsageLimitSourceFetch> {
+  const checkedAt = new Date(Date.now()).toISOString();
+  const base = { sourceId: input.id, checkedAt, accounts: [] as UsageLimitAccount[] };
+  try {
+    if (input.kind === "http") {
+      const payload = await curlJsonRequest({
+        url: input.url,
+        key: input.key,
+        keyHeader: "Authorization: Bearer",
+      });
+      const parsed = parseHttpQuotaResponse(payload);
+      if (!parsed) throw new Error("bad payload");
+      return {
+        ...base,
+        accounts: parsed.map((a) => ({ id: a.id, driver: "", plan: a.label, windows: a.windows })),
+      };
+    }
+    const authPayload = await curlJsonRequest({
+      url: cliproxyManagementUrl(input.url, "auth-files"),
+      key: input.key,
+      keyHeader: "Authorization: Bearer",
+    });
+    const files = parseCliproxyAuthFiles(authPayload);
+    const accounts: UsageLimitAccount[] = [];
+    for (const file of files) {
+      if (file.disabled || !HUB_READABLE_PROVIDERS.has(file.provider)) continue;
+      const driver = file.provider === "codex" ? "codex" : file.provider === "claude" ? "claudeAgent" : "grok";
+      const header =
+        file.provider === "codex"
+          ? {
+              Authorization: "Bearer $TOKEN$",
+              "Content-Type": "application/json",
+              "OpenAI-Beta": "codex-1",
+              Originator: "Codex Desktop",
+              ...(file.chatgptAccountId ? { "Chatgpt-Account-Id": file.chatgptAccountId } : {}),
+            }
+          : file.provider === "claude"
+            ? {
+                Authorization: "Bearer $TOKEN$",
+                "anthropic-beta": "oauth-2025-04-20",
+                "User-Agent": "claude-code/2.1.273",
+              }
+            : {
+                Authorization: "Bearer $TOKEN$",
+                "x-xai-token-auth": "xai-grok-cli",
+                "x-grok-client-version": "1.0.77",
+                "User-Agent": "grok-cli/1.0.77",
+              };
+      const apiCall = async (url: string): Promise<unknown> => {
+        const raw = await curlJsonRequest({
+          url: cliproxyManagementUrl(input.url, "api-call"),
+          key: input.key,
+          keyHeader: "Authorization: Bearer",
+          body: JSON.stringify({ auth_index: file.authIndex, method: "GET", url, header }),
+        });
+        const r = asRecord(raw);
+        const status = typeof r?.status_code === "number" ? r.status_code : 0;
+        if (status < 200 || status >= 300) {
+          throw new Error("The provider refused the hub request (HTTP " + String(status) + ").");
+        }
+        return JSON.parse(typeof r?.body === "string" ? r.body : "") as unknown;
+      };
+      try {
+        if (file.provider === "codex") {
+          const usage = asRecord(await apiCall("https://chatgpt.com/backend-api/wham/usage"));
+          let credits: { availableCount: number; nextExpiresAt?: string } | undefined;
+          try {
+            const list = asRecord(
+              await apiCall("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"),
+            );
+            const nowMs = Date.now();
+            const available = (Array.isArray(list?.credits) ? list.credits : [])
+              .map((c) => asRecord(c))
+              .filter(
+                (c): c is Record<string, unknown> =>
+                  !!c &&
+                  c.reset_type === "codex_rate_limits" &&
+                  c.status === "available" &&
+                  typeof c.expires_at === "string" &&
+                  Date.parse(c.expires_at) > nowMs,
+              )
+              .sort(
+                (a, b) =>
+                  Date.parse(String(a.expires_at)) - Date.parse(String(b.expires_at)),
+              );
+            const next = available[0];
+            credits = {
+              availableCount: available.length,
+              ...(next && typeof next.expires_at === "string"
+                ? { nextExpiresAt: isoFromString(next.expires_at) }
+                : {}),
+            };
+          } catch {
+            credits = undefined;
+          }
+          const planType =
+            (typeof usage?.plan_type === "string" ? usage.plan_type : null) ?? file.planType;
+          const toWindow = (w: unknown): CodexWindowInput | null => {
+            const wr = asRecord(w);
+            if (!wr || typeof wr.used_percent !== "number") return null;
+            return {
+              usedPercent: wr.used_percent,
+              resetsAt: typeof wr.reset_at === "number" ? wr.reset_at : null,
+              ...(typeof wr.limit_window_seconds === "number"
+                ? { windowDurationMins: wr.limit_window_seconds / 60 }
+                : {}),
+            };
+          };
+          const rateLimit = asRecord(usage?.rate_limit);
+          accounts.push({
+            id: file.id,
+            driver,
+            ...(file.email ? { email: file.email } : {}),
+            ...(file.chatgptAccountId ? { workspaceId: file.chatgptAccountId } : {}),
+            plan: codexPlanLabel(planType),
+            windows: codexRateLimitsToWindows({
+              planType,
+              primary: toWindow(rateLimit?.primary_window),
+              secondary: toWindow(rateLimit?.secondary_window),
+            }),
+            ...(credits ? { resetCredits: credits } : {}),
+          });
+        } else if (file.provider === "claude") {
+          const payload = await apiCall("https://api.anthropic.com/api/oauth/usage");
+          const parsed = claudeHubUsageToWindows(payload);
+          accounts.push({
+            id: file.id,
+            driver,
+            ...(file.email ? { email: file.email } : {}),
+            ...(file.chatgptAccountId ? { workspaceId: file.chatgptAccountId } : {}),
+            plan: "Claude Subscription",
+            windows: parsed.windows,
+            ...(parsed.unavailable ? { unavailable: parsed.unavailable } : {}),
+          });
+        } else {
+          const payload = await apiCall("https://cli-chat-proxy.grok.com/v1/billing?format=credits");
+          accounts.push({
+            id: file.id,
+            driver,
+            ...(file.email ? { email: file.email } : {}),
+            ...(file.chatgptAccountId ? { workspaceId: file.chatgptAccountId } : {}),
+            windows: grokUsageToWindows(payload),
+          });
+        }
+      } catch (e) {
+        accounts.push(
+          hubFailureAccount(
+            file,
+            driver,
+            checkedAt,
+            e instanceof Error ? e.message : "The hub could not read this account's usage.",
+          ),
+        );
+      }
+      try {
+        const modelsPayload = await curlJsonRequest({
+          url: cliproxyManagementUrl(
+            input.url,
+            "auth-files/models?name=" + encodeURIComponent(file.id),
+          ),
+          key: input.key,
+          keyHeader: "Authorization: Bearer",
+          timeoutMs: 2000,
+        });
+        const mr = asRecord(modelsPayload);
+        const models = (Array.isArray(mr?.models) ? mr.models : [])
+          .flatMap((m) => {
+            const r = asRecord(m);
+            return r && typeof r.id === "string" && r.id.trim() ? [r.id.trim()] : [];
+          });
+        if (models.length) {
+          const acc = accounts[accounts.length - 1];
+          if (acc && acc.id === file.id) acc.models = models;
+        }
+      } catch {}
+    }
+    return { ...base, accounts };
+  } catch {
+    return { ...base, error: "request failed" };
+  }
+}
+
 export type ProviderStatusKey = "disabled" | "error" | "neutral" | "ready" | "warning";
 
 /**
@@ -964,6 +2558,90 @@ function waitPiAgentEnd(session: PiSession, ms: number): Promise<void> {
   });
 }
 
+/** Pure: pi prompt payload (message + images) for prompt/steer records. */
+export function piPromptPayload(
+  text: string,
+  atts: AttachmentInput[],
+): { message: string; images: { type: string; data: string; mimeType: string }[] } {
+  let message = text;
+  const images: { type: string; data: string; mimeType: string }[] = [];
+  for (const a of atts) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
+      images.push({
+        type: "image",
+        data: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1),
+        mimeType: mime,
+      });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n… (truncated)"
+          : a.textContent;
+      message += "\n\n[Attached file: " + a.name + "]\n" + content;
+    }
+  }
+  return { message, images };
+}
+
+const piPermPending = new Map<string, (reply: PermissionReply) => void>();
+
+/** Pi extension_ui_request handling (original PiAdapter extension UI):
+ * confirm maps to the permission flow (extension_ui_response confirmed),
+ * input/select/editor are answered cancelled (no NSH user-input surface),
+ * notify/setStatus/setWidget/setTitle are ignored. */
+function handlePiExtensionUi(
+  session: PiSession,
+  threadKey: string,
+  handlers: StreamHandlers,
+  ev: JsonRecord,
+): void {
+  const method = typeof ev.method === "string" ? ev.method : "";
+  const extId = typeof ev.id === "string" ? ev.id : null;
+  if (!extId) return;
+  if (method === "confirm") {
+    const title = typeof ev.title === "string" && ev.title ? ev.title : "Confirm";
+    const message = typeof ev.message === "string" ? ev.message : "";
+    if (!handlers.onPermission) {
+      piSend(session, { type: "extension_ui_response", id: extId, confirmed: false });
+      return;
+    }
+    piPermPending.set(extId, (reply) => {
+      piSend(session, {
+        type: "extension_ui_response",
+        id: extId,
+        confirmed: reply !== "reject",
+      });
+    });
+    handlers.onPermission({
+      id: extId,
+      sessionID: "pi:" + threadKey,
+      permission: title,
+      patterns: message ? [message] : [],
+    });
+    return;
+  }
+  if (method === "input" || method === "select" || method === "editor") {
+    piSend(session, { type: "extension_ui_response", id: extId, cancelled: true });
+  }
+}
+
+/** Steer the running pi turn (original steerTurn: prompt record with
+ * streamingBehavior "steer"). False when no live pi session. */
+export function steerPi(threadKey: string, text: string, atts: AttachmentInput[] = []): boolean {
+  const session = piSessions.get(threadKey);
+  if (!session || session.dead) return false;
+  const payload = piPromptPayload(text, atts);
+  piSend(session, {
+    type: "prompt",
+    message: payload.message,
+    streamingBehavior: "steer",
+    ...(payload.images.length ? { images: payload.images } : {}),
+  });
+  return true;
+}
+
 async function piPromptStreaming(
   threadKey: string,
   text: string,
@@ -993,35 +2671,7 @@ async function piPromptStreaming(
       level: piEffort,
     }).catch(() => {});
   }
-  const atts = opts.attachments ?? [];
-  const bareCmd = atts.length === 0 ? parseSlashCommand(text) : null;
-  if (bareCmd?.name === "compact") {
-    await piRequest(session, {
-      type: "compact",
-      ...(bareCmd.args ? { customInstructions: bareCmd.args } : {}),
-    }).catch(() => {});
-    await waitPiAgentEnd(session, 30000).catch(() => {});
-    return t("Conversation compacted");
-  }
-  let message = text;
-  const images: { type: string; data: string; mimeType: string }[] = [];
-  for (const a of atts) {
-    if (a.size > MAX_ATTACHMENT_BYTES) continue;
-    const mime = (a.mime || "").toLowerCase();
-    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
-      images.push({
-        type: "image",
-        data: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1),
-        mimeType: mime,
-      });
-    } else if (a.textContent) {
-      const content =
-        a.textContent.length > 200_000
-          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
-          : a.textContent;
-      message += `\n\n[Attached file: ${a.name}]\n${content}`;
-    }
-  }
+  const { message, images } = piPromptPayload(text, opts.attachments ?? []);
   const segments: string[] = [];
   let curText = "";
   let curThink = "";
@@ -1087,6 +2737,10 @@ async function piPromptStreaming(
         case "tool_execution_end": {
           const part = piToolPartFromEvent(ev);
           if (part) handlers.onTool(part);
+          break;
+        }
+        case "extension_ui_request": {
+          handlePiExtensionUi(session, threadKey, handlers, ev);
           break;
         }
         case "agent_end": {
@@ -1667,6 +3321,7 @@ interface AcpSession {
   modelConfigId: string | null;
   modeConfigId: string | null;
   configOptions: JsonRecord[];
+  authMethods: { id: string; name: string; type?: string }[];
   activeTurn: AcpActiveTurn | null;
   onUpdate: ((update: JsonRecord) => void) | null;
 }
@@ -1840,6 +3495,7 @@ async function ensureAcpSession(
     modelConfigId: null,
     modeConfigId: null,
     configOptions: [],
+    authMethods: [],
     activeTurn: null,
     onUpdate: null,
   };
@@ -1906,6 +3562,18 @@ async function ensureAcpSession(
   const promptCaps = asRecord(asRecord(initResult?.agentCapabilities)?.promptCapabilities);
   session.imageCapable = promptCaps?.image !== false;
   const authMethods = Array.isArray(initResult?.authMethods) ? initResult.authMethods : [];
+  session.authMethods = authMethods.flatMap((m) => {
+    const rec = asRecord(m);
+    return rec && typeof rec.id === "string"
+      ? [
+          {
+            id: rec.id,
+            name: typeof rec.name === "string" && rec.name ? rec.name : rec.id,
+            ...(typeof rec.type === "string" ? { type: rec.type } : {}),
+          },
+        ]
+      : [];
+  });
   const doNewSession = async (): Promise<unknown> => {
     try {
       return await acpRequest(session, "session/new", { cwd, mcpServers: [] });
@@ -2084,6 +3752,57 @@ async function acpPromptStreaming(
   }
 }
 
+/** One-shot ACP authenticate for the settings Account row: ensures a
+ * throwaway ACP session (which itself auto-authenticates agent/env_var
+ * methods on session/new), then explicitly authenticates the chosen
+ * or first agent-managed method and disposes the session. Browser and
+ * terminal elicitation flows are not driven here; their failure
+ * surfaces as the returned message. */
+export async function acpAuthenticateOnce(opts: {
+  providerID: string;
+  instance?: ProviderInstanceOptions | null;
+  workspace?: string;
+  env?: EnvironmentRecord;
+  methodId?: string;
+}): Promise<{ ok: boolean; message: string; methods: { id: string; name: string; type?: string }[] }> {
+  const threadKey = "auth-once:" + opts.providerID;
+  try {
+    const session = await ensureAcpSession(threadKey, opts.providerID, {
+      workspace: opts.workspace,
+      env: opts.env,
+      providerInstance: opts.instance ?? null,
+    });
+    const methods = session.authMethods;
+    const method = opts.methodId
+      ? methods.find((m) => m.id === opts.methodId)
+      : (methods.find((m) => m.type === undefined || m.type === "agent" || m.type === "env_var") ??
+        methods[0]);
+    if (!method) {
+      return {
+        ok: false,
+        message: t("No in-app sign-in advertised. Follow the provider's docs to finish setup."),
+        methods,
+      };
+    }
+    await acpRequest(session, "authenticate", { methodId: method.id });
+    return { ok: true, message: "", methods };
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : String(e),
+      methods: [],
+    };
+  } finally {
+    const s = acpSessions.get(threadKey);
+    if (s) {
+      try {
+        s.child.kill();
+      } catch {}
+      acpSessions.delete(threadKey);
+    }
+  }
+}
+
 function stopAcpSession(threadKey: string): boolean {
   const session = acpSessions.get(threadKey);
   if (!session || session.dead || !session.sessionId) return false;
@@ -2166,14 +3885,18 @@ export function parseCodexModelList(payload: unknown): { id: string; label: stri
 
 /** Static Codex fallback when app-server model/list is unavailable. */
 export const CODEX_STATIC_MODELS = [
-  { id: "gpt-5-codex", label: "GPT-5 Codex" },
-  { id: "gpt-5", label: "GPT-5" },
+  { id: "gpt-6.3-astra", label: "gpt-6.3-astra" },
+  { id: "gpt-6-astra", label: "gpt-6-astra" },
+  { id: "gpt-5.6-sol", label: "gpt-5.6-sol" },
+  { id: "gpt-5.6-terra", label: "gpt-5.6-terra" },
+  { id: "gpt-5.4", label: "gpt-5.4" },
 ];
 
 interface CodexSession {
   child: ReturnType<typeof spawn>;
   pending: Map<string | number, AcpPendingRequest>;
   threadId: string | null;
+  activeTurnId: string | null;
   dead: boolean;
   specKey: string;
   activeTurn: AcpActiveTurn | null;
@@ -2370,6 +4093,7 @@ async function ensureCodexSession(
     child,
     pending: new Map(),
     threadId: null,
+    activeTurnId: null,
     dead: false,
     specKey,
     activeTurn: null,
@@ -2455,6 +4179,48 @@ async function ensureCodexSession(
   return session;
 }
 
+/** Pure: codex turn input items (text + images, file attachments inlined). */
+export function buildCodexInput(text: string, atts: AttachmentInput[]): JsonRecord[] {
+  let promptText = text;
+  const input: JsonRecord[] = [];
+  for (const a of atts) {
+    if (a.size > MAX_ATTACHMENT_BYTES) continue;
+    const mime = (a.mime || "").toLowerCase();
+    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
+      input.push({ type: "image", url: a.dataUrl });
+    } else if (a.textContent) {
+      const content =
+        a.textContent.length > 200_000
+          ? a.textContent.slice(0, 200_000) + "\n… (truncated)"
+          : a.textContent;
+      promptText += "\n\n[Attached file: " + a.name + "]\n" + content;
+    }
+  }
+  input.unshift({ type: "text", text: promptText });
+  return input;
+}
+
+/** Steer the running codex turn (app-server turn/steer with the active
+ * turn id precondition). False when no live turn is steerable. */
+export async function steerCodex(
+  threadKey: string,
+  text: string,
+  atts: AttachmentInput[] = [],
+): Promise<boolean> {
+  const session = codexSessions.get(threadKey);
+  if (!session || session.dead || !session.threadId || !session.activeTurnId) return false;
+  try {
+    await codexRequest(session, "turn/steer", {
+      threadId: session.threadId,
+      expectedTurnId: session.activeTurnId,
+      input: buildCodexInput(text, atts),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function codexPromptStreaming(
   threadKey: string,
   text: string,
@@ -2478,22 +4244,7 @@ async function codexPromptStreaming(
     session.onNotification = null;
     return t("Conversation compacted");
   }
-  let promptText = text;
-  const input: JsonRecord[] = [];
-  for (const a of opts.attachments ?? []) {
-    if (a.size > MAX_ATTACHMENT_BYTES) continue;
-    const mime = (a.mime || "").toLowerCase();
-    if (IMAGE_MIMES.has(mime) && a.dataUrl) {
-      input.push({ type: "image", url: a.dataUrl });
-    } else if (a.textContent) {
-      const content =
-        a.textContent.length > 200_000
-          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
-          : a.textContent;
-      promptText += `\n\n[Attached file: ${a.name}]\n${content}`;
-    }
-  }
-  input.unshift({ type: "text", text: promptText });
+  const input = buildCodexInput(text, opts.attachments ?? []);
   const segments = new Map<string, string>();
   let thought = "";
   const joinedText = () => [...segments.values()].join("\n");
@@ -2560,6 +4311,11 @@ async function codexPromptStreaming(
           finish(new Error(message));
           break;
         }
+        case "turn/started": {
+          const t = asRecord(params.turn);
+          if (typeof t?.id === "string") session.activeTurnId = t.id;
+          break;
+        }
         case "turn/completed": {
           const turn = asRecord(params.turn);
           const status = typeof turn?.status === "string" ? turn.status : "";
@@ -2588,12 +4344,13 @@ async function codexPromptStreaming(
       sandboxPolicy: policy.sandboxPolicy,
       ...(model && model !== "default" ? { model } : {}),
       ...(effort && effort !== "default" ? { effort } : {}),
-    }, timeoutMs).catch((e) => {
+    }, timeoutMs).then((res) => { const t = asRecord(asRecord(res)?.turn); if (typeof t?.id === "string") session.activeTurnId = t.id; }).catch((e) => {
       // turn/completed may still land; only fail if nothing streamed.
       if (!settled) finish(e instanceof Error ? e : new Error(String(e)));
     });
   }).finally(() => {
     session.activeTurn = null;
+    session.activeTurnId = null;
   });
   return result;
 }
@@ -2865,19 +4622,11 @@ function handleClaudeControlRequest(
   });
 }
 
-async function claudePromptStreaming(
-  threadKey: string,
-  text: string,
-  handlers: StreamHandlers,
-  opts: StreamOptions,
-): Promise<string> {
-  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
-  const session = await ensureClaudeSession(threadKey, opts);
-  const mode = opts.permissionMode ?? "supervised";
-  const cancelled = () => stopRequested.has(threadKey);
+/** Pure: claude user content blocks (text + base64 images, files inlined). */
+export function buildClaudeContent(text: string, atts: AttachmentInput[]): JsonRecord[] {
   let promptText = text;
   const content: JsonRecord[] = [];
-  for (const a of opts.attachments ?? []) {
+  for (const a of atts) {
     if (a.size > MAX_ATTACHMENT_BYTES) continue;
     const mime = (a.mime || "").toLowerCase();
     if (IMAGE_MIMES.has(mime) && a.dataUrl) {
@@ -2892,12 +4641,39 @@ async function claudePromptStreaming(
     } else if (a.textContent) {
       const inner =
         a.textContent.length > 200_000
-          ? a.textContent.slice(0, 200_000) + "\n\u2026 (truncated)"
+          ? a.textContent.slice(0, 200_000) + "\n… (truncated)"
           : a.textContent;
-      promptText += `\n\n[Attached file: ${a.name}]\n${inner}`;
+      promptText += "\n\n[Attached file: " + a.name + "]\n" + inner;
     }
   }
   content.unshift({ type: "text", text: promptText });
+  return content;
+}
+
+/** Steer the running claude turn by writing a user record to the
+ * stream-json stdin (the CLI queues it into the active turn). False
+ * when no claude turn is active on this thread. */
+export function steerClaude(threadKey: string, text: string, atts: AttachmentInput[] = []): boolean {
+  const session = claudeSessions.get(threadKey);
+  if (!session || session.dead || !session.activeTurn) return false;
+  claudeSend(session, {
+    type: "user",
+    message: { role: "user", content: buildClaudeContent(text, atts) },
+  });
+  return true;
+}
+
+async function claudePromptStreaming(
+  threadKey: string,
+  text: string,
+  handlers: StreamHandlers,
+  opts: StreamOptions,
+): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? 10 * 60 * 1000;
+  const session = await ensureClaudeSession(threadKey, opts);
+  const mode = opts.permissionMode ?? "supervised";
+  const cancelled = () => stopRequested.has(threadKey);
+  const content = buildClaudeContent(text, opts.attachments ?? []);
   const segments = new Map<string, string>();
   const deltaMessages = new Set<string>();
   const toolNames = new Map<string, string>();
@@ -3258,6 +5034,10 @@ async function runGitQuiet(args: string[], cwd: string): Promise<string | null> 
   } catch {
     return null;
   }
+}
+
+export async function probeCurrentBranch(cwdRaw: string): Promise<string | null> {
+  return (await gitStatusSummary(cwdRaw))?.branch ?? null;
 }
 
 export async function gitStatusSummary(cwdRaw: string): Promise<GitStatusSummary | null> {
@@ -3725,22 +5505,22 @@ export async function removeGitWorktree(
 // OpenCode ~/.config/opencode/opencode.json "mcp" (NSH addition: it is
 // the config the opencode serve actually reads). The original copies
 // found servers into its own registry and never edits agent files;
-// NSH has no registry, so edits write back to the source file
-// (JSON files are re-serialized; TOML sections are replaced textually).
+// NSH likewise only reads: imports copy into the NSH registry.
 
 export type McpTransport =
   | {
       type: "stdio";
       command: string;
       args: string[];
-      env: { name: string; value: string }[];
+      env: { name: string; value: string; sensitive?: boolean }[];
       envPassthrough?: string[];
     }
   | {
       type: "http";
       url: string;
-      headers: { name: string; value: string }[];
+      headers: { name: string; value: string; sensitive?: boolean }[];
       bearerEnvVar?: string;
+      envHttpHeaders?: { name: string; value: string }[];
     }
   | { type: "unsupported"; kind: string };
 
@@ -3750,6 +5530,7 @@ export interface McpServerEntry {
   name: string;
   project?: string;
   disabled: boolean;
+  dropped?: string[];
   transport: McpTransport;
 }
 
@@ -3762,37 +5543,117 @@ export interface McpSourceDef {
   kind: McpSourceKind;
 }
 
-export function mcpSourceDefs(home: string): McpSourceDef[] {
+export interface McpEnvDirs {
+  claudeDir?: string;
+  codexHome?: string;
+  cursorDir?: string;
+  fxHome?: string;
+}
+
+/** Agent config-dir env overrides from the login shell (original
+ * configFiles(): CLAUDE_CONFIG_DIR / CODEX_HOME / CURSOR_CONFIG_DIR /
+ * FX_HOME, each falling back to the home-relative default). */
+async function resolveMcpEnvDirs(): Promise<McpEnvDirs> {
+  const out = await runQuiet(
+    "/bin/zsh",
+    [
+      "-lc",
+      "printf 'CLAUDE_CONFIG_DIR=%s\\n' \"$CLAUDE_CONFIG_DIR\"; printf 'CODEX_HOME=%s\\n' \"$CODEX_HOME\"; printf 'CURSOR_CONFIG_DIR=%s\\n' \"$CURSOR_CONFIG_DIR\"; printf 'FX_HOME=%s\\n' \"$FX_HOME\"; true",
+    ],
+    8000,
+  );
+  const get = (k: string) =>
+    out?.split("\n").find((l) => l.startsWith(k + "="))?.slice(k.length + 1).trim();
+  return {
+    claudeDir: get("CLAUDE_CONFIG_DIR") || undefined,
+    codexHome: get("CODEX_HOME") || undefined,
+    cursorDir: get("CURSOR_CONFIG_DIR") || undefined,
+    fxHome: get("FX_HOME") || undefined,
+  };
+}
+
+export function mcpSourceDefs(home: string, dirs: McpEnvDirs = {}): McpSourceDef[] {
   return [
-    { id: "claudeAgent", label: "Claude", path: `${home}/.claude.json`, kind: "claude" },
-    { id: "codex", label: "Codex", path: `${home}/.codex/config.toml`, kind: "codex" },
-    { id: "cursor", label: "Grok Build", path: `${home}/.cursor/mcp.json`, kind: "json" },
-    { id: "kiro", label: "Kiro", path: `${home}/.kiro/settings/mcp.json`, kind: "json" },
+    {
+      id: "claudeAgent",
+      label: "Claude",
+      path: dirs.claudeDir ? dirs.claudeDir + "/.claude.json" : home + "/.claude.json",
+      kind: "claude",
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      path: dirs.codexHome ? dirs.codexHome + "/config.toml" : home + "/.codex/config.toml",
+      kind: "codex",
+    },
+    {
+      id: "cursor",
+      label: "Grok Build",
+      path: dirs.cursorDir ? dirs.cursorDir + "/mcp.json" : home + "/.cursor/mcp.json",
+      kind: "json",
+    },
+    { id: "kiro", label: "Kiro", path: home + "/.kiro/settings/mcp.json", kind: "json" },
     {
       id: "antigravity",
       label: "Antigravity",
-      path: `${home}/.gemini/antigravity/mcp_config.json`,
+      path: home + "/.gemini/antigravity/mcp_config.json",
       kind: "json",
     },
-    { id: "fx", label: "fx", path: `${home}/.fx/mcp.json`, kind: "json" },
+    {
+      id: "fx",
+      label: "fx",
+      path: dirs.fxHome ? dirs.fxHome + "/mcp.json" : home + "/.fx/mcp.json",
+      kind: "json",
+    },
     {
       id: "opencode",
       label: "OpenCode",
-      path: `${home}/.config/opencode/opencode.json`,
+      path: home + "/.config/opencode/opencode.json",
       kind: "opencode",
     },
   ];
 }
 
+const MCP_REFERENCE = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+const JSON_ENTRY_KEYS = new Set([
+  "type",
+  "command",
+  "args",
+  "env",
+  "url",
+  "serverUrl",
+  "httpUrl",
+  "headers",
+  "disabled",
+  "enabled",
+]);
+const CODEX_ENTRY_KEYS = new Set([
+  "command",
+  "args",
+  "env",
+  "env_vars",
+  "url",
+  "bearer_token_env_var",
+  "http_headers",
+  "env_http_headers",
+  "enabled",
+]);
+
+/** Written values stay blank for the user to enter again; a plain
+ * reference comes along (original AgentMcpServers.variables). */
 function mcpVars(
   record: unknown,
-): { name: string; value: string }[] {
+): { name: string; value: string; sensitive: boolean }[] {
   const r = asRecord(record);
   if (!r) return [];
-  return Object.entries(r).map(([name, value]) => ({
-    name,
-    value: typeof value === "string" ? value : String(value ?? ""),
-  }));
+  return Object.entries(r).flatMap(
+    ([name, value]): { name: string; value: string; sensitive: boolean }[] => {
+    if (typeof value !== "string") return [];
+    return MCP_REFERENCE.test(value)
+      ? [{ name, value, sensitive: false }]
+      : [{ name, value: "", sensitive: true }];
+    },
+  );
 }
 
 function jsonMcpEntry(
@@ -3804,20 +5665,22 @@ function jsonMcpEntry(
 ): McpServerEntry | null {
   const e = asRecord(entry);
   if (!e) return null;
+  const dropped = Object.keys(e).filter((k) => !JSON_ENTRY_KEYS.has(k));
   const common = {
     sourceId,
     sourceLabel,
     name,
     ...(project !== undefined ? { project } : {}),
     disabled: e.disabled === true || e.enabled === false,
+    ...(dropped.length ? { dropped } : {}),
   };
-  const command = typeof e.command === "string" ? e.command : undefined;
-  if (command !== undefined) {
+  if (typeof e.command === "string") {
+    if (!e.command.trim()) return null;
     return {
       ...common,
       transport: {
         type: "stdio",
-        command,
+        command: e.command,
         args: Array.isArray(e.args)
           ? e.args.filter((a): a is string => typeof a === "string")
           : [],
@@ -3825,21 +5688,20 @@ function jsonMcpEntry(
       },
     };
   }
-  const url =
+  const urlRaw =
     (typeof e.url === "string" ? e.url : undefined) ??
     (typeof e.serverUrl === "string" ? e.serverUrl : undefined) ??
     (typeof e.httpUrl === "string" ? e.httpUrl : undefined);
-  if (url === undefined) return null;
+  if (urlRaw === undefined || !urlRaw.trim()) return null;
   if (e.type === "sse") {
     return { ...common, transport: { type: "unsupported", kind: "sse" } };
   }
   return {
     ...common,
-    transport: { type: "http", url, headers: mcpVars(e.headers) },
+    transport: { type: "http", url: urlRaw, headers: mcpVars(e.headers) },
   };
 }
 
-/** Strip // and block comments + trailing commas (JSONC tolerance for reading). */
 export function stripJsonComments(text: string): string {
   let out = "";
   let inStr = false;
@@ -4013,7 +5875,7 @@ export function parseCodexToml(
 ): McpServerEntry[] {
   interface Section {
     name: string;
-    kind: "main" | "env" | "http_headers";
+    kind: "main" | "env" | "http_headers" | "env_http_headers";
     lines: Record<string, string>;
   }
   const sections: Section[] = [];
@@ -4032,12 +5894,17 @@ export function parseCodexToml(
       flushPending();
       let name = header[2] ?? header[3] ?? "";
       try {
-        name = header[2] ? (JSON.parse(`"${name}"`) as string) : name.trim();
+        name = header[2] ? (JSON.parse("\"" + name + "\"") as string) : name.trim();
       } catch {}
       let kind: Section["kind"] = "main";
-      const suffix = /\.(env|http_headers)$/.exec(name);
+      const suffix = /\.(env_http_headers|env|http_headers)$/.exec(name);
       if (suffix) {
-        kind = suffix[1] === "env" ? "env" : "http_headers";
+        kind =
+          suffix[1] === "env"
+            ? "env"
+            : suffix[1] === "http_headers"
+              ? "http_headers"
+              : "env_http_headers";
         name = name.slice(0, name.length - suffix[0].length);
       }
       current = { name: name.trim(), kind, lines: {} };
@@ -4051,7 +5918,7 @@ export function parseCodexToml(
     }
     if (!current) continue;
     if (pendingKey) {
-      pendingValue += ` ${line}`;
+      pendingValue += " " + line;
       if (pendingValue.includes("]")) flushPending();
       continue;
     }
@@ -4066,8 +5933,14 @@ export function parseCodexToml(
   flushPending();
   const byName = new Map<string, McpServerEntry>();
   const envByName = new Map<string, { name: string; value: string }[]>();
-  const headersByName = new Map<string, { name: string; value: string }[]>();
+  const headersByName = new Map<string, { name: string; value: string; sensitive: boolean }[]>();
+  const envHttpHeadersByName = new Map<string, { name: string; value: string }[]>();
+  const subtableKeys = new Map<string, Set<string>>();
   for (const s of sections) {
+    if (s.kind !== "main") {
+      if (!subtableKeys.has(s.name)) subtableKeys.set(s.name, new Set());
+      subtableKeys.get(s.name)!.add(s.kind);
+    }
     if (s.kind === "env") {
       envByName.set(
         s.name,
@@ -4079,9 +5952,24 @@ export function parseCodexToml(
     } else if (s.kind === "http_headers") {
       headersByName.set(
         s.name,
+        Object.entries(s.lines).flatMap(
+          ([k, v]): { name: string; value: string; sensitive: boolean }[] => {
+          const val = tomlStringValue(v);
+          if (val === null) return [];
+          return MCP_REFERENCE.test(val)
+            ? [{ name: k, value: val, sensitive: false }]
+            : [{ name: k, value: "", sensitive: true }];
+          },
+        ),
+      );
+    } else if (s.kind === "env_http_headers") {
+      envHttpHeadersByName.set(
+        s.name,
         Object.entries(s.lines).flatMap(([k, v]) => {
           const val = tomlStringValue(v);
-          return val !== null ? [{ name: k, value: val }] : [];
+          return val !== null
+            ? [{ name: k, value: "$" + "{" + val + ":-}" }]
+            : [];
         }),
       );
     }
@@ -4089,15 +5977,30 @@ export function parseCodexToml(
   for (const s of sections) {
     if (s.kind !== "main" || byName.has(s.name)) continue;
     const disabled = s.lines.enabled?.trim() === "false";
-    const base = { sourceId, sourceLabel, name: s.name, disabled };
+    const dropped = [
+      ...new Set([
+        ...Object.keys(s.lines),
+        ...(subtableKeys.get(s.name) ?? []),
+      ]),
+    ].filter((k) => !CODEX_ENTRY_KEYS.has(k));
+    const base = {
+      sourceId,
+      sourceLabel,
+      name: s.name,
+      disabled,
+      ...(dropped.length ? { dropped } : {}),
+    };
     const command = s.lines.command ? tomlStringValue(s.lines.command) : null;
     if (command !== null && command !== undefined) {
-      const env: { name: string; value: string }[] = [];
+      if (!command.trim()) continue;
+      const env: { name: string; value: string; sensitive: boolean }[] = [];
       const passthrough: string[] = [];
       for (const e of envByName.get(s.name) ?? []) {
         const m = /^\$\{([A-Za-z_][A-Za-z0-9_]*):-\}$/.exec(e.value);
         if (m) passthrough.push(m[1]);
-        else env.push(e);
+        else if (MCP_REFERENCE.test(e.value))
+          env.push({ name: e.name, value: e.value, sensitive: false });
+        else env.push({ name: e.name, value: "", sensitive: true });
       }
       if (s.lines.env_vars) {
         for (const v of tomlStringArray(s.lines.env_vars)) passthrough.push(v);
@@ -4115,12 +6018,11 @@ export function parseCodexToml(
       continue;
     }
     const url = s.lines.url ? tomlStringValue(s.lines.url) : null;
-    if (url) {
+    if (url && url.trim()) {
       const bearer = s.lines.bearer_token_env_var
         ? tomlStringValue(s.lines.bearer_token_env_var)
         : null;
       const headers = [...(headersByName.get(s.name) ?? [])];
-      // A literal Authorization: Bearer ${VAR} written by hand stays a header.
       byName.set(s.name, {
         ...base,
         transport: {
@@ -4128,6 +6030,9 @@ export function parseCodexToml(
           url,
           headers,
           ...(bearer ? { bearerEnvVar: bearer } : {}),
+          ...(envHttpHeadersByName.get(s.name)?.length
+            ? { envHttpHeaders: envHttpHeadersByName.get(s.name) }
+            : {}),
         },
       });
     }
@@ -4279,7 +6184,8 @@ export async function discoverMcpServers(): Promise<{
   const entries: McpServerEntry[] = [];
   const errors: { sourceId: string; message: string }[] = [];
   if (!home) return { entries, errors: [{ sourceId: "fs", message: "No home directory" }] };
-  for (const def of mcpSourceDefs(home)) {
+  const envDirs = await resolveMcpEnvDirs();
+  for (const def of mcpSourceDefs(home, envDirs)) {
     let text: string;
     try {
       // ~/.claude.json needs the ${homeDir} read grant: an exact-file
@@ -4307,62 +6213,6 @@ export async function discoverMcpServers(): Promise<{
     }
   }
   return { entries, errors };
-}
-
-export async function saveMcpServer(entry: McpServerEntry): Promise<void> {
-  const home = safeHomedir();
-  if (!home) throw new Error("No home directory");
-  const def = mcpSourceDefs(home).find((d) => d.id === entry.sourceId);
-  if (!def) throw new Error(`Unknown MCP source ${entry.sourceId}`);
-  if (def.kind === "claude" && entry.project) {
-    throw new Error("Per-project Claude servers are read-only in NSH.");
-  }
-  let text: string | null = null;
-  try {
-    text = await readFile(def.path, "utf8");
-  } catch (e) {
-    if ((e as { code?: string }).code !== "ENOENT") throw e;
-  }
-  const next =
-    def.kind === "codex"
-      ? applyCodexTomlEdit(text ?? "", entry.name, entry)
-      : applyJsonMcpEdit(text, def.kind === "opencode" ? "opencode" : def.kind === "claude" ? "claude" : "json", entry.name, entry);
-  await writeFile(def.path, next);
-}
-
-export async function deleteMcpServer(
-  sourceId: string,
-  name: string,
-): Promise<void> {
-  const home = safeHomedir();
-  if (!home) throw new Error("No home directory");
-  const def = mcpSourceDefs(home).find((d) => d.id === sourceId);
-  if (!def) throw new Error(`Unknown MCP source ${sourceId}`);
-  let text: string;
-  try {
-    text = await readFile(def.path, "utf8");
-  } catch {
-    return;
-  }
-  const next =
-    def.kind === "codex"
-      ? applyCodexTomlEdit(text, name, null)
-      : applyJsonMcpEdit(text, def.kind === "opencode" ? "opencode" : def.kind === "claude" ? "claude" : "json", name, null);
-  await writeFile(def.path, next);
-}
-
-/** MCP probe: initialize (+ tools/list) over stdio or HTTP. Best-effort. */
-export async function probeMcpServer(
-  entry: McpServerEntry,
-): Promise<{ ok: boolean; detail: string }> {
-  const t = entry.transport;
-  try {
-    if (t.type === "stdio") return await probeMcpStdio(entry);
-    if (t.type === "http") return await probeMcpHttp(entry);
-    return { ok: false, detail: `Unsupported transport: ${t.kind}` };
-  } catch (e) {
-    return { ok: false, detail: errorText(e) };
-  }
 }
 
 function parseMcpToolsPayload(payload: unknown): string[] {
@@ -4599,28 +6449,94 @@ export function isMissedFixedTimeRun(
   );
 }
 
-export function describeSchedule(schedule: ScheduledTaskSchedule): string {
+/** Port of scheduleLabel (scheduledTasksSettings.logic.ts): interval in
+ * min/sec, once with formatted date-time, fixed-time Daily/Weekdays/named
+ * days in the timestampFormat setting's clock. Webhook unreachable in NSH. */
+export function describeSchedule(
+  schedule: ScheduledTaskSchedule,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+): string {
   if (schedule.type === "interval") {
-    const minutes = Math.round(
-      Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS) / 60000,
-    );
-    return minutes >= 120 && minutes % 60 === 0
-      ? t("Every %{n} hours", { n: String(minutes / 60) })
-      : t("Every %{n} minutes", { n: String(minutes) });
+    const minutes = schedule.everyMs / 60000;
+    return Number.isInteger(minutes)
+      ? t("Every %{minutes} min", { minutes: String(minutes) })
+      : t("Every %{seconds} sec", { seconds: String(Math.round(schedule.everyMs / 1000)) });
   }
   if (schedule.type === "once") {
-    return t("Once · %{when}", {
-      when: new Date(schedule.runAt).toLocaleString(),
+    return t("Once, %{when}", {
+      when: formatDateTimeTimestamp(Date.parse(schedule.runAt), timestampFormat),
     });
   }
-  const days = schedule.weekdays?.length
-    ? schedule.weekdays
-        .map((d: number) =>
-          new Date(2024, 0, d).toLocaleDateString(undefined, { weekday: "short" }),
-        )
-        .join(", ")
-    : t("Every day");
-  return t("%{days} at %{time}", { days, time: schedule.timeOfDay });
+  const weekdays = [...new Set(schedule.weekdays ?? [])]
+    .filter((day) => day >= 0 && day <= 6)
+    .sort((a, b) => a - b);
+  const time = formatTimeOfDay(schedule.timeOfDay, timestampFormat);
+  if (weekdays.length === 0 || weekdays.length === 7) {
+    return t("Daily at %{time}", { time });
+  }
+  if (weekdays.length === 5 && weekdays.every((day) => day >= 1 && day <= 5)) {
+    return t("Weekdays at %{time}", { time });
+  }
+  const days = weekdays
+    .map((day) =>
+      new Date(Date.UTC(2024, 0, 7 + day)).toLocaleDateString(undefined, {
+        weekday: "short",
+        timeZone: "UTC",
+      }),
+    )
+    .join(", ");
+  return t("%{days} at %{time}", { days, time });
+}
+
+/** Port of scheduledRelativeLabel: "in under a minute" / "in 5m" / past
+ * relative labels; null renders "Not scheduled". */
+export function scheduledNextRunLabel(
+  nextRunAt: number | null,
+  nowMs: number = Date.now(),
+): string {
+  if (!nextRunAt) return t("Not scheduled");
+  const diffMs = nextRunAt - nowMs;
+  if (diffMs <= 0) return formatRelativeElapsedLabel(nextRunAt, nowMs);
+  const minutes = Math.ceil(diffMs / 60000);
+  if (minutes < 2) return t("in under a minute");
+  if (minutes < 60) return t("in %{minutes}m", { minutes: String(minutes) });
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return t("in %{hours}h", { hours: String(hours) });
+  return t("in %{days}d", { days: String(Math.round(hours / 24)) });
+}
+
+const QUOTED_PATH_AT_END =
+  /(?:'((?:[^']|'\\'')+)'|"([a-zA-Z]:[^"]*|\\\\[^"]*)"|"((?:[^"\\]|\\[\s\S])+)")\s*$/;
+const SHELL_ESCAPE = /\\([\s'"\\()[\]{}<>|&;$\x60!*?#~^=])/g;
+const DOUBLE_QUOTED_ESCAPE = /\\(["\\$\x60])/g;
+
+function isWindowsAbsolutePath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith("\\\\");
+}
+function isPastedFolderPath(value: string): boolean {
+  return value.startsWith("/") || isWindowsAbsolutePath(value) || value.startsWith("~/");
+}
+
+/** Port of resolvePastedPath (packages/shared/src/path.ts): a full pasted
+ * path replaces the folder box instead of appending to existing text. */
+export function resolvePastedPath(previous: string, next: string): string {
+  const isTyping = next.startsWith(previous)
+    ? next.length === previous.length + 1
+    : previous.startsWith(next);
+  if (isTyping) return next;
+  const match = QUOTED_PATH_AT_END.exec(next);
+  if (match && previous.startsWith(next.slice(0, match.index).trimEnd())) {
+    const quoted =
+      match[1]?.replaceAll("'\\''", "'") ??
+      match[2] ??
+      match[3]?.replace(DOUBLE_QUOTED_ESCAPE, "$1") ??
+      "";
+    if (isPastedFolderPath(quoted)) return quoted;
+  }
+  const afterFolder = /[/\\]$/.test(previous) && next.startsWith(previous);
+  const path = afterFolder ? next.slice(previous.length) : next;
+  if (!isPastedFolderPath(path)) return next;
+  return isWindowsAbsolutePath(path) ? path : path.replace(SHELL_ESCAPE, "$1");
 }
 
 /** Drop any provider session binding for a thread (fresh_session runs). */
@@ -4820,6 +6736,244 @@ export function setKeepAwake(want: boolean): void {
 let sayChild: { kill: () => void } | null = null;
 
 /** Open a path in a macOS app via `open -a` through the login shell (already granted). */
+/** Editor definitions (contracts editor.ts EDITORS): id/label plus the
+ * macOS app name the open command launches and CLI names for detection. */
+export interface EditorDefinition {
+  id: string;
+  label: string;
+  app: string;
+  commands: string[];
+}
+
+export const EDITOR_DEFINITIONS: EditorDefinition[] = [
+  { id: "cursor", label: "Cursor", app: "Cursor", commands: ["cursor"] },
+  { id: "trae", label: "Trae", app: "Trae", commands: ["trae"] },
+  { id: "kiro", label: "Kiro", app: "Kiro", commands: ["kiro"] },
+  { id: "vscode", label: "VS Code", app: "Visual Studio Code", commands: ["code"] },
+  { id: "vscode-insiders", label: "VS Code Insiders", app: "Visual Studio Code - Insiders", commands: ["code-insiders"] },
+  { id: "vscodium", label: "VSCodium", app: "VSCodium", commands: ["codium"] },
+  { id: "zed", label: "Zed", app: "Zed", commands: ["zed", "zeditor"] },
+  { id: "antigravity", label: "Antigravity", app: "Antigravity", commands: ["antigravity-ide", "agy-ide"] },
+  { id: "idea", label: "IntelliJ IDEA", app: "IntelliJ IDEA", commands: ["idea"] },
+  { id: "aqua", label: "Aqua", app: "Aqua", commands: ["aqua"] },
+  { id: "clion", label: "CLion", app: "CLion", commands: ["clion"] },
+  { id: "datagrip", label: "DataGrip", app: "DataGrip", commands: ["datagrip"] },
+  { id: "dataspell", label: "DataSpell", app: "DataSpell", commands: ["dataspell"] },
+  { id: "goland", label: "GoLand", app: "GoLand", commands: ["goland"] },
+  { id: "phpstorm", label: "PhpStorm", app: "PhpStorm", commands: ["phpstorm"] },
+  { id: "pycharm", label: "PyCharm", app: "PyCharm", commands: ["pycharm"] },
+  { id: "rider", label: "Rider", app: "Rider", commands: ["rider"] },
+  { id: "rubymine", label: "RubyMine", app: "RubyMine", commands: ["rubymine"] },
+  { id: "rustrover", label: "RustRover", app: "RustRover", commands: ["rustrover"] },
+  { id: "webstorm", label: "WebStorm", app: "WebStorm", commands: ["webstorm"] },
+  { id: "file-manager", label: "File Manager", app: "Finder", commands: [] },
+  { id: "devin", label: "Devin", app: "Devin", commands: ["devin-desktop"] },
+];
+
+let availableEditorsPromise: Promise<string[]> | null = null;
+
+/** Detected editor ids on this machine (original availableEditors from
+ * the server config; NSH probes CLI names and /Applications bundles). */
+export function probeAvailableEditors(): Promise<string[]> {
+  if (!availableEditorsPromise) {
+    availableEditorsPromise = (async () => {
+      const checks: string[] = [];
+      for (const e of EDITOR_DEFINITIONS) {
+        if (e.id === "file-manager") {
+          checks.push('printf "%s\n" "file-manager"');
+          continue;
+        }
+        const parts = e.commands.map((c) => "command -v " + c + " >/dev/null 2>&1");
+        parts.push('test -d "/Applications/' + e.app.replaceAll('"', "") + '.app"');
+        checks.push(
+          "if " + parts.join(" || ") + "; then printf \"%s\n\" " + e.id + "\"; fi",
+        );
+      }
+      const out = await runQuiet("/bin/zsh", ["-c", checks.join("; ")], 8000);
+      if (!out) return EDITOR_DEFINITIONS.map((e) => e.id);
+      const found = new Set(
+        out.split("\n").map((s) => s.trim()).filter(Boolean),
+      );
+      return EDITOR_DEFINITIONS.map((e) => e.id).filter((id) => found.has(id));
+    })().catch(() => EDITOR_DEFINITIONS.map((e) => e.id));
+  }
+  return availableEditorsPromise;
+}
+
+export interface MachineLoadSnapshot {
+  cpuUtilization: number | null;
+  cpuCount: number;
+  totalMemoryBytes: number;
+  availableMemoryBytes: number;
+  diskTotalBytes: number | null;
+  diskUsedBytes: number | null;
+  diskFreeBytes: number | null;
+}
+
+function parseNumberToken(text: string): number | null {
+  const n = Number(text.replaceAll(",", "").replace(/\.$/, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+function numberAfter(text: string, marker: string): number | null {
+  const idx = text.indexOf(marker);
+  if (idx < 0) return null;
+  const rest = text.slice(idx + marker.length).trimStart();
+  const token = rest.split(/\s+/)[0] ?? "";
+  return parseNumberToken(token);
+}
+
+/** Parse top/sysctl/vm_stat/df output (macOS). cpuUtilization is 0..1. */
+export function parseMachineLoadOutput(out: string): MachineLoadSnapshot | null {
+  const sections = out.split("---SECTION---");
+  const top = sections[0] ?? "";
+  let cpuUtilization: number | null = null;
+  const idleIdx = top.indexOf("idle");
+  if (idleIdx > 0) {
+    const before = top.slice(0, idleIdx).trimEnd();
+    const start = Math.max(before.lastIndexOf(" "), before.lastIndexOf(":"));
+    const idle = parseNumberToken(before.slice(start + 1).replaceAll("%", ""));
+    if (idle !== null && idle >= 0 && idle <= 100) cpuUtilization = 1 - idle / 100;
+  }
+  const sysctlLines = (sections[1] ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const totalMemoryBytes = parseNumberToken(sysctlLines[0] ?? "");
+  const cpuCount = parseNumberToken(sysctlLines[1] ?? "") ?? 0;
+  if (totalMemoryBytes === null || totalMemoryBytes <= 0) return null;
+  const vm = sections[2] ?? "";
+  const pageSize = numberAfter(vm, "page size of ");
+  if (pageSize === null || pageSize <= 0) return null;
+  const availPages =
+    (numberAfter(vm, "Pages free:") ?? 0) +
+    (numberAfter(vm, "Pages inactive:") ?? 0) +
+    (numberAfter(vm, "Pages speculative:") ?? 0) +
+    (numberAfter(vm, "Pages purgeable:") ?? 0);
+  const availableMemoryBytes = Math.min(totalMemoryBytes, availPages * pageSize);
+  let diskTotalBytes: number | null = null;
+  let diskUsedBytes: number | null = null;
+  let diskFreeBytes: number | null = null;
+  const dfLines = (sections[3] ?? "").split("\n").filter((l) => l.trim().length > 0);
+  const fields = (dfLines[1] ?? "").trim().split(/\s+/);
+  const totalKb = parseNumberToken(fields[1] ?? "");
+  const usedKb = parseNumberToken(fields[2] ?? "");
+  const freeKb = parseNumberToken(fields[3] ?? "");
+  if (totalKb !== null && usedKb !== null && freeKb !== null && totalKb > 0) {
+    diskTotalBytes = totalKb * 1024;
+    diskUsedBytes = usedKb * 1024;
+    diskFreeBytes = freeKb * 1024;
+  }
+  return {
+    cpuUtilization,
+    cpuCount,
+    totalMemoryBytes,
+    availableMemoryBytes,
+    diskTotalBytes,
+    diskUsedBytes,
+    diskFreeBytes,
+  };
+}
+
+/** One-shot host CPU/memory/disk sample for the thread-details machine
+ * load rows (original polls a server host-resources snapshot). */
+export async function probeMachineLoad(): Promise<MachineLoadSnapshot | null> {
+  try {
+    const script = [
+      "top -l 1 -n 0 2>/dev/null | grep \"CPU usage\"",
+      "sysctl -n hw.memsize hw.ncpu 2>/dev/null",
+      "vm_stat 2>/dev/null",
+      "df -k / 2>/dev/null",
+    ].join("; echo ---SECTION---; ");
+    const out = await runQuiet("/bin/zsh", ["-c", script + "; true"], 10000);
+    return out ? parseMachineLoadOutput(out) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A listening local server found by scanning this machine's listening
+ * TCP ports (original server scanner; NSH probes via lsof). */
+export interface LocalServerEntry {
+  host: string;
+  port: number;
+  processName: string;
+}
+
+const LSOF_LOCAL_HOST_TOKENS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "*", "[::]", "[::1]"]);
+
+/** Pure: parse lsof -iTCP -sTCP:LISTEN -P -n -F pcn output into
+ * loopback/wildcard listeners, deduped by port (a loopback-specific
+ * bind wins over a wildcard bind). */
+export function parseLsofListenOutput(out: string): LocalServerEntry[] {
+  const byPort = new Map<number, LocalServerEntry>();
+  let processName = "";
+  for (const rawLine of out.split(String.fromCharCode(10))) {
+    const line = rawLine.trim();
+    if (line.startsWith("c")) {
+      processName = line.slice(1);
+      continue;
+    }
+    if (!line.startsWith("n")) continue;
+    const endpoint = line.slice(1).split(" ")[0];
+    const sep = endpoint.lastIndexOf(":");
+    if (sep < 0) continue;
+    const host = endpoint.slice(0, sep);
+    const port = parseInt(endpoint.slice(sep + 1), 10);
+    if (!LSOF_LOCAL_HOST_TOKENS.has(host)) continue;
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) continue;
+    const displayHost =
+      host === "*" || host === "[::]" || host === "::1" || host === "[::1]" ? "localhost" : host;
+    const existing = byPort.get(port);
+    const entry: LocalServerEntry = { host: displayHost, port, processName };
+    if (!existing) {
+      byPort.set(port, entry);
+    } else if (existing.host === "localhost" && displayHost !== "localhost") {
+      byPort.set(port, entry);
+    } else if (existing.host === "localhost" && existing.processName === "" && processName) {
+      byPort.set(port, entry);
+    }
+  }
+  return Array.from(byPort.values()).sort((a, b) => a.port - b.port);
+}
+
+/** Probe listening local servers: lsof scan, then an HTTP probe per
+ * candidate port via curl through the login shell (any HTTP status
+ * counts; NSH fetch is capability-scoped to declared hosts). */
+export async function probeLocalServers(): Promise<LocalServerEntry[]> {
+  try {
+    const out = await runQuiet(
+      "/bin/zsh",
+      ["-c", "lsof -iTCP -sTCP:LISTEN -P -n -F pcn 2>/dev/null; true"],
+      8000,
+    );
+    if (!out) return [];
+    const candidates = parseLsofListenOutput(out).slice(0, 16);
+    if (!candidates.length) return [];
+    const ports = candidates.map((c) => String(c.port)).join(" ");
+    const probeOut = await runQuiet(
+      "/bin/zsh",
+      [
+        "-c",
+        "for p in " +
+          ports +
+          "; do code=$(curl -s -o /dev/null -w %{http_code} --max-time 1 http://127.0.0.1:$p/ 2>/dev/null); [ \"$code\" != \"000\" ] && echo \"$p $code\"; done; true",
+      ],
+      12000,
+    );
+    if (!probeOut) return [];
+    const live = new Set(
+      probeOut
+        .split(String.fromCharCode(10))
+        .map((l) => parseInt(l.trim().split(" ")[0], 10))
+        .filter((n) => Number.isInteger(n)),
+    );
+    return candidates.filter((c) => live.has(c.port));
+  } catch {
+    return [];
+  }
+}
+
 export async function openInEditor(app: string, path: string): Promise<boolean> {
   if (!path) return false;
   try {
@@ -4831,32 +6985,31 @@ export async function openInEditor(app: string, path: string): Promise<boolean> 
   }
 }
 
-const UPDATE_COMMANDS: Record<string, string> = {
-  opencode: "upgrade",
-  claudeAgent: "update",
-  claude: "update",
-  pi: "update",
-};
-
-/** Run a provider CLI's self-update (original "Update all" action). */
+/** Run the provider update action for the detected install method
+ * (original maintenanceResolver command selection, path-based subset):
+ * mise upgrade, native self-update, vite-plus/bun/pnpm/yarn/volta/npm
+ * global installs, or brew upgrade; manual-only installs return false. */
 export async function updateProviderCli(
   driver: string,
   executable: string,
   env: { name: string; value: string }[],
 ): Promise<boolean> {
-  const cmd = UPDATE_COMMANDS[driver];
-  if (!cmd) return false;
   const pr = await probeProviderBinary(driver, executable, env);
   if (!pr.path) return false;
-  const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
-  const envPrefix = env
-    .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
-    .map((e) => `export ${e.name}=${q(e.value)}; `)
-    .join("");
-  const out = await runQuiet("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(pr.path)} ${cmd}`], 180000);
+  const detected = detectProviderUpdate(driver, pr.path, pr.version);
+  if (!detected?.command) return false;
+  const q = (s: string) => '"' + s.replaceAll('"', '\"') + '"';
+  const envPrefix =
+    env
+      .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+      .map((e) => "export " + e.name + "=" + q(e.value) + "; ")
+      .join("") +
+    Object.entries(detected.env)
+      .map(([k, v]) => "export " + k + "=" + q(v) + "; ")
+      .join("");
+  const out = await runQuiet("/bin/zsh", ["-ilc", envPrefix + detected.command], 180000);
   return out !== null;
 }
-
 export interface AcpRegistryAgent {
   id: string;
   name: string;
@@ -5274,6 +7427,39 @@ export function stopOpenCodeServer(): void {
 }
 
 /** A composer attachment ready to encode into a prompt. */
+/** Original send-turn attachment limits (contracts chatAttachment.ts). */
+export const MAX_CHAT_ATTACHMENTS = 100;
+export const MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_CHAT_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
+export const MAX_CHAT_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_PROMPT_CHARS = 120_000;
+export const SUPPORTED_IMAGE_MIME_TYPES = [
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export function isSupportedImageMime(mime: string): boolean {
+  return (SUPPORTED_IMAGE_MIME_TYPES as readonly string[]).includes(
+    mime.toLowerCase(),
+  );
+}
+
+/** Port of getProviderAttachmentLimitError (contracts chatAttachment.ts):
+ * returns the violated limit kind; the UI maps it to localized text. */
+export function chatAttachmentLimitError(
+  attachments: ReadonlyArray<{ mime: string; size: number }>,
+): "count" | "total-images" | null {
+  if (attachments.length > MAX_CHAT_ATTACHMENTS) return "count";
+  const imageBytes = attachments.reduce(
+    (total, a) => total + (isSupportedImageMime(a.mime) ? a.size : 0),
+    0,
+  );
+  if (imageBytes > MAX_CHAT_TOTAL_IMAGE_BYTES) return "total-images";
+  return null;
+}
+
 export interface AttachmentInput {
   name: string;
   mime: string;
@@ -5602,6 +7788,15 @@ export async function replyPermission(
     }
     return;
   }
+  if (sessionId.startsWith("pi:")) {
+    const resolve = piPermPending.get(permissionId);
+    if (!resolve) {
+      throw new Error("permission " + permissionId + " is no longer pending");
+    }
+    piPermPending.delete(permissionId);
+    resolve(reply);
+    return;
+  }
   const stdioPending = sessionId.startsWith("acp:")
     ? acpPermPending
     : sessionId.startsWith("codex:")
@@ -5669,12 +7864,14 @@ export interface ModelSelection {
   label: string;
   /** Reasoning effort level id ("default" = provider default). */
   effort?: string;
+  /** Non-effort option descriptor values (original modelOptions). */
+  options?: Record<string, string | boolean>;
 }
 
 export interface ProviderEntry {
   id: string;
   name: string;
-  models: { id: string; label: string; efforts?: string[] }[];
+  models: { id: string; label: string; efforts?: string[]; contextWindow?: number }[];
 }
 
 export interface ModelCatalog {
@@ -5710,14 +7907,23 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
     if (!p || typeof p.id !== "string") continue;
     if (!connectedSet.has(p.id)) continue;
     const modelsObj = asRecord(p.models) ?? {};
-    const models: { id: string; label: string; efforts?: string[] }[] = [];
+    const models: {
+      id: string;
+      label: string;
+      efforts?: string[];
+      contextWindow?: number;
+    }[] = [];
     for (const [modelId, modelValue] of Object.entries(modelsObj)) {
       const m = asRecord(modelValue);
       const variantIds = variantIdsOf(m?.variants);
+      const limitCtx = asRecord(m?.limit)?.context;
       models.push({
         id: typeof m?.id === "string" ? m.id : modelId,
         label: typeof m?.name === "string" && m.name ? m.name : modelId,
         ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
+        ...(typeof limitCtx === "number" && limitCtx > 0
+          ? { contextWindow: limitCtx }
+          : {}),
       });
     }
     providers.push({
@@ -5746,6 +7952,7 @@ export interface CatalogProviderInstanceFilter {
   agentId?: string;
   customModels?: CustomModelDefinition[];
   hiddenModels?: string[];
+  modelOrder?: string[];
 }
 
 /**

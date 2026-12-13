@@ -133,6 +133,10 @@ const LIGHT_VARS: Record<string, string> = {
   message: "#ebebed",
   "message-foreground": "#18181b",
   "info-foreground": "#1d4ed8",
+  destructive: "#ef4444",
+  "destructive-foreground": "#b91c1c",
+  error: "#ef4444",
+  "error-foreground": "#b91c1c",
   warning: "#f59e0b",
   "warning-foreground": "#b45309",
 };
@@ -167,6 +171,10 @@ const DARK_VARS: Record<string, string> = {
   message: "#1d1d1d",
   "message-foreground": "#f5f5f5",
   "info-foreground": "#60a5fa",
+  destructive: "#f15757",
+  "destructive-foreground": "#f87171",
+  error: "#f15757",
+  "error-foreground": "#f87171",
   warning: "#f59e0b",
   "warning-foreground": "#fbbf24",
 };

@@ -58,6 +58,10 @@ export interface Thread {
   status: "idle" | "running" | "waiting";
   /** Epoch ms when the current run started (original latestRun.startedAt); drives the sidebar Working duration. */
   runStartedAt?: number;
+  /** Epoch ms the thread was created (original createdAt). */
+  createdAt?: number;
+  /** Epoch ms the thread was archived (original archivedAt). */
+  archivedAt?: number;
   /** Archived threads leave the sidebar lists and live on the Archived settings page. */
   archived?: boolean;
   /** Pinned threads sort to the top of the sidebar list. */
@@ -87,6 +91,9 @@ export interface Thread {
   model: string;
   /** e.g. "Worked for 2m 14s" — the collapsible activity header in the original. */
   activityLabel?: string;
+  /** Last provider-reported token usage (original ContextWindowSnapshot inputs);
+   * persisted so the details-card context row survives restarts. */
+  lastUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   changedFiles?: { count: number; additions: number; deletions: number; dir: string };
   prs?: string[];
   messages: Message[];
@@ -107,6 +114,53 @@ export interface Project {
   badgeColor: string;
   /** SSH environment id for remote projects; undefined = local machine. */
   envId?: string;
+  /** Project organization (original ProjectSettingsPanel Pin row). */
+  pinned?: boolean;
+  /** Hidden from project pickers (original Archive row). */
+  archived?: boolean;
+  /** User-chosen icon override (original ProjectIconPickerDialog). */
+  icon?: ProjectIconOverride | null;
+}
+
+export type ProjectIconColor =
+  | "gray" | "red" | "orange" | "amber" | "yellow" | "lime" | "green"
+  | "emerald" | "teal" | "cyan" | "sky" | "blue" | "indigo" | "violet"
+  | "purple" | "fuchsia" | "pink" | "rose";
+
+export interface ProjectIconOverride {
+  kind: "lucide" | "monogram";
+  /** Lucide icon name when kind is "lucide". */
+  name?: string;
+  /** One or two letters/numbers when kind is "monogram". */
+  text?: string;
+  color: ProjectIconColor;
+}
+
+/** Original PROJECT_ICON_COLORS values (apps/web/src/projectIconColors.ts);
+ * hex is the Tailwind swatch (bg-*-500) the original renders. */
+export const PROJECT_ICON_COLORS: { value: ProjectIconColor; hex: string }[] = [
+  { value: "gray", hex: "#6b7280" },
+  { value: "red", hex: "#ef4444" },
+  { value: "orange", hex: "#f97316" },
+  { value: "amber", hex: "#f59e0b" },
+  { value: "yellow", hex: "#eab308" },
+  { value: "lime", hex: "#84cc16" },
+  { value: "green", hex: "#22c55e" },
+  { value: "emerald", hex: "#10b981" },
+  { value: "teal", hex: "#14b8a6" },
+  { value: "cyan", hex: "#06b6d4" },
+  { value: "sky", hex: "#0ea5e9" },
+  { value: "blue", hex: "#3b82f6" },
+  { value: "indigo", hex: "#6366f1" },
+  { value: "violet", hex: "#8b5cf6" },
+  { value: "purple", hex: "#a855f7" },
+  { value: "fuchsia", hex: "#d946ef" },
+  { value: "pink", hex: "#ec4899" },
+  { value: "rose", hex: "#f43f5e" },
+];
+
+export function projectIconColorHex(color: ProjectIconColor): string {
+  return PROJECT_ICON_COLORS.find((c) => c.value === color)?.hex ?? "#6b7280";
 }
 
 /**

@@ -2656,3 +2656,1431 @@ list with per-source linked sections) via a temporary shot test
   Verified: new parse/UI tests (row toggle, stepper and select
   persistence, empty state + form), macOS screenshot (probe
   removed). Full suite after this round: see test log.
+- Plan (module comparison programme): the remaining place-by-place
+  alignment work is now tracked in docs/MODULE-COMPARISON.md —
+  31 modules (shell/sidebar/chat/composer/picker/right panel/
+  settings pages by group/provider mainline/terminal/browser/
+  environments/bots/usage/persistence/theme/i18n/keybindings/native)
+  each with NSH files, original source paths, known-deviation starting
+  points and per-item checklists in waves A-H. Work proceeds one
+  module at a time under the usual verification gate; each module
+  closes with checklist ticks there and deviation notes in this file.
+  Also fixed in passing: About zh label was wrongly 主题, now 关于.
+- Fix (M02 settings shell, WAVE A start): nav groups now match the
+  original spacing model (gap-1 items; visible group headings
+  text-xs px-2 with pt-3; hidden More group spacer before
+  Maintenance; Preferences heading hidden). Search now replaces
+  the nav while querying (results only, centered "No settings
+  found"), result rows carry the section icon + stacked
+  title/section caption with active highlight, keyboard up/down
+  cycles (wrapping), Enter opens the active result via onSubmit,
+  Escape in the input clears, a clear X button replaces the "/"
+  kbd while searching, placeholder is "Search". Global Escape
+  closes palette then settings modal (App keymap); close button
+  tooltip is "Close (Esc)". The "/" focus shortcut already
+  existed. Deviations: search index is still the hand-written
+  subset (per-page modules M10-M16 extend it; original registers
+  every row), no reveal-highlight on the target row, no
+  hover-set-active (NSH has no mouse-move prop precedent), Tools
+  and Secrets nav entries stay always-visible (original gates
+  Tools on an MCP-gateway environment and Secrets on a
+  secret-providers environment; NSH Tools page covers MCP servers
+  beyond the gateway), no T3 Connect sign-in/avatar footer.
+  Verified: deep-search test green, new keyboard/clear/esc test,
+  macOS screenshots (nav + results, probe removed).
+- Fix (M10 general/appearance/chat/diffs group): General —
+  confirmation switches now carry the original aria labels
+  (Confirm thread unpinning/archiving/deletion, Confirm terminal
+  closing); added the Quit shortcut row (Confirmations;
+  direct/hold/double-click, default hold per contracts
+  DEFAULT_QUIT_CONFIRMATION_MODE, reset included) and the Show
+  usage consumed row (first in Display; default false). Chat —
+  modifier label is now platform-derived (macos -> Cmd symbol,
+  else Ctrl) instead of hard-coded, matching the original
+  isMacPlatform logic in send-shortcut labels, follow-up and
+  side-thread descriptions. Diffs page restructured into the
+  original Diffs + Pull requests sections with headings; added
+  per-row resets (layout/whitespace/file state), visible title
+  "Hide whitespace changes" (switch keeps the "by default" aria),
+  and the Pull requests section rows (proactive panels default
+  false; open PR links in T3 Code default true). Prompt
+  suggestions row belongs to Threads (M13), not Diffs. Search
+  index gained the M10 rows (Color scheme, Themes, Render math,
+  Show usage consumed, Quit shortcut, proactive panels, PR
+  links; fixed stale Composer context / Hide whitespace titles).
+  Deviations: confirmQuit, usageLimitsShowUsed,
+  proactivePanelsEnabled and pullRequestLinksOpenInApp are
+  storage-only in NSH (no quit interception, usage-bar direction,
+  proactive panel opening, or PR-link routing consumers yet);
+  Appearance keeps the earlier custom-theme-editor deviation
+  (artwork notes). Defaults verified against contracts
+  (steer/showAll/status/red-green/stacked...). Verified: new
+  general+diffs persistence UI test, defaults literals updated,
+  macOS screenshot of Diffs page (probe removed). Full suite
+  after this round: see test log.
+- Fix (M11 keybindings/voice/snapshot): Keybindings page now lists
+  every shortcut NSH actually binds, grouped and titled like the
+  original catalog (Navigation: sidebar toggle, back/forward,
+  right-panel close, command palette, file picker; Threads:
+  jump 1-9 summary row, Chat: Find; Composer: dynamic send rows
+  plus model-picker jumps; Terminal: Toggle; Preview & diff:
+  Diff/Preview toggles) with search filtering across labels,
+  keys and group titles. Deviation: original page supports
+  remapping with capture/conflict handling; NSH bindings are
+  hard-coded literals across App/ThreadView/ModelPicker and the
+  page stays read-only (existing on-page note), jump rows are
+  summarized 1-9 instead of per-digit rows, and the explanatory
+  "Send message" row is NSH-added (original primary send is not a
+  catalog command). Voice: dictation-shortcut select a11y is now
+  "Dictation shortcut mode" (hints already matched: Record while
+  held / Tap to start, tap to stop / Tap to toggle, hold to talk;
+  default auto). Deviation: transcription destination, microphone
+  selection/test, speech models/hardware/streaming, silence and
+  filler filtering, dictionaries, post-processing and the whole
+  Read-aloud section are not ported (NSH Speech surface is
+  availability + dictation only; noted on-page already).
+  SnapShot: descriptions and visible titles now match the
+  original registry/rows (Capture a window and attach it to your
+  current draft. / Include text and controls... / Capture the
+  window you're using without switching apps. / Choose the sound
+  played when capture starts. / Show a gentle cue... / Animate
+  captured windows into your draft.); dependent rows render only
+  when enabled; Play sound switch + sound select merged into the
+  original Off / Whoosh (Default) / Click selection (mapped onto
+  playSound+sound storage); modifier labels follow the original
+  platform tables (Shift/Command/Control/Option on macOS,
+  Shift/Super/Ctrl/Alt elsewhere). Deviations unchanged: shortcut
+  recorder, setup wizard/status and capture runtime not ported
+  (settings stored only, noted on-page); NSH split kind/modifier
+  selects stand in for the recorder. Search index snap-shot
+  entries renamed to registry titles. Verified: keybindings/
+  voice/sweep tests (selectors/assertions updated), macOS
+  screenshot of the expanded keybindings page (probe removed).
+  Full suite after this round: see test log.
+- Fix (M12 bots + tools, audit-driven): Bots — section copy
+  restored to git-backed (writeBotFiles now writes assets/icon.svg
+  and git init + commit "chore(bot): initialize" on first write);
+  page loading spinner (botsLoaded signal in bots.ts, disk refresh
+  for all bots after load); empty state gained its New bot button;
+  rows title-sorted with template-color initial avatars, separate
+  SOUL/MEMORY/archive stat spans (no invented separators), pencil
+  edit + red delete icon buttons with per-bot aria labels, layers
+  consolidate icon (added to Icon.tsx from lucide 0.564) with
+  disabled state while running. Create panel: description,
+  placeholders, field order Name/Purpose/Default model/Template,
+  model helper texts with Use default option, disabled Create on
+  empty name, trimmed purpose, opens the new bot home chat +
+  "Bot created" toast. Edit panel reduced to the original
+  Name-only set (+ description, dirty/empty gating, "Enter a bot
+  name." inline error); Purpose moved to the memory editor where
+  the original keeps it. Memory editor: bot-title header with
+  Reload bot files, description, Purpose field, SOUL/MEMORY/memory
+  tabs with byte-count badges (warning when over; the hard
+  byte-limit save block removed), add-note normalization (strip
+  leading /, auto .md, "# name" seed, silent reselect on
+  duplicate, original invalid-path strings), per-chip delete
+  buttons, footer Consolidate memory + Close + dirty-gated Save
+  that stays open with a "Saved" toast. Delete dialog uses a
+  Checkbox and toasts "Bot removed". Home thread title is now the
+  plain bot title. Deviations: Kubai icon field/picker and
+  per-bot metadata limits, environment picker/labels and repo
+  counts have no NSH data source; permission gating none; save
+  failure toasts/timeout states approximated (local writes);
+  consolidate thread title remains NSH-local.
+  Tools/MCP — gatewayLikeOf now uses the original credential
+  destination rule (HTTPS anywhere OK, plain HTTP loopback-only
+  incl *.localhost/127.*/::1, userinfo refused) with original
+  precedence turned-off > insecure > labs-off (remote HTTPS no
+  longer misclassified). Discovery: literal env/header values are
+  blanked to empty sensitive variables (references kept), Codex
+  passthrough/bearer/env_http_headers preserved as reference
+  variables, dropped unknown keys tracked and warned in the
+  import dialog, empty command/URL entries dropped, non-string
+  variables skipped, merge key length-prefixed, source disabled
+  carried, CLAUDE_CONFIG_DIR/CODEX_HOME/CURSOR_CONFIG_DIR/FX_HOME
+  honored via login-shell env, dead write-back/probe code removed
+  (+ comment corrected). Page: load-error row with Try again,
+  turned-off name dimming, i18n menu aria, partial-failure banner
+  in the agent section, disabledAgentMcpServers persisted
+  (global + per-env record) driving Turn on buttons and unlisted
+  off rows, project-scope notice + disabled add actions with the
+  verbatim reason. Dialog: import title uses the suggested name,
+  removed-server guard with verbatim alert, save failure stays
+  open with an inline error, success/failure/removal toasts via a
+  shared settings toast (bots.ts). Persistence: MCP server names
+  validated on parse (pattern/max/reserved), whitespace-only
+  transports dropped, OAuth secret sensitive respected,
+  load/save MCP propagate storage errors. Deviations: gateway
+  OAuth sign-in/sign-out/check controls and auto-sign-in have no
+  NSH broker (derived signed-out state stays); per-server icons
+  and container-query table layout not ported; OpenCode remains a
+  seventh discovery source (NSH addition, empty-state sentence
+  adjusted accordingly); permission/managed-policy gating absent;
+  JSONC parsing still hand-rolled (validation aligned).
+  Verified: subagent audits (bots 37 items, tools 26 items, all
+  dispositioned), updated parser/logic expectations (blanked
+  secrets, http insecure fixture), new Turn on persistence test,
+  bots UI flow updated for create-opens-home-chat, macOS
+  screenshots (bots page + memory tabs, probe removed). Full
+  suite after this round: see test log.
+- Fix (M13 threads/archived/scheduled group): Threads — Suggest
+  next prompt row moved from Labs to the Text generation section
+  (new ThreadDefaults.promptSuggestionsEnabled, default true per
+  contracts, reset included; Labs copy removed, field kept in
+  storage unused). Snooze section now hidden in project scope;
+  menu line includes Indefinitely again; empty preset lists now
+  persist (parser no longer resurrects defaults); amount is a
+  stepper (Amount/Decrease/Increase) with sticky per-row unit and
+  sort-on-blur by resolved wake time; Add uses aria-disabled
+  pattern. Model/Fallback/Text-generation rows gained catalog
+  effort selectors and the original automatic/defaults-differ
+  status copy; "App default" none-labels replaced (Automatic /
+  Use default); text-generation empty catalog now shows
+  "No text generation providers available." Workspace options
+  relabeled Current checkout/New worktree with reset gated to
+  non-project scope. Fallback reset fires in mixed scope too.
+  Add-project base directory now runs resolvePastedPath (ported)
+  on change; title-instructions reset fires in mixed scope;
+  response-streaming shows the mixed description sentence;
+  auto-settle days commits on blur/Enter/Escape with 1-90 clamp
+  (parser clamps too). Providers: Compact idle threads gained
+  its reset-to-default button. Deviations: no "Auto" permission
+  mode (no distinct NSH transport mapping), TraitsPicker is an
+  effort-only MiniSelect, mixed-scope pickers stay static boxes,
+  workspace inherit (null/t3.json) unrepresentable (local/worktree
+  only), auto-settle/compact runtime absent (storage only),
+  text-generation default identity (codex gpt-6-luna/low) not
+  adopted (NSH targets are OpenCode catalog models).
+  Archived — Thread gained createdAt/archivedAt epochs (stamped
+  in App archive/unarchive; legacy rows fall back gracefully);
+  rows show "Archived {rel} [· Created {rel}]" via the ported
+  relative-label helper, sorted desc by archivedAt??createdAt
+  with id tiebreak; group headers carry project monograms;
+  orphan threads hidden except bot threads (grouped under the
+  bot title); row actions are icon-only Unarchive/Delete with
+  per-thread aria labels, right-click DesktopMenu (Unarchive /
+  destructive Delete) on the title cell; the in-row arm-click is
+  gone — Delete goes straight to the App confirm dialog (which
+  already honors confirmThreadDelete). Empty state gained the
+  original description. Deviations: multi-environment logical
+  grouping/env prefix skipped (single device), no loading/error
+  states, no row virtualization.
+  Scheduled — describeSchedule ported to original scheduleLabel
+  strings (Every {n} min/sec, Once, {when}, Daily/Weekdays/named
+  days at {time}, timestampFormat-aware via new i18n helpers
+  formatDateTimeTimestamp/formatTimeOfDay) + scheduledNextRunLabel
+  port (in under a minute / in {n}m|h|d / past relative). Task
+  rows restructured to the original: prompt as description (no
+  project name), scheduleLabel + status line (Paused / Next run
+  {rel} / Not scheduled), run-status badge only when not never,
+  destructive last-run error, bound-thread link from
+  threadId/threadMode; actions are enable switch + overflow menu
+  (Edit / Run now / Delete) with the verbatim delete confirm
+  dialog. Editor: description line, field order Name →
+  Destination (mode select + project-filtered thread picker with
+  original detail/warning texts and pick-switches-project) →
+  Project → Workspace (Use the project checkout / Create a new
+  worktree) → Prompt (multiline) → Model (required, no none
+  option, effort select) → Schedule segmented At a time/Once/
+  Every interval with weekday chips refusing an empty set →
+  Enabled with help text; invented Default permissions field
+  removed (stored value preserved on edit). New-task defaults
+  now fixed/15min/Mon-Fri/worktree/next-whole-hour. Validation
+  uses the original incomplete/invalid toasts text and allows
+  fractional intervals and past once-times. SettingsModalDialog
+  scroll now shrinks (flex-1 min-h-0) so long dialogs keep their
+  footer reachable. Deviations: webhook mode + deliveries,
+  gate script, base-branch/checkout-path workspace strategies,
+  Runs-on environment picker, traits beyond effort, deep links,
+  environment-scope states, and permission/managed gating have
+  no NSH counterpart; parse-all-weekdays displays Daily;
+  legacy threadMode derivation now defaults to continue when a
+  threadId is stored without a mode. Verified: threads/snooze/
+  archived/scheduled targeted tests (two harness interaction
+  fixes: archived buttons got testIDs — headless label matching
+  does not resolve them on the macos-emulation platform —
+  and the taller dialog viewport after the scroll fix), macOS
+  screenshots (archived row, scheduled editor + popup; probes
+  removed). Full suite after this round: see test log.
+
+  Code group (M14) — Projects: name is editable (DraftInput, blur-equivalent
+  live write via onRenameProject; empty ignored), reset clears the name
+  override; Project icon row shows the original lucide/monogram description
+  ("{name} · {color}" / "Automatic"), Choose icon opens a picker dialog
+  (Icons/Monogram modes, 18 original colors, search over the NSH Lucide
+  subset, Save icon writes an icon override; sidebar/settings badges render
+  it), reset clears it; Pin row and Archive/Unarchive row added with the
+  original descriptions; Checkouts section (grouping-rule intro + one row
+  per checkout path) and Danger section (Remove project) added; delete goes
+  through the App confirm dialog with the verbatim planProjectRemoval
+  strings (thread counts, Path line, provider-sessions line, cannot-be-undone)
+  and cascades thread deletion + projectSettings cleanup. New threads drops
+  the misplaced Default permissions row (it lives on Threads), workspace
+  options renamed to the original Current checkout/New worktree labels, Model
+  row gained its reset. The autoPull/agent-credits/merge-method Repositories
+  rows moved to the top of Source control (their original home). Actions:
+  description now "...checkout or its worktree, with optional shortcuts.",
+  preview badge is "preview · desktop only", edit aria is "Edit {name}".
+  Overrides (name/pinned/archived/icon/removed) persist in
+  t1code-nsh.project-overrides.v1 and merge over seed+user projects in App
+  (pinned first); archived projects are filtered from the settings scope
+  menu and sidebar project pickers.
+  Source control: Repositories section (Automatically pull / Remove agent
+  credits / Default PR merge method) bound to the scope-picked project or
+  the global record, with original project/global descriptions, arias and
+  resets. Version Control section gains a real Git probe row (disabled
+  availability switch, Available / Not available install-hint summary) and
+  the Rescan icon button (aria "Rescan server environment", tooltip
+  "Rescan Git and hosting integrations"); providers moved to their own
+  "Source control providers" section with original itemSummary forms
+  (Authenticated [· detail] / not-authenticated sign-in text /
+  Could not verify / Not available install hints verbatim for gh/glab) and
+  the "Offer {label} when adding or publishing a project" switch aria.
+  Writing section: custom instructions moved into the style row preview
+  (original placeholder), style reset added, review-guide model + writer
+  model rows merged into single picker+switch rows with the original
+  descriptions, instructions textareas moved to row previews with original
+  placeholders, follow-templates reset added, templates+writer rows folded
+  into Advanced. Deviations: no server discovery (only gh/glab/git probed;
+  other providers read "Not checked"), no per-provider host-settings panels,
+  no Issue trackers section (no server tracker RPC/credentials surface), no
+  Jujutsu VCS row or skeleton/empty discovery states, TraitsPicker effort
+  controls absent (ModelSelection carries no options), mixed writing flows
+  collapsed to static Mixed boxes, scan button has no spinner.
+  Worktrees: every row gained its original reset (location, start-from-remote,
+  submodules non-project only, branch naming/prefix/instructions); location
+  input runs resolvePastedPath and is hidden in project scope; submodules
+  folded into Advanced with scope-aware description; branch-naming semantic
+  text is the status line (description no longer swaps), prefix/instructions
+  hidden while the mode is mixed, instructions moved to a row preview with
+  the original mixed placeholder; cleanup settled/unchanged/keep-when rows
+  folded into Advanced; project scope shows the Automatic worktree cleanup
+  mode row + per-project rules on this page.
+  Deviations: tracked folders (Repositories) and worktree layout commands
+  sections absent (no server project record / t3.json layout runtime),
+  checkout grouping select absent (single checkout), favicon file picker and
+  Kubai/emoji picker modes absent (NSH icon subset; emoji mode skipped per
+  the no-emoji-icons rule), picker default color is gray (no name-derived
+  automatic color), branch naming/start-from-origin/submodules still edit the
+  global record in project scope (no per-project fields), archived projects
+  remain listed on the Projects settings page itself so they can be
+  unarchived, sidebar shelves still show archived projects' threads.
+  Verified: nsh check clean; targeted code-pages test (resets, rename, pin,
+  icon picker, archive, remove-with-confirm) plus updated projects/actions
+  tests; full suite green (see test log).
+
+  Connections group (M15) — Browser: page rebuilt to the original
+  Agent access / Browsing / Recordings sections. Agent browser access switch
+  (project/global descriptions by scope, reset to the true default), Open
+  links in (system/app with original labels + reset), Auto-show floating
+  preview (reset to true), Search engine (all seven engines incl. Brave/Kagi/
+  Ecosia templates, custom URL row with the original invalid-template status
+  and isValidSearchUrlTemplate port, combined reset), and an Advanced fold
+  with Default browser viewport (Fill/Responsive/full preset list with
+  W×H inputs + Rotate, dimension/area validation, reset to fill), zoom
+  as a level select (original PREVIEW_ZOOM_LEVELS + percent labels, reset to
+  100%), and appearance (System/Light/Dark, reset). Recordings: frame-rate
+  select (30/60 fps + reset) and key/mouse press switches. BrowserSettings
+  gained agentBrowserAccess/linkTarget/autoShowFloatingPreview/viewport/
+  appearance/recording fields with original defaults; appearance and viewport
+  now initialize the panel (scheme script + preset/custom size), zoom/homepage/
+  restore/search already applied. Homepage/Restore rows kept as consumed NSH
+  additions. Deviations: Browser profiles row absent (no Electron partitions
+  or cookie import surface), agent-access/link-target/auto-show/recording
+  preferences are storage-only, viewport preset list has no Standard group
+  header.
+  Secrets: account now renders the ported redactedPlaceholder (deterministic
+  fake chars preserving @ . - _) instead of fixed bullets, Reveal/Hide button
+  carries the original tooltips; removed the invented in-row uses line —
+  uses now appear only in the delete dialog with the original "These read
+  from {label} and will be unset..." text, and secretProviderUsesFor matches
+  op:// references by provider id across provider env/config, EAS and Simlock
+  tokens. Project scope is read-only with the original notice. Editor dialog:
+  titles are "Add a 1Password provider" / "Edit {label}", description names
+  the scope environment, Name placeholder "Personal", Account placeholder
+  my.1password.com with the original hint, per-field errors, submit is
+  "Add provider" / "Save changes". Deviation: op resolution runtime absent
+  (providers registered locally), reveal toggle is an adjacent button
+  (SettingRow description is a plain string in NSH).
+  Devices: new Devices section with Use devices (Device hub aria) and Agents
+  can use devices (Agent device access aria) switches bound to new
+  GeneralSettings fields (both default false; turning the hub off cascades
+  agent access off, agent switch disabled while hub off). Device sources:
+  the three add buttons became the original "Add source" header menu
+  (Machine over SSH / Expo Simulators / Simlock pool (alpha)); Local
+  simulators is now the first row of the same card (original description,
+  iOS/Android status lines, Refresh kept in-row); host rows use text
+  Edit/Remove buttons. Editors: per-kind titles (Add/Edit device host, Expo
+  host, Simlock host), per-kind descriptions, SSH target label + SSH options
+  subhead + port hint + in-dialog Test connection, Expo access token label +
+  Optional placeholder + Session minutes/Sessions at once labels + paid-account
+  and restart hints, Simlock gateway placeholder .ts.net + token hint +
+  Devices at once/Lease minutes labels + lease hints, submit is "Save host".
+  Deviations: hub/agent tool versions + Check versions/Update actions absent
+  (no device hub runtime), host rows have no per-environment grouping,
+  platform chips or status tones, editors have no pre-save check flow,
+  Expo account check/project picker, or secret-reference token fields.
+  Access: picker now carries the "Showing access for" label and only appears
+  with more than one candidate; the invented T3 Connect devices section is
+  gone; Authorized clients is the original folded section (summary "0
+  clients", empty text "No pairing links or client sessions."); local Network
+  access row uses the original loopback description. Deviations: no pairing
+  links/client-session server (loopback per-launch password), no relay/cloud
+  link or connect-device approvals, no preview-tunnel row, no session
+  permissions details, no LAN/Tailscale/WSL exposure controls, version row
+  is probe-based rather than server-version · URL.
+  Environments (Connections page): list empty state aligned to the original
+  ("No saved remote environments" / Click "Add environment"...). Map internals,
+  routes UI and cloud rows remain for M24; the This app local toggle stays
+  disabled (no restart-without-local-server mode). Verified: nsh check clean;
+  targeted browser/devices/access/secrets/connections tests; full suite green
+  (see test log).
+
+  System group (M16) — Maintenance restructured to the original
+  Updates / Background activity / Artifacts and logs / Cleanup / Diagnostics
+  sections: all three update/background switches gained their original
+  resets (provider update checks, continue-after-restarts, keep-awake, all
+  default true); the missing Background activity profile row was added
+  (Balanced/Performance/Battery saver select with the original descriptions,
+  mixed state, reset to balanced; Advanced interval dialog not ported);
+  Artifacts and logs carries the original two retention rows
+  (browserArtifactsAfterDays / logsAfterDays, 1..3650 validation, stored in
+  ThreadDefaults); the invented NSH storage-cleanup action rows now sit
+  under the original Cleanup title (Delete archived threads with confirm,
+  Clear browser history, Reset browser tabs, Export threads JSON are real
+  NSH actions with no original counterpart); the Diagnostics row uses the
+  original scope-dependent descriptions. Deviations: background profile and
+  retention days are storage-only (no server sweep or probe gating), the
+  original CleanupSection Delete-now run and Last run report are absent.
+  Labs rebuilt in original row order: Boring sidebar (group by project) with
+  its Two-line folder rows subrow, Thread groups, Thread pop-out windows,
+  Guest links (description flattened, no Sharing & access link), Workflows
+  with Skipped runs kept now gated on workflowsEnabled (orig: hidden while
+  off) + reset, MCP gateway, Simlock device hosts (alpha), Fast worktree
+  checkout (description now the original curly-quote text), Agent feedback
+  with the original mixed-mode description. New LabsSettings fields default
+  false like the contracts. Deviations: boring-sidebar/popout/guest/workflows/
+  simlock toggles are storage-only (NSH sidebar always groups by project;
+  no pop-out windows, guest sharing, workflow runner, or Simlock gating);
+  Fast worktree/Agent feedback capability gating collapsed (NSH is macOS-first
+  desktop).
+  Diagnostics rebuilt around the original Live Processes section: the page
+  reads this app’s opencode serve pid file and walks the real process
+  tree via ps (new agent.ts probeServeProcesses + parsers), rendering the
+  original stat rows (Child Processes / CPU / Memory / Server PID) and
+  per-process rows (name, PID, CPU, RSS), with the original loading
+  ("Loading live processes...") and empty ("No live descendant processes
+  found.") texts and a refresh icon button. The NSH Storage usage listing
+  stays as an NSH-specific section (orig DatabaseStorageNotice lives on the
+  storage page NSH does not have). Deviations: Resource History sampling,
+  Trace Diagnostics spans/logs/failure tables, process signal actions and
+  Open logs folder are absent (no server sampler/trace store in NSH);
+  stats exclude the server root like the original.
+  About aligned to AboutVersionSection structure minus the updater: Version
+  row title carries the version string with the original "Current version of
+  the application." description; Legal gains the Privacy policy row with the
+  original description; the invented platform row and license-list lines are
+  gone. Deviations: no Check for Updates/update track (NSH has no desktop
+  updater), no View policy/View licenses buttons (no external-open or licenses
+  page surface), no Organization/Mobile/Welcome rows (no managed-policy,
+  mobile pairing, or welcome page in NSH).
+  Verified: nsh check clean; targeted labs/maintenance/diagnostics/about
+  tests plus sweep/parse regressions; full suite green (see test log).
+
+  Sidebar shell (M03) — Width now persists (t1code-nsh.sidebar-width.v1)
+  via the panel onResize hook, loads clamped to the original minimum
+  max(208, 13 × interfaceSize) and a viewport-minus-640 maximum
+  (origins: threadSidebarWidth.ts defaults 256 / min 13rem / main-content
+  min 40rem). Collapsed state persists too (sidebar-open.v1, loaded-flag
+  guarded effect). Brand is now a button (aria "T3 Code home", opens a new
+  thread draft like the original home link); history buttons gained
+  shortcut tooltips (⌘[ / ⌘] on macOS, Ctrl elsewhere); search
+  input aria is the original “Search threads”. Project scope menu:
+  trigger aria carries scoped names ("Projects: {names}"), the popup gained
+  the original search field (“Search projects” / “Search
+  projects...”) with name filtering and the “No matching
+  projects.” empty text, per-row pin toggle (“Pin/Unpin {name}”,
+  persists through project overrides) and project-settings gear. Footer
+  gained the provider-update pill (warning tone, original “still
+  needs an update” titles/descriptions, dismiss until the outdated set
+  changes, click opens Providers) driven by the existing version advisories
+  when provider update checks are on. Deviations: collapsed hides the panel
+  instead of the original icon rail; brand-width probe term dropped from
+  the minimum; scope multi-select (Shift-click) and environment badges not
+  ported (NSH Menu is single-select); search-results combobox (dropdown
+  results with keyboard navigation) not ported — NSH filters inline;
+  stage pill remains Dev-only; host-pressure warning absent (no host
+  pressure sampler in NSH).
+  Thread rows/menus (M04) — Context menu reordered/gated to
+  threadActionMenu.logic.ts: Find in thread is first (gated on the find
+  handler), then New thread on branch, Pin, Settle, Snooze/Wake, Groups,
+  Rename, Regenerate, Mark unread, Move, Continue elsewhere, Filter,
+  Auto-settle, Copy, Project settings, Archive, Delete — the bot-chat
+  short menu already matched (pin, rename for sessions only, archive
+  disabled while running, delete). Copy submenu children gained their
+  original icons (Path/Branch/Thread); snooze Custom separator only appears
+  when presets exist. HoverCard: environment row now shows the project’s
+  environment (server icon + label for SSH projects, local machine name
+  otherwise), and the branch-mismatch warning row was added behind a real
+  per-project current-branch probe (agent.ts probeCurrentBranch via
+  gitStatusSummary; local projects only) with the original local-checkout
+  condition and text. Deviations: host-pressure, handed-off-from,
+  terminal-count and last-error hover rows have no NSH data source (no
+  host sampler, provider history, per-thread terminal registry, or
+  structured lastError); PR footer stays text-only (rich mini-list with
+  status icons needs a PR data model); branch-mismatch and copy/group/
+  unread icons are substitutes from the NSH icon subset (circle-alert,
+  hash, list-tree, mail-open absent); popout/guest-share/turn-into-project
+  menu items absent (no surfaces); the draft-placeholder menu variant is
+  not applied because NSH drafts are composer text on real threads
+  (Discard draft stays in the full menu); Regenerate-title busy state is
+  not tracked in the sidebar.
+  Verified: nsh check clean; targeted sidebar/menu/pill/process-tree tests;
+  full suite green (see test log).
+
+  Chat rendering (M05) — Assistant and reasoning rows already render via
+  the native TextView Markdown (headings/lists/tables/code/quotes); this
+  round wired the remaining presentation behaviors: streaming option while
+  a message is active, built-in code-block copy action, link presses routed
+  to the app (http(s) opens the in-app browser preview tab, relative paths
+  open in Files; anchors and other schemes ignored), image presses open the
+  expanded attachment viewer, empty finished assistant messages render
+  “(empty response)” (original TimelineAssistantRows text), and the
+  meta row matches the original action set/order — Copy, “Fork from
+  this response” (renamed from Fork thread; NSH fork semantics already
+  clone up to the message), Undo (NSH addition, kept), Read aloud (now
+  hidden while streaming), timestamp with a full-datetime tooltip. User
+  rows: images are now clickable into the expanded viewer, long messages
+  collapse past ~176px with Show full message/Show less (original
+  CollapsibleUserMessageBody thresholds approximated by characters/lines),
+  and Edit from here was added (reverts to just before the user message and
+  restores its text/attachments as the draft, reusing undoTurn). Pending
+  approvals are now the original card: warning-tone shield + kind title
+  (Command/File change/File read/App permission approval), bordered detail
+  box with the patterns, and right-aligned Decline / More approval options
+  (Always allow this session) / Approve actions. Deviations: user message
+  bodies stay plain text (original renders markdown with preserved breaks;
+  NSH TextView has no soft-break preservation, so plain text keeps breaks),
+  sr-only author headings and timestamp-tooltip format differ slightly,
+  host-pressure/handed-off/terminal-count/last-error hover rows and the
+  rich PR mini-list have no NSH data source, popout/guest-share/
+  turn-into-project menu surfaces absent (from M04), draft-menu variant
+  not applicable (see M04), tool-row detail panes stay plain mono text
+  (origina’s kind-specific result renderers are M08 territory).
+  Verified: nsh check clean; targeted markdown-link/approval/edit-from-here
+  tests; full suite green (see test log).
+
+  Composer (M06) — Attachment limits now follow contracts
+  chatAttachment.ts: at most 100 files per message (UI note uses the
+  composer plural text “You can attach up to 100 files per message.”
+  and truncates), images capped at 10 MiB each (NSH skips instead of the
+  web app’s downscale prep), total supported-image bytes capped at
+  80 MiB with the contracts error text, other files at 50 MiB (picker and
+  paste caps raised from the old uniform 20 MiB). Unsupported image MIME
+  types (outside gif/jpeg/png/webp) are treated as files for limits and
+  thumbnails. Prompt length: drafts over 120,000 trimmed characters show
+  the original singular/plural validation line (locale-formatted numbers)
+  and block sending. Suggestion menus: slash/skill/@mention now support
+  ArrowUp/ArrowDown selection with accent highlight, Enter/Tab acceptance
+  of the highlighted item (previously always the first match), and Escape
+  dismissal until the draft changes; empty states render the original
+  “No matching command.”, “No skills found. Try / to browse
+  provider commands.” and “No matching files or folders.”
+  Expanded image viewer is now a gallery over the source list: Previous/
+  Next media buttons (disabled at the ends), “Close image preview”
+  aria/tooltip, Escape closes, timeline and markdown images open it too
+  (previously only composer-strip thumbs). Deviations: no image
+  downscale prep, no zoom/pan or draw-on-image annotation (NSH Image has
+  no zoom/canvas surface), no video/snapshot/accessibility preview modes,
+  @mentions insert plain “@path ” text (no rich file chips in the
+  plain composer), mention search stays a local filename filter (original
+  searches the server workspace with loading states), slash-menu server
+  search/PR matching absent.
+  Verified: nsh check clean; targeted limits/length/menu/gallery tests;
+  full suite green (see test log).
+
+  Model picker (M07) — Keyboard navigation: the list now tracks a
+  highlighted row (initialised to the selected model, reset on query/rail
+  changes), ArrowUp/ArrowDown move it (keymap binds registered while the
+  picker is mounted; the headless harness dispatches arrow keys to keymap
+  handlers asynchronously, so the suite covers Enter-selection and the
+  highlight is verified by screenshot), Enter (search submit) selects the
+  highlighted row without closing (original handleModelSelect semantics),
+  Escape closes. Sub-provider sections: on the OpenCode rail (not
+  searching) models are grouped by sub-provider under collapsible headers
+  (name + “{n} model(s)” + chevron; only the selected model’s
+  section starts expanded, matching the original initial state); jump
+  labels count visible rows only. Rows: display name strips a trailing
+  sub-provider suffix when the badge shows it (original
+  formatRowModelName), accessible name appends “, {provider}”,
+  favorite aria/tooltip are the original “Add/Remove from favorites”.
+  Traits: ModelSelection gained an options record (persisted via model
+  prefs); when the selected model is a custom model with descriptors, the
+  picker footer effort bar keeps the effort-like select axis and a new
+  Traits button (sliders icon, label = joined current trait labels with
+  “{label} On/Off” for booleans) opens radio groups for the
+  remaining select descriptors and On/Off groups for booleans, writing
+  into selection.options. Deviations: built-in catalog models expose only
+  the effort axis in NSH (server option descriptors are not retained by
+  the catalog parse, so no traits button for built-ins); settings-page
+  model rows remain effort-only selects (their traits surface is M18/M21
+  territory); section headers are mouse-operated only (keyboard highlight
+  moves between models, not headers); provider prev/next commands have
+  no default bindings in the original either, so none are bound; legacy
+  model sections and New/Unavailable badges need catalog flags NSH does
+  not carry; options are stored and picker-managed but transport mapping
+  beyond the effort axis is not wired.
+  Verified: nsh check clean; targeted keyboard/filter/grouping/traits
+  tests; full suite green (see test log).
+
+  Details card (M09) — Density: ported resolveThreadDetailsCardDensity
+  verbatim; the card measures its content height via onLayout (full and
+  compact renderings recorded separately, keyed by the visible-item set
+  like the original contentKey) and drops full-only blocks as height
+  shrinks: environment, servers, automations and relationships are
+  full-only; open-in and repositories hide at essential. Sections now
+  follow ThreadDetailsPanel/Blocks grouping: Workspace (environment,
+  open-in, scripts), Version Control (branch, git actions, changes),
+  then Automations, Context and Machine load as their own sections,
+  with dividers only after a section that renders (the Version Control
+  divider follows the original rule: only at full density). Placement
+  threshold re-checked: card width is 17.5rem scaled by the interface
+  size (280px at 16), resolveThreadDetailsCardMode gained the width
+  parameter, and the 1012px/184px boundaries at the default size still
+  pass the existing unit test.
+  Field-by-field: Environment is now the panel RunContext row —
+  “Current checkout” / “Current worktree” / “New worktree” labels
+  (BranchToolbar.logic), folder/folder-git-2 icons, locked static row
+  with “Run context: {label}” aria and the path as tooltip once the
+  thread has messages (the composer rule), otherwise a Workspace menu
+  switching envMode; the previous machine-name row is gone (NSH is
+  local-machine only, no environment picker). Open-in is the panel
+  split row: “Open in {preferred}” primary (opens via open -a) plus a
+  “Choose editor” chevron menu over the detected editors
+  (EDITOR_DEFINITIONS ports contracts EDITORS ids/labels/commands;
+  probeAvailableEditors checks CLI names and /Applications bundles —
+  its printf quoting bug from the abandoned edit is fixed); the
+  preferred editor persists (LAST_EDITOR_STORAGE_KEY, original
+  “last-editor” semantics: stored id if available else first EDITORS
+  entry). Scripts keep the NSH action rows (run aria “Run {name}”) —
+  no primary-script split or t3.json import surface yet. Branch row is
+  now a plain label (“(detached HEAD)” when empty) — no checkout
+  picker in the card; PR rows and the collapse toggle stay. Changes
+  totals now read “vs HEAD” data correctly as “Uncommitted” (the old
+  hardcoded “vs origin/main” did not match the git-diff-HEAD totals),
+  with formatDiffCount grouping and the
+  “{additions} additions, {deletions} deletions” group aria.
+  Automations block implemented from real data: tasks bound to the
+  thread (threadId), heading with the “Manage scheduled tasks”
+  settings-2 action, per-row status dot (never/running/succeeded/
+  failed), schedule line via describeSchedule +
+  “· next {relative}” / “· paused”, Edit (aria “Edit {title}”),
+  Run now (aria, disabled while running), and the enable Switch
+  (aria Pause/Resume {title}). Context block implemented:
+  ThreadDetailsContext row with bar/tone (80% warning, 90% error),
+  “{used} / {max}” value via the ported formatContextWindowTokens,
+  typed aria (“Context: {used}% used”), and the multi-line tooltip
+  (used/max, input+cached, output); usedTokens is the OpenCode last
+  usage sum (input+output+cache read/write), maxTokens from the
+  catalog limit.context (parseProviderCatalog now retains it), and
+  lastUsage is persisted on the thread so the row survives restarts.
+  Machine load implemented as a macOS shell probe (top CPU idle,
+  sysctl hw.memsize/hw.ncpu, vm_stat available pages, df -k /) with a
+  pure parser (parseMachineLoadOutput), sampled when the block is
+  shown; rows are CPU/Memory/Disk UsageRows with the ported
+  formatBytes, no pressure tones. Empty card (nothing renders) now
+  shows the original “Choose what to show” button opening the
+  ThreadDetailsItemsMenuItems menu (Show in thread details checkboxes
+  wired to the same setThreadDetailsItem store as Settings, Reset to
+  default).
+  Deviations: blocks cannot be reordered (no drag grips or
+  threadDetailsOrder storage; fixed original default order);
+  repositories block renders nothing (no tracked-folder/task-folder
+  data model); servers block renders nothing (BrowserPanel port probe
+  is machine-wide, not per-thread discovered ports); relationships
+  block absent (no parent/child/side-chat linkage fields on Thread);
+  tasks block absent (no retained todowrite plan); usage-limits block
+  absent (NSH has no provider limit-window snapshots); context row has
+  no auto-compact threshold tick (no threshold source) and its
+  usedTokens is the last-turn OpenCode usage rather than a provider
+  context snapshot; open-in is macOS-local only (no SSH/remote editor
+  routing, no brand editor icons, no editor.openFavorite shortcut
+  label); branch selector/checkout absent; card right-click items
+  menu absent (empty-state menu only); machine-load sampling is
+  one-shot per open instead of live polling, and pressure tones are
+  not computed; density measurement counts list heights toward the
+  full height (the original excludes its scrollable lists), so tall
+  automation lists can drop density earlier; preview-miniplayer
+  overlap avoidance for the inline card is not implemented (M22).
+  Verified: nsh check clean; new tests for density/width/formatters,
+  machine-load parsing, preferred-editor flow, environment lock and
+  switch, automations toggle/run, context rendering, and the
+  empty-card items menu; macOS screenshot shows the full card with
+  real machine-load values.
+
+  Diff panel (M08) — Header rebuilt to the original ThreadDetailsPanel
+  sibling DiffPanel header: scope menu (Changes = branch-range vs the
+  merge-base with the default branch, Uncommitted = working tree vs
+  HEAD; Latest turn shipped disabled — no turn-diff data in NSH),
+  full-change totals (formatDiffCount grouping) that stay complete
+  when the preview is truncated, Refresh diff (rotate-cw; reloads the
+  git diff result and clears the branch cache), Expand/Collapse all
+  files (chevrons-up-down/down-up, driven by the DiffView ref files()
+  list and onFileToggle state), Diff layout segmented toggle writing
+  through to the persisted general diffLayout setting (stacked/split;
+  NSH unified maps to the original stacked), word-wrap toggle (local
+  override over the appearance setting, original override semantics),
+  whitespace toggle (local override over the settings default, which
+  is ignore=true in both), Hide test files toggle (only when test
+  files are present, with the “Show {n} hidden test file(s)” tooltip
+  and the all-hidden empty state with its Show test files button),
+  and the Show/Hide file tree toggle (persisted to
+  t1code-nsh.diff-file-tree-open.v1, original default off).
+  Data layer (src/workspace.ts): loadGitDiffResult/loadBranchDiffResult
+  return patch + truncated flag + full +/- totals; the local loaders
+  now include untracked files (git ls-files --others +
+  diff --no-index per file, capped at 50) which git diff HEAD alone
+  missed; the remote variants run the same inclusion over ssh
+  (buildRemoteDiffCommandWithUntracked / buildRemoteBranchDiffCommand;
+  the original buildRemoteDiffCommand is unchanged). When the 20k-char
+  preview cap cuts the patch, the panel shows the verbatim
+  “This preview exceeds the size limit…” notice while header totals
+  still count every change. Pure helpers ported: parsePatchFiles
+  (per-file path/status/oldPath/counts from diff headers, including
+  rename/copy and /dev/null added/deleted), splitPatchSections,
+  filterPatchTestFiles (display-only filtering; a selected test file
+  stays visible, per the original isFileShown), and
+  classifyChangedFile/isTestChangedFile verbatim from
+  packages/shared changedFileKind.ts (generated/mocks/tests/docs
+  buckets). File tree: right-side pane like the original
+  (Files header + shown count + Collapse/Expand all folders over
+  directory groups), rows show Pierre-style status letters
+  (A green / M amber / D red / R+C blue), basename, and per-file
+  +/- counts; clicking scrolls the DiffView to the file
+  (scrollToFile) and marks it selected. Per-file headers are custom
+  (renderFileHeader): collapse toggle with Expand/Collapse {path}
+  aria and Expand/Collapse diff tooltips, status letter, path,
+  counts, and the Copy file path button (copies the workspace-joined
+  path, check feedback). Empty states follow the original: clean
+  selection → “No net changes in this selection.”, unparseable/empty
+  branch load → “No patch available for this selection.”, branch
+  scope loading → “Loading changes...”. Files tab linkage: the
+  preview header gained Copy contents (with Copied feedback) and an
+  Open in {preferred editor} button (preferred editor from M09,
+  opens the absolute path). Timeline tool rows: expanded outputs that
+  carry a unified patch (diff --git header, fenced diff block, or a
+  bare hunk) now render through DiffView instead of plain text.
+  Syntax highlighting comes from NSH DiffView itself (per-file
+  language from the patch), verified by macOS screenshot on the real
+  repo diff (11k-line truncated preview, totals, notice, tree).
+  Deviations: no per-file lazy loading or paging (the 20k cap cuts
+  the whole patch, so the tree/header counts cover only the shown
+  prefix); no Latest turn / Turn submenu / Commits submenu and no
+  commit-sha display; no comparison-target (base ref) picker or
+  Remote only toggle — Changes always targets the merge-base with
+  the origin default branch; no multi-repository selector (single
+  project repo); the file tree is a fixed-width grouped list, not a
+  resizable Pierre tree (no resize handle, no per-folder persistence,
+  folders are single-level groups by full directory path); no
+  sticky-header intersection lazy-load and no too-large-file
+  info/retry affordance; icon substitutes where the extracted Lucide
+  set lacks the glyph (square-split-horizontal/vertical for
+  Rows3/Columns2, text-search for TextWrap, minus for Pilcrow,
+  flask-conical for FlaskConicalOff, rotate-cw for RefreshCw);
+  untracked remote inclusion breaks on filenames with newlines;
+  tool-call diffs are detected from output text only (no recorded
+  diffStr/changes metadata, raw added/deleted file contents are not
+  synthesized into patches, and the diff comment/annotation surface
+  is not wired); Files preview still has no in-place editing
+  (original CodeMirror editing/save flow absent) and no word-wrap
+  toggle of its own.
+  Verified: nsh check clean; new tests for patch parsing/classification/
+  filtering, the full panel interaction sequence (scope, layout
+  persistence, wrap/whitespace toggles, tree select, collapse-all,
+  copy path, refresh, scope switch), Files preview actions, and
+  timeline tool-diff rendering; macOS screenshot of the panel on the
+  real repo diff.
+
+  Terminals (M22) — The broker is now a daemon, mirroring the
+  original server-owned PTY sessions: pty-broker.py gained
+  serve/attach/kill modes. The daemon owns the shell on a real PTY
+  (controlling tty, winsize), serves it over a unix socket in the app
+  data dir, keeps a 512KB scrollback ring (the original
+  DEFAULT_MAX_TERMINAL_BUFFER_BYTES) replayed to each new attach
+  client, and handles the existing RS RESIZE control line plus a new
+  RS KILL line; short-lived commands that exit before the first
+  client attaches keep their output and exit code until a client
+  arrives (EXIT control line carries the code to the pane's
+  “[shell exited code N]” notice). Panes now spawn the attach client,
+  so unmounting a pane (tab switch, thread switch, drawer close)
+  only detaches — the shell keeps running and reattach replays
+  scrollback; sessions also survive app restarts (sockets live in the
+  data dir; a stale socket is rebound by the next serve).
+  Session identity is stable: drawer panes use
+  drawer:{threadId}:{paneId}, the right-panel tab uses
+  panel:{cwd}|{envId}, project-action runs use action:{runId} (the
+  actionRun record gained an id). Socket filenames are a 16-hex
+  dual-hash of the key (sun_path limits). Toolbar Restart and Close
+  now terminate the session (KILL + detach) instead of just killing
+  the client; closing a drawer tab or the panel Terminal tab ends
+  its session via killTerminalSession (fire-and-forget broker kill
+  mode), still behind the existing confirmTerminalClose dialog.
+  Drawer alignment: pane ids now use the original term-{n} scheme
+  (nextTerminalId ported from terminalLabels.ts, first pane term-1 =
+  DEFAULT_TERMINAL_ID), tab labels come from the ported
+  getTerminalLabel (“Terminal {n}”, falling back to the raw id),
+  a tab strip above the panes shows each terminal with its label,
+  active highlight, click-to-activate, and a per-tab Close
+  {label} button (confirm-gated like the toolbar close); the
+  terminal accessibility label is the session label. Per-thread
+  pane state (ids/active/orientation) is persisted in Storage
+  (t1code-nsh.terminal-panes.v1, validated by parseTerminalPanes)
+  and restored on launch, so labels and sessions line up across
+  restarts. The right-panel terminal tab gained SSH environment
+  launching (terminalEnv prop from App ), joining the drawer’s
+  existing ssh -tt broker exec (winsize drives remote window
+  change). Resize sync is unchanged in mechanism (pane onResize ->
+  RS RESIZE line -> daemon winsize ioctl) and now also applies to
+  reattached sessions.
+  Deviations: no Find in terminal (NSH TerminalRef exposes no
+  search/highlight API; the original FindBar needs xterm search);
+  no multi-group drawer (NSH keeps the single group with split
+  orientation + tabs; original multiple ThreadTerminalGroups with
+  per-group tab strips absent); split/new/close shortcut labels are
+  not rendered in tab aria (only mod+j toggle is bound in NSH;
+  original keybindings for split/new/close/cycle are not bound);
+  tab labels are static “Terminal {n}” (no running-process name from
+  a server summary — NSH has no session metadata feed); panel-tab
+  sessions key by cwd+environment, so two threads in the same
+  checkout share one panel terminal (original sessions are
+  per-thread); daemonized sessions are not swept on app exit (an
+  orphaned daemon keeps its shell until killed via the pane close
+  paths or manually; socket files are reclaimed on rebind); pane
+  splits are equal fractions without per-pane resize handles
+  (drawer height drag only); the pipe-shell fallback (web/headless)
+  is unchanged and non-persistent by nature.
+  Verified: broker protocol exercised directly (echo exit code,
+  interactive persistence across client kills, scrollback replay on
+  reattach, kill ends the session and the socket, fresh attach
+  after kill); nsh check clean; new tests for terminalNumber/
+  nextTerminalId/labels, pane-state parsing, session keys and socket
+  names, and the drawer tab add/close/persist flow; macOS screenshot
+  shows two real shells (daemon-backed) in the drawer with
+  Terminal 1/2 tabs after a close/reopen cycle.
+
+  Browser (M23) — URL rules aligned to packages/shared preview.ts:
+  normalizeBrowserInput now handles protocol-relative //host,
+  *.localhost/0.0.0.0/[::1] loopback hosts over http (original
+  LOOPBACK_PREFIX_PATTERN + endsWith .localhost), bare host:port,
+  and rejects non-web schemes (about:/data:/chrome:...) instead of
+  falling through to search; file-path handling and the settings
+  search template stay NSH additions on top. Local server discovery
+  replaced the fixed DEV_PORTS fetch probe with a real scanner
+  (probeLocalServers in agent.ts): lsof -iTCP -sTCP:LISTEN -F pcn
+  parsed by parseLsofListenOutput (loopback/wildcard tokens from the
+  original LSOF_LOCAL_HOST_TOKENS, deduped by port with
+  loopback-specific binds winning), then HTTP confirmation per port
+  via curl through the login shell (NSH fetch is
+  capability-scoped to declared hosts and cannot confirm arbitrary
+  loopback ports — discovered in the macOS test host); a 16-candidate
+  cap sorted by port, with the old DEV_PORTS fetch probe kept only as
+  fallback when the scan finds nothing. The empty-state server list
+  now matches PreviewLocalServerCard: process name (or “Listening”)
+  as title and host:port as description, opening
+  http://{host}:{port}/ on click; for SSH-environment threads the
+  probe is skipped entirely (local listeners would be the wrong
+  machine). Chrome row: added the original “Open in system browser”
+  button after the URL input; the element picker button now carries
+  the original annotate labels (“Annotate preview” /
+  “Cancel annotation”, tooltips “Annotate elements, regions, and
+  drawings” / “Cancel annotation (Esc)”) over the existing picker
+  behavior. Preview menu restructured to the original order/items:
+  Find on page, Hard reload, Open separate preview window,
+  Show/Hide device toolbar, Appearance (cycle), Zoom in/out/Reset
+  (flat items), Clear cookies and Clear cache as separate items
+  (JS-injected approximations); the NSH-only Copy URL, Open in
+  external browser, and combined Clear browsing data items were
+  removed. Device toolbar: added the “Dimensions” caption, fixed
+  the preset Select aria to “Browser device preset” (it previously
+  read “Show device toolbar”), localized the literal
+  Viewport width/height labels, added the aspect-ratio lock toggle
+  (link icon; commitCustomDimensions preserves the locked ratio on
+  custom-dimension edits, rotation recomputes it), renamed Rotate
+  to “Rotate viewport”, removed the NSH-only zoom cluster (zoom
+  lives in the menu + ZoomIndicator, as in the original), and made
+  Close (“Close device toolbar”) stop resetting the viewport preset
+  to Responsive. Mini player aligned to previewMiniPlayerLayout:
+  default box 320x320 (PREVIEW_MINI_PLAYER_DEFAULT_BOX), edge gaps
+  12, bottom-left anchored at the left edge; the header is now
+  draggable (responder drag offsets on top of the corner anchor,
+  replacing nothing — the NSH Move corner cycle button stays as an
+  addition); aria labels match the original (“Open preview in
+  right panel”, “Close floating preview”); pop-out still opens the
+  separate native Window and docks back via Open in panel.
+  Deviations: the browser import wizard is not ported — it needs the
+  desktop bridge/full-disk-access + keychain cookie-store reads and
+  server browser profiles (none exist in NSH; capabilities do not
+  grant other browsers’ profile directories); no screenshot or
+  video recording button (NSH WebViewRef has no capture API);
+  no Open DevTools menu item (no WebView devtools API); Appearance
+  and Zoom are flat cycling/menu items instead of submenus; mini
+  player has no free resize (fixed compact/expanded sizes, min-size
+  240x150 not enforced), no obstacle avoidance against the composer
+  or details card (fixed anchor offsets instead), and no drag
+  across corners (offset from the anchor only); pop-out state is
+  not tracked (the separate-window item does not toggle to Close);
+  discovered servers are machine-wide scans, not per-thread
+  terminal/agent-attributed ports (no origin/process-owner thread
+  attribution, no configured-URL merge from project settings);
+  remote-environment previews still load loopback URLs locally (no
+  preview tunnel/gateway — the empty-state server probe is merely
+  suppressed for SSH threads); annotation remains element-pick to
+  clipboard/composer text (no region/drawing annotations, no
+  annotation attachments).
+  Verified: nsh check clean; new tests for URL normalization
+  (loopback subdomains, protocol-relative, scheme rejection, search
+  template, file paths), lsof parsing, chrome system-browser button
+  and menu clear items, and the aspect-ratio lock math (390x844 ->
+  780x1688); macOS screenshot of the empty state listing real
+  machine listeners (process names + host:port) via the lsof scan.
+
+  Provider auth flows (M19) — The original flow is server-driven
+  (providerAuthState phases idle/starting/waiting/verifying/
+  succeeded/failed/cancelled with browser/deviceCode/terminal/
+  credentials interactions pushed to ProviderAuthenticationSection);
+  NSH has no auth server, so the Account row in the Providers page
+  was restructured around the flows NSH can actually run, reusing
+  its probe + terminal machinery:
+  - accountKindFor (pure, exported) classifies an instance as
+    signedIn (probe authenticated), terminal (codex/claude CLI login
+    command exists and binary probed), credentials (antigravity with
+    gemini-api-key/agent-platform authMethod), acp (antigravity OAuth
+    or acpRegistry with a probed binary), or none. Cursor is
+    explicitly none: NSH has no cursor transport (the original flow
+    drives the Cursor SDK login and creates an SDK API key), so its
+    CURSOR_API_KEY env field remains the only path, as before.
+  - Descriptions follow the original copy table subset: signed-in
+    shows “Signed in as {email}” with the redacted-until-click email
+    (redactedPlaceholder port already in persistence; toggle aria
+    “Toggle account email visibility”, reveal/hide tooltips;
+    claude auth-status JSON now captures emailAddress/email into
+    ProviderProbe.email, persisted via CachedProviderProbe.email —
+    codex status reports no email, so codex shows plain
+    “Signed in.”), credentials shows “Connect on {machine} to load
+    models.”, otherwise “Sign in on {machine}.” (machineName signal,
+    the NSH equivalent of the original environment label).
+  - Controls: signed-in terminal drivers get Change account
+    (reopens the login terminal) and Sign out (inline confirm row
+    with the original warning copy; AlertDialog.show does not render
+    in the headless test host and NSH settings dialogs otherwise use
+    inline confirms — deviation), running the real CLI logout
+    (codex logout / claude auth logout via providerLogoutArgs +
+    runProviderLogout through the login shell) then re-probing.
+    Credentials Connect re-probes after the live-saved API key field
+    (the NSH runtime field below the row is the credential store).
+    ACP/antigravity-OAuth Sign in runs acpAuthenticateOnce: a
+    throwaway ACP session (ensureAcpSession) whose initialize
+    authMethods are now retained on the session, explicitly
+    authenticating the chosen/first agent-or-env_var method, then
+    disposing the session and re-probing; the outcome message shows
+    in the row description (authNotes keyed by instance).
+  - The sign-in terminal modal gained a stable broker session key
+    (auth:{instanceId}, so reopening reattaches the same login
+    shell), a session label, a Cancel sign-in button that KILLs the
+    broker session (vs Close/X which only detaches), and re-probes
+    the instance on close so the Account row reflects the result.
+  Deviations: no server auth state machine — phases
+  starting/verifying/failed/cancelled and their status copy are not
+  tracked (the terminal modal is the flow; failure surfaces as the
+  probe staying unauthenticated); no Sign-in method Select (ACP
+  method choice is automatic first agent/env_var method; multiple
+  advertised methods are not listed); browser and deviceCode ACP
+  interactions are not driven (only agent/env_var authenticate is
+  attempted; a browser-method agent will fail the authenticate call
+  and the error text shows in the row); no paste-the-code/callback
+  URL form (claude/codex terminal flows complete in the terminal
+  itself); no Open browser/Copy sign-in link buttons (no
+  authorizationUrl source in NSH flows); sign-out does not stop
+  running threads (original server logout does) and uses an inline
+  confirm instead of the desktop dialog; signed-in email exists
+  only for claude (codex status has no email); cursor sign-in is
+  absent entirely (no NSH cursor transport).
+  Verified: nsh check clean; new tests for accountKindFor gating
+  (terminal/signedIn/credentials/acp/none incl. cursor exclusion),
+  providerLogoutArgs, the signed-in email reveal + sign-out confirm
+  cancel flow, and the sign-in modal Cancel path; macOS screenshot
+  of the Codex Account row (redacted email, Sign out + Change
+  account) on a seeded authenticated probe.
+
+  Probes & maintenance (M18) — Compatibility advisory is NOT always
+  empty in the original: apps/server ships bundled policies in
+  model-manifest.json (compatibility array: codex/claudeAgent/cursor/
+  opencode/antigravity/kiro/pi/muse/fx ranges keyed by T3 version)
+  and applies them server-side (providerCompatibility.ts), with a
+  remote manifest refresh on top. NSH now bundles the same policies
+  verbatim (BUNDLED_COMPATIBILITY_POLICIES) and ports
+  resolveProviderCompatibility + satisfiesSemverRange (shared
+  semver.ts comparator logic incl. ^ ranges) + the Homebrew
+  stale-metadata suffix (latestVersionStatus and the
+  “brew update && …” message when the detected update command is a
+  brew upgrade and both current and latest rate unsupported/broken).
+  Matching uses NSH app version 1.0.0 for t3CodeRange (satisfies the
+  newest policy rows; deviation: NSH has no remote manifest fetch,
+  so policies never evolve past the bundled copy). The advisory now
+  drives providerVersionAdvisory presentation first (original
+  precedence): graceful/unsupported/broken versions show
+  Limited support / Unsupported version / Known broken version with
+  the policy message (or “Use {recommendation} for full support.”),
+  latest-incompatible suppresses the plain Update-available path,
+  and the existing behind-latest logic follows. Broken versions also
+  refuse new turns: App send() checks the selected provider's
+  advisory and surfaces brokenVersionDetail (“{name} {version} does
+  not work with this T3 Code release. Update {name} to {target},
+  then retry.”) via agentNote instead of starting the turn (queued
+  follow-ups to a running turn unaffected, mirroring session-open
+  refusal).
+  Install-method detection ported path-based from
+  maintenanceResolver.ts: mise installs/shims/command-wrappers
+  (manual-only when the driver's mise upgrade is disabled — opencode
+  v1, whose mise tool would cross generations), Nix store (manual),
+  native self-update gates (opencode curl installer path
+  ~/.opencode/bin with HOME redirected to the install home; claude
+  native launcher paths; codex standalone-home path with CODEX_HOME
+  set to the owning home), then vite-plus (vp i -g), bun (BUN_INSTALL
+  derived from the bin path), pnpm, yarn, volta (image-packages path),
+  npm-global proven by lib/node_modules prefix (npm install -g
+  --prefix … --allow-scripts=…), and Homebrew kegs (brew upgrade /
+  --cask; fx only for the fx-agent formula, otherwise manual) —
+  resolution order mise → nix → native → package managers → npm →
+  homebrew → fallback (manual when the driver requires a native path
+  or the binary lives under node_modules, else native). Per-driver
+  definitions: opencode (opencode-ai / @opencode/cli by generation,
+  upgrade --method curl), claudeAgent (@anthropic-ai/claude-code,
+  update), codex (@openai/codex, update), pi
+  (@earendil-works/pi-coding-agent, update --self), fx (native
+  upgrade, brew fx-agent special case). updateProviderCli now probes
+  the binary, detects the method from its path, and runs the
+  detected command (manager names resolved through the login shell
+  PATH); manual-only installs run nothing and report failure.
+  Probe environment gained MISE_OFFLINE=1 (original
+  providerProbeEnvironment) so mise shims never download during
+  status probes.
+  Deviations: detection uses only the probed command path — no
+  realpath/shim following, no mise ls/which ownership verification
+  (mise-upgrade eligibility is path-shape only), no wrapper-script
+  reading (mise exec wrappers, pi bun-binary release detection, muse
+  launcher sync update), no MacPorts detection, no brew prefix
+  confirmation via brew --prefix, no pnpm --allow-build version gate
+  (pnpm ≥10.4 flag omitted), manager executables resolved via login
+  shell PATH instead of absolute resolved paths, no remote manifest
+  refresh for compatibility policies, no managed (T3-installed)
+  install source tracking (ProviderInstallState managed/local and
+  targeted-version installs are not modeled; NSH installs stay the
+  curl/npm terminal flows from the Install rows), no compatibility
+  banner in chat (the refusal note at send time is the surface), and
+  latest-version lookups remain the existing four-driver registry/
+  channel probes (brew info / npm outdated / mise latest lookups
+  from the resolver are not ported, so brew- and mise-managed
+  installs may show behind-latest from the npm registry answer
+  instead of their manager's answer).
+  Verified: nsh check clean; new tests for semver ranges, policy
+  resolution across drivers (incl. cursor date pattern, muse
+  revision pattern, antigravity patterns), the Homebrew stale-
+  metadata suffix, brokenVersionDetail, install-method detection
+  (native opencode/codex homes, mise manual gate, npm prefix proof,
+  bun BUN_INSTALL, pnpm, brew cask/formula incl. fx-agent gate, nix
+  manual), and the broken-version send refusal; macOS screenshot of
+  the Known broken version advisory on a seeded codex 0.140.0 probe.
+
+  Transports (M20) — Audit outcome per driver against the original
+  packages, then three steering implementations landed:
+  - Pi (provider-pi rpc): set_model + set_thinking_level from the
+    composer effort already existed; missing were mid-turn steering
+    and extension UI. steerPi now sends the prompt record with
+    streamingBehavior "steer" (original PiAdapter.steerTurn shape:
+    prompt + streamingBehavior steer, fire-and-forget under the
+    session permit) reusing the extracted piPromptPayload builder
+    (message + base64 images, text files inlined). extension_ui_request
+    is handled in the prompt listener: confirm maps onto the standard
+    permission flow (extension_ui_response {confirmed} via a new
+    piPermPending resolver wired into replyPermission under the
+    "pi:" session prefix); input/select/editor are answered
+    {cancelled: true} (NSH StreamHandlers has no user-input surface —
+    deviation); notify/setStatus/setWidget/setTitle are ignored
+    (original emits system notices/setStatus state — deviation); no
+    expiry handling for timed extension requests.
+  - Codex app-server (effect-codex-app-server protocol): the session
+    now tracks activeTurnId (captured from turn/start result and
+    turn/started notifications, cleared on settle) and steerCodex
+    issues turn/steer {threadId, expectedTurnId, input} with the
+    shared buildCodexInput builder (text + image items, file
+    attachments inlined as text, as in turn/start). Approvals,
+    compact (thread/compact/start), model/effort on turn/start and
+    stop (turn/interrupt) already matched the original shapes.
+  - Claude stream-json: steerClaude writes a user record to the
+    long-lived stdin mid-turn via the extracted buildClaudeContent
+    builder (the CLI queues it into the active turn); control_request
+    can_use_tool approvals, --resume from the persisted session id,
+    --effort/--model spawn flags and interrupt-on-stop already
+    matched. ACP (provider-acp): session/new + set_model/set_config_
+    option + permission reverse requests already matched; fs/terminal
+    client capabilities stay false (original AcpSessionRuntime also
+    defaults fs read/write false and terminal false — only specific
+    flavors such as copilot enable a client filesystem, deviation);
+    ACP has no steer primitive, so App keeps the queued-chip path for
+    ACP provider ids. OpenCode v1/v2: v2 true steer already existed
+    (steerOpenCode delivery:"steer" + sighting); v1 keeps the legacy
+    concurrent-loop steer (a second prompt loop on the same session;
+    original v1 adapter steers through the same prompt_async queue —
+    deviation: NSH may double-render overlapping polling windows in
+    rare races). App send() now dispatches true steer for pi/codex/
+    claudeAgent (user row lands immediately, steer transport invoked,
+    failure removes the row and falls back to a queued chip — the v2
+    pattern generalized), ACP queues, replay/v1 keep legacy loops.
+  Positioning verified: cursor has no NSH transport (original drives
+  the Cursor SDK login/session APIs; NSH cursor models can only arrive
+  through another backend such as OpenCode sub-providers), grok is
+  the cursor driver under the Grok Build name in the original
+  (provider-cursor), muse uses the proprietary MSP SDK protocol
+  (@muse-code/sdk spawnMspConnection) which NSH does not implement —
+  muse turns fall through to the OpenCode transport and fail visibly
+  as unavailable rather than silently (deviation).
+  Verified: nsh check clean; new pure tests for the three payload
+  builders (pi/codex/claude shapes incl. image items and inlined
+  files); existing queue-mode and v2-steer suites green; full suite
+  green. No macOS screenshot this round (steering is protocol-level;
+  the dev machine has no pi/codex/claude auth session to drive a live
+  steer against — recorded here instead of faking one).
+
+  Catalog & selection (M21) — Audit against shared/model.ts,
+  web modelSelection.ts/providerModels.ts/modelOrdering.ts and
+  contracts model.ts, then four alignment fixes:
+  - Alias-aware resolution ported: normalizeModelSlug (trim +
+    MODEL_SLUG_ALIASES_BY_PROVIDER codex/cursor maps verbatim) and
+    resolveSelectableModelId (exact slug -> case-insensitive name ->
+    case-insensitive alias -> alias-normalized slug), exported from
+    agent.ts. The picker now resolves the stored selection through
+    it for both initial highlight and row selected state, so a stored
+    "gpt-5-codex" highlights/selects the gpt-5.4 row as the original
+    draft resolution does. (Send paths already passed the stored
+    slug through untouched, matching resolveEffectiveDefaultModel-
+    Selection's preserve-unavailable behavior for started threads.)
+  - Picker model list rules aligned to getAppModelOptionsForInstance:
+    custom models are exempt from the hidden-models filter (original
+    applyInstanceModelPreferences keeps isCustom rows visible) while
+    builtins still honor hiddenModels; customs are normalized
+    (slug length cap 256, skip built-in collisions and duplicates —
+    previously NSH could double-list a custom that the catalog also
+    carried); rows are stable-sorted by the instance modelOrder
+    preference (sortModelsByOrder port; favorites remain the separate
+    rail as before).
+  - Unavailable selection preservation: for runtime-catalog drivers
+    (codex/opencode/antigravity/cursor/pi/acpRegistry) a stored
+    selection whose slug is missing from the catalog (and not hidden
+    and not a runtime default alias such as antigravity-default/
+    acpRegistry "default") is appended as its own picker row
+    (appendUnavailableDynamicModelSelection port), so the current
+    model stays visible instead of silently falling back.
+  - Default fallback chain ported: getDefaultServerModelSlug
+    implements getDefaultServerModel's tail (first catalog model ->
+    DEFAULT_MODEL_BY_PROVIDER -> DEFAULT_MODEL gpt-6.3-astra; the
+    isDefault-flag rung has no NSH catalog equivalent) and the picker
+    uses it to init the highlight when no stored selection exists.
+    CODEX_STATIC_MODELS updated to the original preferred fallback
+    order (gpt-6.3-astra, gpt-6-astra, gpt-5.6-sol, gpt-5.6-terra,
+    gpt-5.4). Composer modelSelection prop now resolves through the
+    same chain the send path uses (per-thread prefs -> project
+    defaults -> effective thread defaults by environment) instead of
+    per-thread prefs only.
+  Catalog sub-provider visibility was re-audited against
+  isProviderInstancePickerVisible (entry.enabled) +
+  deriveProviderInstanceEntries: catalogProviderVisible already
+  mirrors it per driver (enabled instance gates the provider, OpenCode
+  sub-providers ride the opencode instance, acp: ids ride their
+  acpRegistry instance, replay stays as offline fallback only) — no
+  change needed there. Effort sources re-audited: OpenCode variants,
+  Pi thinkingLevelMap keys, Codex supportedReasoningEfforts and the
+  static Claude alias list (CLAUDE_EFFORT_LEVELS low..max + default)
+  match the original descriptor sources NSH can see; per-model
+  effort caps from the Claude manifest (supportedEffortLevels per
+  slug, settings-source clamping) are not ported — NSH claude models
+  are family aliases, so caps were recorded as a deviation rather
+  than faked per-alias.
+  Deviations: no isDefault-flag rung in default resolution (NSH
+  catalog parses carry no isDefault; server catalog.defaults still
+  seeds the picker rail); no pickModelSelection option-retention
+  semantics beyond the existing effort/options records (re-picking
+  the same model keeps options in NSH only where the picker writes
+  them back — effort bar/traits paths from M07); hidden custom models
+  can still be hidden from the Settings models tab (tab behavior
+  unchanged; only the picker exemption matches the original);
+  text-generation model options filtering (supportsTextGeneration
+  per-model exclusions) not applied in the picker (NSH text-gen
+  resolution already defaults separately); remote-manifest catalog
+  evolution (ModelManifest refresh replacing bundled models) not
+  implemented — NSH catalogs come from the live serve/stdio probes.
+  Verified: nsh check clean; new tests for alias/name resolution,
+  slug normalization, default-model fallback chain, modelOrder
+  sorting, runtime default aliases, and the unavailable-selection
+  picker row; existing picker suites (keyboard, sections, traits,
+  sub-provider badges) green in the full run. No macOS screenshot
+  this round (picker visuals unchanged from M07's verified states;
+  the unavailable-row case is covered by the headless picker test).
+
+M24 环境/远程（peer links / 负载均衡 / PR 路由）：
+  对照原版 packages/client-runtime/src/state/peerLinks.ts
+  （peerLinkHealth/linkThroughRoutes，EXPIRY_WARNING_DAYS=5）、
+  linkBatch.ts（linkBackOffer/linkBackBlockLabel）、
+  load-balancing.ts（chooseLoadBalancedEnvironment）、
+  apps/web/src/components/settings/environmentsMap.logic.ts
+  （linkTroubleRank、fleetTwoWayLinks 双向边合并）与
+  LinkedEnvironmentsSettings.tsx（对话框文案/续期提示），以及服务端
+  apps/server/src/auth/EnvironmentAuth.ts MCP_CLIENT_SESSION_TTL=30 天
+  （与 NSH PEER_LINK_EXPIRY_MS 一致，确认无需改值）。
+  移植进 src/persistence.ts：linkThroughRoutes（full-access 且健康
+  reachable 才成路由，首见优先，跳过源自身）、linkBackOffer
+  （hidden/blocked/offered 四阻断枚举原样）、linkTroubleRank +
+  worseLinkHealth（expired<failing<unreachable<expiring<fine）、
+  chooseLoadBalancedEnvironment（新鲜窗 15s / 未来偏差 5s /
+  cpu>=0.95 或可用内存<=5% 剔除，score=weight*cores*(1-cpu)*memAvail，
+  alwaysOn 优先于分数）。src/SettingsView.tsx 接线：链接对话框机器
+  菜单新增「{label} · via {via}」路由条目（选中显原版经由提示）、
+  已链接目标显续期提示、link-back 开关改由 linkBackOffer 门控
+  （blocked 显 linkBackBlockLabel 对应原文）；舰队图双向边健康改为
+  worseLinkHealth 合并（同访问级别两向合并为一条线的既有逻辑不变）。
+  PR 路由（general.pullRequestRouting）与摘要经核对已与原版一致，未改。
+  偏差：路由可达性以存储记录健康（lastError/到期）近似原版实时探测；
+  无 EnvironmentRoutesList 的账户级连接路由编辑/学习路由；peer 授权
+  （pairing code 签发/校验）仍为本地记录模拟，无真实跨机凭据交换；
+  远程目录/终端/serve/隧道与真实配对的真机回归需手动执行
+  （headless 测试宿主不可 spawn）：SSH 环境打开目录与终端、
+  远程 serve 启停与隧道端口、两台真实机器互链与反向链、过期链接
+  重联续期。已验证：nsh check 干净；新增纯规则测试（路由过滤/
+  首路由优先、link-back 全分支、troubleRank 序、负载均衡剔除条件与
+  alwaysOn）与对话框 UI 测试（经由链接落盘、禁用目标阻断文案）；
+  全量 172/172 通过；macOS 截图确认舰队图与链接区渲染无回归。
+
+M26 文本生成接线 + 用量源（Wave G）：
+  对照原版 apps/web/src/textGenerators.ts（TEXT_GENERATOR_PRESETS/
+  textGeneratorDisplayName/textGeneratorBrand/nextTextGeneratorId/
+  useTextGenerationTargets/textGeneratorSnapshot）、
+  TextGeneratorsSettings.tsx（列表行、两步向导、TASKS 三任务、
+  TextGenerationTaskPicker 的 follows/tested 状态）、
+  apps/server/src/textGeneration/TextGenerators.ts（test 一次
+  "Reply with OK." tiny 请求、haiku/mini 模型挑选仅服务端测试路径）与
+  textGeneratorDrivers.ts（chat/completions 与 anthropic messages
+  请求体、max_tokens 截断判定、空文本判定）、
+  ThreadTitleRegenerationService（标题走 textGenerationModelSelection
+  + threadTitleInstructions）。NSH 落地：agent.ts 新增
+  buildTextGeneratorChatRequest/parseTextGeneratorCompletion 纯函数与
+  runTextGenerator/testTextGeneratorModel/generateTextWithSelection
+  （生成器直连端点，其余走既有 OpenCode 文本生成会话；密钥经 env 传
+  curl 不进 argv）。App.tsx generationModelFor 链在 writerModel 后加
+  textGenerationModel 一档（对齐原版 writer 缺省回落文本生成模型），
+  commit/PR/分支名三处生成改走 generateTextWithSelection；标题生成
+  （首轮自动命名与重生成）在选中启用生成器时异步走端点并拼入
+  titleInstructions，失败回落本地派生标题。SettingsView：文本生成
+  目标清单（textGenCatalog）= 目录提供方（同 id 被生成器替换）+
+  启用生成器（模型经 listTextGeneratorModels 懒拉，缺失时保留已选模
+  型行），Threads 文本生成模型、SourceControl 写作/评审指南选择器与
+  firstSelection 改用该清单；向导第二步落地三任务行（各自 Follows
+  状态、生成器专属 Test 按钮与 "{model} answered. It works." 回执、
+  连接句改原版 Switch any of these 长句）。语音清理新增存储字段
+  GeneralSettings.speechPostProcessingModel（原版
+  speechPostProcessingModelSelection），NSH 无语音运行时仅存储。
+  用量源对照 UsageProviderSettings.tsx / AddUsageLimitSourceDialog
+  (.logic sourceIdFromUrl) / contracts providerUsageLimits.ts
+  （HttpQuotaResponse v1、UsageLimitSourceAccount）与服务端
+  usage/UsageLimitSources.ts + cliproxyApi.ts（管理接口
+  v0/management/auth-files、api-call 透传、codex usage/credits、
+  claude oauth/usage、grok billing）、provider-core usageLimits.ts
+  与 codexUsageLimits.ts/claudeUsageLimits.ts 的窗口转换。NSH 落地：
+  UsageSource 形态改 {kind: cliproxy|http, label?, url, key, enabled}
+  （旧 relay/name 存储自动迁移），sourceIdFromUrl 原样移植，设置区
+  按原版重建（Add hub/Add HTTP source、Hub URL/Endpoint URL、
+  Management key/Bearer token (optional)、Label (optional)、原版
+  canSave 校验禁用保存、行标题 label||url、CLI Proxy/HTTP quota
+  source + Disabled 后缀、移除改行内确认原文案）；采集
+  fetchUsageLimitSource 经 curl 拉取（HTTP 配额 v1 解析；hub 走
+  auth-files + 逐账号 api-call 读 codex/claude/grok 窗口/重置额度/
+  路由模型，账号级失败降级 unavailable probeFailed 行），快照展示于
+  源行下（账号名 + 窗口百分比 + 重置额度数）。偏差：无用量轮询与
+  重置额度兑换、无本地转录历史用量扫描（UsageService）、用量页/
+  Composer 横幅/详情卡额度面未移植（快照仅 Providers 页）；向导第
+  二步与 hub 采集依赖 spawn+真实端点，headless 不可达（纯函数与选择
+  器保留行由测试覆盖，真实端点手动回归）；标题提示词为 NSH 短指令。
+  已验证：nsh check 干净；新增测试（请求体/响应解析、选择器生成器行
+  与保留行、usage 源迁移/sourceIdFromUrl/三转换器/配额解析/UI 添加
+  与行内确认删除）；全量 174 例复跑确认（新增 speech 字段同步更新
+  两处整形断言）。
+
+M25 Bots 会话/记忆/预算（Wave G）：
+  对照原版 apps/server/src/bots/botTemplates.ts（buildBotContextBlock/
+  buildMentionedBotContextBlock/buildMentionedBotStubBlock/
+  buildDelegatedBotContextBlock/buildConsolidationPrompt/botIconSvg/
+  isDirectBotWorkspace、MENTIONED 4KiB 上限）、BotContextService.ts
+  （prepareTurnContext/prepareMentionedBotsContext 的哈希缓存交付语义：
+  未变不重发、提及降级 stub、每轮至多 5、失败回滚）、BotService.ts
+  （metadata.memory 逐机器人预算、ensureHomeChat/consolidateMemory）、
+  apps/web Bots UI（BotMemoryDrawer 字节徽章按 metadata 预算、
+  BotContextChip 结构化提及）。NSH 落地：src/bots.ts 抽出共享的
+  persona/memory 区块构建并补齐三构建器、botIconSvg（首字母+哈希背景
+  色，writeBotFiles 改用）、isDirectBotWorkspace、botWorkspaceHash
+  （原版哈希输入项同集）、findBotMentions（文本 @Title 解析：顺序、
+  去重、同位最长标题优先）、planBotDelivery 纯计划器（直连上下文与
+  提及块按哈希门控、提及未变 stub、至多 5）；BotRecord 新增
+  maxSoulBytes/maxMemoryBytes（解析默认 8192、写入 .t3-bot.json、
+  记忆抽屉徽章与上下文截断改用记录值）；App 发送主路径接入交付计划
+  并在回合失败时回滚哈希（stdio 各传输共用同一 promptText，一处接入
+  全覆盖）；ThreadView @ 菜单合并机器人条目（bot 图标、标题/slug 匹
+  配、插入 @Title），App 传入 bots() 列表。偏差：提及为文本令牌非结构
+  化 chips、无 delegate_task 工具与委托会话运行（委托构建器仅纯函数）、
+  交付缓存不跨重启且不按原生会话/压缩计数分键、提及预算不接模型窗
+  handoff 计算（budget_exceeded stub 不自动触发）、steering 续发不注
+  入上下文。已验证：nsh check 干净；新增测试（四构建器文案与截断、
+  图标首字母/字号、工作区判定、提及解析边界、交付计划去重/变更重发/
+  5 上限、Composer @ 菜单插入令牌），既有 bots 纯函数与 UI 套件回归绿。
+
+M17 命令面板（Wave G）：
+  对照原版 apps/web/src/components/CommandPalette.logic.ts
+  （buildRootGroups/filterCommandPaletteGroups/buildNestedSearchItems/
+  RECENT_THREAD_LIMIT=12、占位符文案）、CommandPaletteResults.tsx
+  （分组标签行、空状态双文案、高亮行渲染）、shortcuts/
+  commandPaletteCommands.ts，以及 packages/shared/src/paletteSearch.ts
+  （foldCharacter/foldInPlace/foldWords/foldSearchQuery 与
+  scoreSearchTerms/rankSearchGroups 的质量分层、PALETTE_THREAD_LIMIT=20、
+  PALETTE_MESSAGE_LIMIT=10）。NSH 落地：新增 src/paletteSearch.ts
+  移植折叠四函数与分层评分（整名 100 / 短语词首整词 85 / 全词 70 /
+  全词出现 65 / 词首前缀 60 / 词中短语 50 / 子序列 45，含双引号精确
+  查询语义）与稳定排序；App 面板重建为分组列表——空查询 Actions +
+  Recent Threads(12)，查询时 Actions/Threads(20)/Projects/Settings/
+  In messages(10) 多源组按组内最高分排序（平局固定序），"> " 前缀仅
+  操作组；线程项可按项目名命中（分数-5），消息项给原消息片段；行渲染
+  图标+分段高亮+右侧提示，组头标签行，占位符与双空状态文案对齐原版，
+  键盘上下环绕。项目项打开其最近线程或在该项目新建（newThread 项目
+  参数化）。偏差：无 typo 容忍/近端加权/子菜单（动作子菜单、主题项、
+  Suggestions 嵌套搜索）/文件与内容搜索覆盖层/拖拽定位；消息搜索仅
+  短语包含无质量分级行。已验证：nsh check 干净；新增纯函数测试
+  （折叠/各档分数/精确查询/排序与高亮范围）与 UI 测试（mod+k 打开、
+  分组可见、查询过滤、> 仅操作、回车执行关闭）；macOS 截图确认分组、
+  图标、高亮与提示渲染。
+
+Wave G 尾项判定与落地（自动安顿 / 空闲压缩 / 更新动作 / 图片缩放）：
+  自动安顿对照服务端 orchestration-v2/ThreadSettlementService.ts
+  （isAutoSettlementCandidate 候选门、resolveAutoSettlementAt 不活跃
+  分支与延后唤醒锚、pullRequestSettles 合并分支）：NSH 落地不活跃分支
+  ——src/persistence.ts 新增 shouldAutoSettleThread/threadLastActivityMs
+  纯判定（归档/settled 覆盖/置顶/autoSettleDisabled/运行中/排队/延后
+  未到期为门，activity 取 createdAt 与末消息 createdAt、延后到期时间
+  晚于两者时为锚，天数阈值取 sidebarAutoSettleAfterDays），App 在持久化
+  加载完成（persistenceReady 后）扫描安顿过期线程，demo 种子不经此路；
+  合并安顿因 NSH 线程不存 PR 快照不可达（hasPullRequest 恒 false，
+  keepPullRequests 门保留待数据）。空闲压缩对照 IdleCompactionService/
+  IdleCompaction.ts（仅 Claude、需 promptCacheExpiresAt 与 ≥100K token
+  用量）：NSH 无缓存过期数据面，判定不可达，手动 /compact 已有。
+  更新运行动作对照桌面 bridge.downloadUpdate：NSH 无应用内更新通道
+  （nsh 工具链更新），提供方 CLI 更新已运行。展开图片缩放对照
+  ZoomableImage（1..8x、点击切换、ctrl+wheel、拖拽、键盘 +/-/0）：NSH
+  落地點擊切换 1x<->2x 与导航复位（Image onPress + 宽度百分比缩放，
+  testID=expanded-image）；键盘裸键名绑定 enter/+/-//0 在 NSH keymap
+  下使 ThreadView 挂载抛错，已移除（点击路径保留）；滚轮/捏合/平移/
+  标注未移植。已验证：nsh check 干净；新增测试（安顿谓词全门、加载扫
+  安顿落盘、图片点击缩放布局变化），并回归画廊导航测试。
+
+M30 快捷键全表审计（Wave H）：
+  对照原版 packages/shared/src/keybindings.ts DEFAULT_KEYBINDINGS
+  全表与 KeybindingsSettings.logic.ts COMMAND_LABELS，逐条映射 NSH
+  keymap 绑定（App/ThreadView/ModelPicker/SettingsView）。新增绑定：
+  mod+shift+b（toggleDetails）、mod+alt+b（setColumnOpen）、mod+t
+  （openRightTab terminal）、mod+n/mod+shift+o（newThread）、
+  mod+shift+[/]（cycleThreadByKey 环绕切线程）、mod+shift+s
+  （setThreadSettled）、mod+shift+p（togglePinThread）、mod+z（末条
+  用户消息 undoTurn，运行中跳过）、mod+o（preferredEditorDef +
+  openInEditor）、mod+alt+shift+a（外观 system→light→dark 循环，
+  对齐 APPEARANCE_OPTIONS 顺序）、Escape 在面板全关时 stopGeneration、
+  ModelPicker 内 mod+shift+ArrowUp/Down（moveProviderHighlight 按
+  provider 分区环绕高亮）。设置页 kbGroups 同步新增行与 locale。
+  偏差：终端/预览聚焦门控类绑定未接（NSH 无聚焦态）、F6 焦点循环、
+  composer 弹层类、mod+shift+m、usage/themeEditor/reopenClosed 无表
+  面、newLocal/newWithoutProject 无参数面、ctrl+enter 未映射；裸键
+  名绑定（enter/+/-）在 NSH keymap 下使 ThreadView 挂载抛错（实测），
+  已移除该类绑定（图片缩放键盘步进随之放弃，保留点击切换）。
+  已验证：nsh check 干净；新增 UI 测试（mod+n 新建、mod+shift+p 置顶
+  落盘、mod+shift+] 切线程）。
+
+M29 文案全量审计（Wave H）：
+  脚本审计 locales/app.yml（2156 键）：zh 缺失 0，zh==en 的 27 键均为
+  专名/缩略术语；与原版 i18n/translations/en.json+zh.json 按英文原文
+  对齐 1644 条，635 条差异中绝大多数是 NSH 既定术语（线程/拉取请求/
+  worktree/Bot/落定/休眠）对原版译法（会话/PR/工作树/机器人/搞定/稍后
+  处理）的系统性选择，保持不改（同英文多 id 的一对多映射另见 About：
+  原版两个 About 分别译主题/关于，NSH 关于为设置页语境正解）。明确错译
+  修正 8 处：重启后续续线程→重启后继续线程（叠字）、Not installed 去尾随
+  句号、Conventional Commits→约定式提交、Sync ref 同步分支→同步引用、
+  Issues 的 zh 残留英文 issue→议题、裸 Settle/Un-settle 的搞定→落定/
+  取消落定（与全站 settle 术语统一）、on settle 回合结束→安定时（延后
+  时机组标签）、补录路径→笔记路径。未引用键清理：全仓双/单引号字面量扫
+  描删除 191 键，nsh check 类型兜底（期间误删 4 个含转义引号的确认键
+  Close/Delete/Unpin/Archive thread "%{..}"?，已按原格式与引号样式补回
+  并复检无其他转义引号键遗漏）。踩坑：语言包首行 _version: 2 被块切分
+  脚本吞掉会导致 rust-i18n 降级 v1 解析、Translations 类型全键带 .en/.zh
+  后缀而全站报错——已补回，后续任何整文件重写须保留首行。已验证：
+  nsh check 干净；全量回归确认无运行时缺失键回退异常。
+
+M28 主题 token 与图标（Wave H）：
+  Token 对照原版 apps/web/src/index.css 全部 --* 变量（290）：NSH 的
+  31 个语义 token（nsh.json cssVars 与 theme.ts LIGHT/DARK_VARS 同集）
+  与原版核心语义层一致；逐项核 NSH 实际引用面（class 名与 token()
+  调用）后仅 destructive/error 家族未定义，已按原版值补齐（light：
+  destructive/error=#ef4444、foreground=#b91c1c；dark 按原版
+  color-mix(in srgb, red-500 90%, white) 近似 #f15757、foreground
+  red-400 #f87171）。其余原版变量为 Tailwind color-* 别名、动画、舞台/
+  玻璃效果与对比度派生层，NSH 无引用面，未移植。图标对照原版实际从
+  lucide-react 导入的 228 个图标名与 NSH Icon.tsx 的 110 个：从原版
+  node_modules lucide-react 0.564.0 的 dist ESM 生成图标节点补齐 137
+  个缺失项（含 alert-triangle→triangle-alert 等别名文件解析、clock3/
+  code2 等数字别名连字符化、anchor 手工补），现 247 个，覆盖原版全部
+  实际导入（create-lucide 为工厂函数误报不计）；NSH 代码字面引用的图
+  标此前仅 refresh-cw 缺失（文本生成器「刷新」按钮渲染为空），本次修复。
+  已验证：nsh check 干净；新增图标覆盖测试（247 名单含 refresh-cw 等
+  抽样）；token 补齐经主题既有测试回归。
+
+M27 数据模型审计（Wave H）：
+  脚本对账原版 packages/contracts/src/settings.ts ServerSettings 的
+  99 个字段与 NSH src/persistence.ts、src/theme.ts、src/data.ts、
+  src/bots.ts 全部接口字段：43 个同名或经改名对应（逐项映射见
+  MODULE-COMPARISON M27 行，含 providerModelPreferences 并入 NSH
+  ModelPrefs、usageLimitSources 对应 UsageSource、textGenerators
+  对应 TextGeneratorEntry 记录、projectSettingsOverrides 对应
+  ProjectDefaults 按项目映射等结构性对应），共享字段默认值抽样核对
+  一致（sidebarAutoSettleAfterDays=7、keepAwakeWhileAgentsWork/
+  enableProviderUpdateChecks/promptSuggestionsEnabled=true、
+  snoozeLimitedThreads/autoResumeLimitedThreads=false、
+  responseStreamingMode=paragraph、fastWorktreeCheckout=false）。
+  无 NSH 对应面的字段均为无表面项（语音运行时字段、用量页定价/别名/
+  过滤、环境默认主题与外观、迁移标志、设备引导完成与 GitHub 星标提示、
+  自动 git 拉取间隔、隐藏标签、禁用技能列表、后台压缩开关、MCP 登录
+  忽略、observability、sourceControlHosts 存储（NSH 改实时探测）、
+  previousWorktreesDirectories、projectAgentBrowserAccessOverrides、
+  cloudSpeechCredentials 等），不新增无源字段。NSH 独有字段限于结构
+  性记录（会话 id 恢复、环境记录、探测缓存），均有原版出处或模块轮次
+  记录。本轮无代码变更（审计结论：形状对齐现状成立）。
+M31 原生能力审计（Wave H）：
+  回溯各模块系统能力实现并对照 NSH 原生机制：已用原生者——i18n
+  （t/setLocale，引 nsh.dev/zh-CN/docs/i18n）、List 访问器响应式、
+  Popover/Menu/Select、原生 TextView Markdown 与 DiffView、Storage、
+  keymap、fetch（OpenCode 回环）。自研且有实证限制者——PTY：Rust
+  nshm PTY 在 macOS 开发宿主不可加载（AGENTS.md 探索记录），故用
+  python3 broker 守护进程；文本生成/用量源/本地服务器探测：NSH fetch
+  仅授权 127.0.0.1 作用域，任意回环端口确认与公网端点不可达，故走登录
+  shell curl（密钥经 env）；git/机器负载（top/sysctl/vm_stat/df）无
+  原生面，走 spawn。能力面盘点 nsh.json：process.execute 为精确二进制
+  清单（含 /bin/zsh 登录壳），network 仅 127.0.0.1 http GET/POST，
+  fs 读含 ${homeDir} 整目录——原因是 MCP 配置源需读 ~/.claude.json
+  而单文件授权在 NSH fs 返回 ENOTDIR（agent.ts 注释存证），若 NSH
+  后续支持文件级授权应收紧为点文件清单；写面限 dataDir/两项目根/
+  .config/opencode 与各提供方点目录。Rust crate
+  ext/t1code-nsh-native（Badge/Format/Counter）保留但 macOS 宿主下
+  TS 不可导入，应用零引用。方法论偏差：多数既往轮次 PLAN 未逐条引
+  NSH 文档页（当时直接使用原生组件），后续轮次按 AGENTS.md 先查文档
+  再自研并在 PLAN 引用。本轮无代码变更。

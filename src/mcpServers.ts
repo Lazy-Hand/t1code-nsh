@@ -64,13 +64,25 @@ export function mcpConfigOf(
   return Object.hasOwn(configs, name) ? configs[name] : undefined;
 }
 
-function isLocalMcpUrl(url: string): boolean {
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.startsWith("[") ? hostname.slice(1, -1) : hostname;
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return host.startsWith("127.");
+  return host === "::1";
+}
+
+/** Where T3 may send an upstream credential (original mcpUpstreamDestination):
+ * HTTPS anywhere, plain HTTP only to loopback; userinfo refused. */
+function parseCredentialDestination(text: string): URL | undefined {
+  let url: URL;
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    url = new URL(text);
   } catch {
-    return false;
+    return undefined;
   }
+  if (url.username !== "" || url.password !== "") return undefined;
+  if (url.protocol === "https:") return url;
+  return url.protocol === "http:" && isLoopbackHost(url.hostname) ? url : undefined;
 }
 
 /**
@@ -109,11 +121,11 @@ export function gatewayLikeOf(
     signIn: "signed-out",
     unavailable: !config.enabled
       ? "turned-off"
-      : !gatewayEnabled
-        ? "labs-off"
-        : isLocalMcpUrl(t.url)
-          ? undefined
-          : "insecure-address",
+      : parseCredentialDestination(t.url) === undefined
+        ? "insecure-address"
+        : !gatewayEnabled
+          ? "labs-off"
+          : undefined,
   };
 }
 
@@ -210,29 +222,66 @@ export interface AgentMcpSourceLike {
   readonly agent: string;
   readonly file: string;
   readonly project?: string;
+  readonly disabled?: boolean;
 }
 
 export interface AgentMcpServerLike {
   readonly name: string;
   readonly transport?: McpTransportConfig;
   readonly unsupported?: string;
+  readonly dropped?: ReadonlyArray<string>;
   readonly sources: ReadonlyArray<AgentMcpSourceLike>;
+}
+
+function firstByName<T extends { name: string }>(
+  entries: ReadonlyArray<T>,
+  caseInsensitive = false,
+): T[] {
+  const seen = new Set<string>();
+  return entries.filter((entry) => {
+    const key = caseInsensitive ? entry.name.toLowerCase() : entry.name;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function toStoredTransport(t: McpTransport): McpTransportConfig | undefined {
   if (t.type === "stdio") {
+    const passthroughVars = (t.envPassthrough ?? []).map((name) => ({
+      name,
+      value: "$" + "{" + name + ":-}",
+      sensitive: false,
+    }));
     return {
       type: "stdio",
       command: t.command,
       args: [...t.args],
-      env: t.env.map((v) => ({ name: v.name, value: v.value, sensitive: false })),
+      env: firstByName([
+        ...t.env.map((v) => ({ name: v.name, value: v.value, sensitive: v.sensitive ?? false })),
+        ...passthroughVars,
+      ]),
     };
   }
   if (t.type === "http") {
+    const bearerVar = t.bearerEnvVar
+      ? [{ name: "Authorization", value: "Bearer " + "$" + "{" + t.bearerEnvVar + "}", sensitive: false }]
+      : [];
     return {
       type: "http",
       url: t.url,
-      headers: t.headers.map((v) => ({ name: v.name, value: v.value, sensitive: false })),
+      headers: firstByName(
+        [
+          ...t.headers.map((v) => ({ name: v.name, value: v.value, sensitive: v.sensitive ?? false })),
+          ...bearerVar,
+          ...(t.envHttpHeaders ?? []).map((v) => ({
+            name: v.name,
+            value: v.value,
+            sensitive: false,
+          })),
+        ],
+        true,
+      ),
     };
   }
   return undefined;
@@ -240,23 +289,16 @@ function toStoredTransport(t: McpTransport): McpTransportConfig | undefined {
 
 function addressKey(t: McpTransport): string {
   // Mirrors the original sameServerKey: name + transport + address +
-  // variable name/value pairs, length-prefixed joins unneeded with NULs.
+  // variable name/value pairs, length-prefixed so boundaries cannot collide.
+  let parts: string[];
   if (t.type === "stdio") {
-    return [
-      "stdio",
-      t.command,
-      ...t.args,
-      ...t.env.flatMap((v) => [v.name, v.value]),
-    ].join("\u0000");
+    parts = ["stdio", t.command, ...t.args, ...t.env.flatMap((v) => [v.name, v.value])];
+  } else if (t.type === "http") {
+    parts = ["http", t.url, ...t.headers.flatMap((v) => [v.name, v.value])];
+  } else {
+    return "unsupported:" + t.kind;
   }
-  if (t.type === "http") {
-    return [
-      "http",
-      t.url,
-      ...t.headers.flatMap((v) => [v.name, v.value]),
-    ].join("\u0000");
-  }
-  return `unsupported:${t.kind}`;
+  return parts.map((p) => String(p.length) + ":" + p).join("\u0000");
 }
 
 function tildePath(path: string, home: string): string {
@@ -280,9 +322,14 @@ export function aggregateAgentMcpServers(
       agent: entry.sourceLabel,
       file: tildePath(def?.path ?? entry.sourceId, home),
       ...(entry.project ? { project: tildePath(entry.project, home) } : {}),
+      ...(entry.disabled ? { disabled: true } : {}),
     };
     const existing = byKey.get(key);
     if (existing) {
+      if (entry.dropped?.length) {
+        const merged = new Set([...(existing.dropped ?? []), ...entry.dropped]);
+        (existing as { dropped?: string[] }).dropped = [...merged];
+      }
       if (!existing.sources.some((s) => s.driver === source.driver && s.file === source.file && s.project === source.project)) {
         existing.sources.push(source);
       }
@@ -291,6 +338,7 @@ export function aggregateAgentMcpServers(
     const transport = toStoredTransport(entry.transport);
     byKey.set(key, {
       name: entry.name,
+      ...(entry.dropped?.length ? { dropped: [...entry.dropped] } : {}),
       ...(transport ? { transport } : {}),
       ...(entry.transport.type === "unsupported" ? { unsupported: entry.transport.kind } : {}),
       sources: [source],

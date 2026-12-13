@@ -72,20 +72,25 @@ export function BrowserMiniPlayer(props: {
     );
   };
 
+  const dragOffset = signal({ x: 0, y: 0 });
+  let dragStart: { px: number; py: number; ox: number; oy: number } | null = null;
   const posStyle = () => {
-    const w = expanded() ? 480 : 340;
-    const h = expanded() ? 340 : 240;
+    const w = expanded() ? 480 : 320;
+    const h = expanded() ? 360 : 320;
     const c = corner();
+    const off = dragOffset();
     return {
       position: "absolute" as const,
       width: w,
       height: h,
       zIndex: 45,
       ...(c === "top-right"
-        ? { top: 64, right: 16 }
+        ? { top: 64, right: 12 }
         : c === "bottom-left"
-          ? { bottom: 120, left: 272 }
-          : { bottom: 120, right: 16 }),
+          ? { bottom: 120, left: 12 }
+          : { bottom: 120, right: 12 }),
+      ...(off.x !== 0 ? { marginLeft: off.x } : {}),
+      ...(off.y !== 0 ? { marginTop: off.y } : {}),
     };
   };
 
@@ -97,7 +102,26 @@ export function BrowserMiniPlayer(props: {
       style={posStyle()}
       accessibilityLabel={t("Floating browser preview")}
     >
-      <View class="h-8 px-2 flex-row items-center gap-1 border-b border-border/60 bg-background">
+      <View
+        class="h-8 px-2 flex-row items-center gap-1 border-b border-border/60 bg-background"
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={(e) => {
+          dragStart = { px: e.pageX, py: e.pageY, ox: dragOffset().x, oy: dragOffset().y };
+        }}
+        onResponderMove={(e) => {
+          if (!dragStart) return;
+          dragOffset.set({
+            x: dragStart.ox + (e.pageX - dragStart.px),
+            y: dragStart.oy + (e.pageY - dragStart.py),
+          });
+        }}
+        onResponderRelease={() => {
+          dragStart = null;
+        }}
+        onResponderTerminate={() => {
+          dragStart = null;
+        }}
+      >
         <Icon name="globe" size={12} />
         <Text class="flex-1 text-xs font-medium text-foreground" style={{ numberOfLines: 1 }}>
           {props.state.title || props.state.url}
@@ -146,14 +170,15 @@ export function BrowserMiniPlayer(props: {
         </Button>
         <Button
           class={btnCls}
-          accessibilityLabel={t("Open in panel")}
+          accessibilityLabel={t("Open preview in right panel")}
           onPress={() => props.onDockToPanel(props.state)}
         >
           <Icon name="panel-right" size={12} />
         </Button>
         <Button
           class={btnCls}
-          accessibilityLabel={t("Close")}
+          accessibilityLabel={t("Close floating preview")}
+          tooltip={t("Close floating preview")}
           onPress={props.onClose}
         >
           <Icon name="x" size={12} />

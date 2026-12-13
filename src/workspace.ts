@@ -246,24 +246,362 @@ export function capDiffText(body: string): string {
 }
 
 /** `git diff HEAD` summary plus the patch body, capped for display. */
-export async function loadGitDiff(cwd: string, env?: EnvironmentRecord): Promise<string> {
-  if (env) {
-    const r = await runRemote(env, buildRemoteDiffCommand(cwd));
-    const body = r.stdout.trim();
-    if (body) return capDiffText(body);
-    if (r.code !== 0) throw remoteError(r.stderr, r.code, "git diff failed");
-    return "(no changes against HEAD)";
-  }
-  const { stdout, stderr } = await run(
-    "git",
-    ["diff", "HEAD"],
-    { cwd, timeoutMs: 15000 },
-  );
-  const body = stdout.trim();
-  if (body) return capDiffText(body);
-  if (stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
-  return "(no changes against HEAD)";
+export const NO_CHANGES_PATCH = "(no changes against HEAD)";
+export const DIFF_PREVIEW_MAX_CHARS = 20000;
+
+export interface DiffLoadResult {
+  patch: string;
+  truncated: boolean;
+  additions: number;
+  deletions: number;
 }
+
+/** Pure: count +/- lines of a patch body (headers excluded). */
+export function countPatchLines(body: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of body.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function finishDiffResult(body: string): DiffLoadResult {
+  const trimmed = body.trim();
+  const counts = countPatchLines(trimmed);
+  return {
+    patch: trimmed ? capDiffText(trimmed) : NO_CHANGES_PATCH,
+    truncated: trimmed.length > DIFF_PREVIEW_MAX_CHARS,
+    additions: counts.additions,
+    deletions: counts.deletions,
+  };
+}
+
+async function appendUntrackedLocal(cwd: string, body: string): Promise<string> {
+  try {
+    const { stdout } = await run(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      { cwd, timeoutMs: 10000 },
+    );
+    const files = stdout.split(String.fromCharCode(0)).filter(Boolean).slice(0, 50);
+    let out = body;
+    for (const f of files) {
+      try {
+        const r = await run("git", ["diff", "--no-index", "--", "/dev/null", "--", f], {
+          cwd,
+          timeoutMs: 10000,
+        });
+        const text = r.stdout.trim();
+        if (text) out += (out ? "\n" : "") + text;
+      } catch {}
+    }
+    return out;
+  } catch {
+    return body;
+  }
+}
+
+async function runGitQuiet(args: string[], cwd: string): Promise<string | null> {
+  try {
+    const r = await run("git", args, { cwd, timeoutMs: 10000 });
+    return r.code === 0 ? r.stdout : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveBaseRefLocal(cwd: string): Promise<string> {
+  const headRef = (await runGitQuiet(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd))?.trim();
+  const defaultBranch = headRef?.startsWith("origin/") ? headRef.slice("origin/".length) : null;
+  const candidates = [defaultBranch, "main", "master"].filter(
+    (c): c is string => !!c,
+  );
+  for (const cand of candidates) {
+    const mb = (await runGitQuiet(["merge-base", "HEAD", "origin/" + cand], cwd))?.trim();
+    if (mb) return mb;
+  }
+  for (const cand of candidates) {
+    const mb = (await runGitQuiet(["merge-base", "HEAD", cand], cwd))?.trim();
+    if (mb) return mb;
+  }
+  return defaultBranch ? "origin/" + defaultBranch : "origin/main";
+}
+
+/** Remote git diff including untracked files (original uncommitted scope). */
+export function buildRemoteDiffCommandWithUntracked(cwd: string): string {
+  return (
+    REMOTE_PATH_PREFIX +
+    remotePathResolveSnippet(cwd) +
+    'git -C "$p" diff HEAD; git -C "$p" ls-files --others --exclude-standard | while IFS= read -r f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
+  );
+}
+
+/** Remote branch-range diff: working tree against the merge-base with the
+ * default branch (original Changes scope), untracked files included. */
+export function buildRemoteBranchDiffCommand(cwd: string): string {
+  return (
+    REMOTE_PATH_PREFIX +
+    remotePathResolveSnippet(cwd) +
+    'base=$(git -C "$p" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed "s/^origin\///"); [ -n "$base" ] || base=main; mb=$(git -C "$p" merge-base HEAD "origin/$base" 2>/dev/null) || mb="origin/$base"; git -C "$p" diff "$mb"; git -C "$p" ls-files --others --exclude-standard | while IFS= read -r f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
+  );
+}
+
+/** Uncommitted diff result: tracked changes vs HEAD plus untracked files,
+ * with full totals and truncation flag (original preview semantics). */
+export async function loadGitDiffResult(
+  cwd: string,
+  env?: EnvironmentRecord,
+): Promise<DiffLoadResult> {
+  if (env) {
+    const r = await runRemote(env, buildRemoteDiffCommandWithUntracked(cwd));
+    const body = r.stdout.trim();
+    if (body) return finishDiffResult(body);
+    if (r.code !== 0) throw remoteError(r.stderr, r.code, "git diff failed");
+    return finishDiffResult("");
+  }
+  const { stdout, stderr } = await run("git", ["diff", "HEAD"], { cwd, timeoutMs: 15000 });
+  const body = stdout.trim();
+  if (!body && stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
+  return finishDiffResult(await appendUntrackedLocal(cwd, body));
+}
+
+/** Branch-range diff result (original Changes scope). */
+export async function loadBranchDiffResult(
+  cwd: string,
+  env?: EnvironmentRecord,
+): Promise<DiffLoadResult> {
+  if (env) {
+    const r = await runRemote(env, buildRemoteBranchDiffCommand(cwd));
+    const body = r.stdout.trim();
+    if (body) return finishDiffResult(body);
+    if (r.code !== 0) throw remoteError(r.stderr, r.code, "git diff failed");
+    return finishDiffResult("");
+  }
+  const base = await resolveBaseRefLocal(cwd);
+  const { stdout, stderr } = await run("git", ["diff", base], { cwd, timeoutMs: 15000 });
+  const body = stdout.trim();
+  if (!body && stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
+  return finishDiffResult(await appendUntrackedLocal(cwd, body));
+}
+
+export type PatchFileStatus = "modified" | "added" | "deleted" | "renamed" | "copied";
+
+export interface PatchFileEntry {
+  path: string;
+  oldPath: string | null;
+  status: PatchFileStatus;
+  added: number;
+  deleted: number;
+}
+
+function stripGitPathPrefix(p: string): string {
+  let s = p.trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try {
+      s = JSON.parse(s) as string;
+    } catch {}
+  }
+  if (s === "/dev/null") return s;
+  if (s.startsWith("a/") || s.startsWith("b/")) return s.slice(2);
+  return s;
+}
+
+function splitDiffGitHeader(line: string): { aPath: string; bPath: string } | null {
+  const rest = line.slice("diff --git ".length).trim();
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < rest.length && tokens.length < 2) {
+    while (i < rest.length && rest[i] === " ") i += 1;
+    if (i >= rest.length) break;
+    if (rest[i] === '"') {
+      let j = i + 1;
+      while (j < rest.length && rest[j] !== '"') {
+        if (rest[j] === "\\") j += 1;
+        j += 1;
+      }
+      tokens.push(rest.slice(i, j + 1));
+      i = j + 1;
+    } else {
+      let j = rest.indexOf(" ", i);
+      if (j < 0) j = rest.length;
+      tokens.push(rest.slice(i, j));
+      i = j;
+    }
+  }
+  if (tokens.length < 2) return null;
+  return { aPath: stripGitPathPrefix(tokens[0]), bPath: stripGitPathPrefix(tokens[1]) };
+}
+
+/** Pure: per-file summary of a unified patch (path, status, +/- counts). */
+export function parsePatchFiles(patch: string): PatchFileEntry[] {
+  if (!patch || patch.trim() === NO_CHANGES_PATCH) return [];
+  const entries: PatchFileEntry[] = [];
+  let cur: PatchFileEntry | null = null;
+  let aPath: string | null = null;
+  let bPath: string | null = null;
+  let sawNew = false;
+  let sawDeleted = false;
+  let renameFrom: string | null = null;
+  let copyFrom: string | null = null;
+  const finish = () => {
+    if (!cur) return;
+    if (sawDeleted) {
+      cur.status = "deleted";
+      cur.path = aPath ?? cur.path;
+    } else if (bPath && bPath !== "/dev/null") {
+      cur.path = bPath;
+    }
+    if (renameFrom) {
+      cur.status = "renamed";
+      cur.oldPath = renameFrom;
+    } else if (copyFrom) {
+      cur.status = "copied";
+      cur.oldPath = copyFrom;
+    } else if (sawNew) {
+      cur.status = "added";
+    }
+    entries.push(cur);
+  };
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      finish();
+      const heads = splitDiffGitHeader(line);
+      aPath = heads?.aPath ?? null;
+      bPath = heads?.bPath ?? null;
+      sawNew = false;
+      sawDeleted = false;
+      renameFrom = null;
+      copyFrom = null;
+      cur = {
+        path: bPath ?? aPath ?? "",
+        oldPath: null,
+        status: "modified",
+        added: 0,
+        deleted: 0,
+      };
+      continue;
+    }
+    if (!cur) {
+      if (line.startsWith("--- ")) {
+        const p = stripGitPathPrefix(line.slice(4));
+        cur = { path: p, oldPath: null, status: "modified", added: 0, deleted: 0 };
+        aPath = p === "/dev/null" ? null : p;
+        bPath = null;
+        sawNew = p === "/dev/null";
+      }
+      continue;
+    }
+    if (line.startsWith("new file")) sawNew = true;
+    else if (line.startsWith("deleted file")) sawDeleted = true;
+    else if (line.startsWith("rename from ")) renameFrom = stripGitPathPrefix(line.slice("rename from ".length));
+    else if (line.startsWith("copy from ")) copyFrom = stripGitPathPrefix(line.slice("copy from ".length));
+    else if (line.startsWith("--- ")) {
+      const p = stripGitPathPrefix(line.slice(4));
+      if (p === "/dev/null") sawNew = true;
+      else aPath = p;
+    } else if (line.startsWith("+++ ")) {
+      const p = stripGitPathPrefix(line.slice(4));
+      if (p === "/dev/null") sawDeleted = true;
+      else bPath = p;
+    } else if (line.startsWith("+")) cur.added += 1;
+    else if (line.startsWith("-")) cur.deleted += 1;
+  }
+  finish();
+  return entries.filter((e) => e.path && e.path !== "/dev/null");
+}
+
+/** Pure: split a patch into per-file sections (order aligned with
+ * parsePatchFiles). A preamble before the first file header joins the
+ * first section. */
+export function splitPatchSections(patch: string): { path: string; text: string }[] {
+  const entries = parsePatchFiles(patch);
+  if (entries.length === 0) return [];
+  const lines = patch.split("\n");
+  const sections: { path: string; lines: string[] }[] = [];
+  let cur: { path: string; lines: string[] } | null = null;
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      cur = { path: entries[sections.length]?.path ?? "", lines: [line] };
+      sections.push(cur);
+    } else if (cur) {
+      cur.lines.push(line);
+    } else {
+      cur = { path: entries[0].path, lines: [line] };
+      sections.push(cur);
+    }
+  }
+  return sections.map((s) => ({ path: s.path, text: s.lines.join("\n") }));
+}
+
+/** Port of classifyChangedFile (packages/shared changedFileKind.ts). */
+export function classifyChangedFile(path: string): "code" | "tests" | "mocks" | "generated" | "docs" {
+  const segments = path.split("/");
+  const name = segments.pop() ?? "";
+  const dirs = segments.map((segment) => segment.toLowerCase());
+  const inDir = (set: ReadonlySet<string>) => dirs.some((dir) => set.has(dir));
+  const GENERATED_FILES = new Set([
+    ".terraform.lock.hcl", "bun.lock", "bun.lockb", "cargo.lock", "composer.lock",
+    "deno.lock", "flake.lock", "gemfile.lock", "go.sum", "gradle.lockfile",
+    "mix.lock", "npm-shrinkwrap.json", "package-lock.json", "package.resolved",
+    "packages.lock.json", "pdm.lock", "pipfile.lock", "poetry.lock", "pubspec.lock",
+    "uv.lock", "yarn.lock",
+  ]);
+  const GENERATED_NAME =
+    /(^zz_generated\.|\.generated\.|\.gen\.|\.(g|freezed)\.dart$|\.pb\.(gw\.)?go$|\.(pb|grpc)\.swift$|\.pb(grpc|enum|json|server)?\.dart$|_pb2(_grpc)?\.pyi?$|_pb\.(js|ts|d\.ts)$|\.pb\.(cc|h)$|\.min\.(js|css)$|\.([cm]?js|jsx|d\.[cm]?ts|css)\.map$)/i;
+  const GENERATED_DIRS = new Set(["__generated__", "_generated", "generated"]);
+  const MOCK_NAME = /(\.snap$|\.(mocks?|fixtures?|stubs?|fakes?)\.[^.]+$)/i;
+  const MOCK_PREFIX = /^([Mm]ocks?|[Ff]ixtures?|[Ss]tubs?|[Ff]akes?)([-_.A-Z]|$)/;
+  const MOCK_DIRS = new Set([
+    "__fixtures__", "__mocks__", "__snapshots__", "fakes", "fixture",
+    "fixtures", "mock", "mocks", "stubs", "testdata",
+  ]);
+  const TEST_NAME =
+    /(\.(test|spec|e2e|eval|stories)\.[^.]+$|\.(test|spec)-d\.[cm]?[jt]sx?$|\.cy\.[cm]?[jt]sx?$|_(tests?|spec)\.[^.]+$|^test_.+\.py$|^tests\.py$|^conftest\.py$|^(vitest|jest)\.setup\.[^.]+$)/i;
+  const CLASS_TEST_NAME = /(Tests?|Spec)\.(java|kt|kts|scala|groovy|cs|php|swift|m)$/;
+  const TEST_DIRS = new Set([
+    "__tests__", "__test__", "cypress", "e2e", "evals", "spec", "specs", "test", "tests",
+  ]);
+  const DOCS_NAME = /\.(md|mdx|markdown|rst|adoc|txt)$/i;
+  const NOT_DOCS_NAME = /^(requirements.*|constraints.*|CMakeLists|robots|llms)\.txt$/i;
+  if (GENERATED_FILES.has(name.toLowerCase()) || GENERATED_NAME.test(name) || inDir(GENERATED_DIRS))
+    return "generated";
+  if (MOCK_NAME.test(name) || MOCK_PREFIX.test(name) || inDir(MOCK_DIRS)) return "mocks";
+  if (TEST_NAME.test(name) || CLASS_TEST_NAME.test(name) || inDir(TEST_DIRS)) return "tests";
+  if (DOCS_NAME.test(name) && !NOT_DOCS_NAME.test(name)) return "docs";
+  return "code";
+}
+
+/** Port of isTestChangedFile (changedFileKind.ts): tests and mocks count. */
+export function isTestChangedFile(path: string): boolean {
+  const kind = classifyChangedFile(path);
+  return kind === "tests" || kind === "mocks";
+}
+
+/** Pure: the patch as shown with test files optionally hidden (a selected
+ * test file stays visible, matching the original isFileShown rule). */
+export function filterPatchTestFiles(
+  patch: string,
+  hideTests: boolean,
+  selectedPath: string | null,
+): { patch: string; testCount: number; fileCount: number } {
+  const entries = parsePatchFiles(patch);
+  const testCount = entries.filter((e) => isTestChangedFile(e.path)).length;
+  if (!hideTests || testCount === 0) return { patch, testCount, fileCount: entries.length };
+  const sections = splitPatchSections(patch);
+  if (sections.length !== entries.length) return { patch, testCount, fileCount: entries.length };
+  const shown = sections.filter(
+    (s) => s.path === selectedPath || !isTestChangedFile(s.path),
+  );
+  return { patch: shown.map((s) => s.text).join("\n"), testCount, fileCount: entries.length };
+}
+
+/** Back-compat wrapper: patch text only. */
+export async function loadGitDiff(cwd: string, env?: EnvironmentRecord): Promise<string> {
+  return (await loadGitDiffResult(cwd, env)).patch;
+}
+
 // --- File preview (Files tab) ------------------------------------------------
 
 export interface FilePreview {

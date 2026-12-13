@@ -15,6 +15,8 @@ import { Button, Input, Menu, MenuItem, Select } from "nsh/base";
 import { homedir } from "os";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
+import { probeLocalServers } from "./agent";
+import type { EnvironmentRecord } from "./persistence";
 
 // Preview browser for the right panel & pop-out window (original
 // PreviewPanel / PreviewChromeRow / PreviewFindBar / PreviewMoreMenu /
@@ -74,6 +76,23 @@ export const BROWSER_HISTORY_KEY = "t1code-nsh.browser-history.v1";
 
 const DEV_PORTS = [5173, 5174, 5175, 3000, 3001, 4173, 4321, 8080, 8000, 5000, 4200, 9000];
 
+/** Pure: loopback host check for user-typed input (original
+ * LOOPBACK_PREFIX_PATTERN + *.localhost handling in preview.ts). */
+export function isLoopbackInputHost(text: string): boolean {
+  const hostPart = text.split("/")[0].split("?")[0].split("#")[0].toLowerCase();
+  const host = hostPart.startsWith("[")
+    ? hostPart.slice(0, hostPart.indexOf("]") + 1)
+    : hostPart.split(":")[0];
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "127.0.0.1" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "[::1]"
+  );
+}
+
 export function normalizeBrowserInput(
   raw: string,
   cwdAbs: string,
@@ -82,7 +101,11 @@ export function normalizeBrowserInput(
   const text = raw.trim();
   if (!text) return null;
   if (/^https?:\/\//i.test(text)) return text;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return null;
+  if (/^\/\/[^/?#\s]/.test(text)) return "https:" + text;
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(text);
+  if (schemeMatch && !/^https?$/i.test(schemeMatch[1])) {
+    if (!/^\d+([/?#]|$)/.test(schemeMatch[2])) return null;
+  }
   const isPath =
     text.startsWith("/") ||
     text.startsWith("~/") ||
@@ -94,19 +117,19 @@ export function normalizeBrowserInput(
     let abs = text;
     if (abs === "~") abs = homedir() ?? abs;
     else if (abs.startsWith("~/")) abs = (homedir() ?? "~") + abs.slice(1);
-    else if (!abs.startsWith("/")) abs = `${cwdAbs}/${abs}`;
+    else if (!abs.startsWith("/")) abs = cwdAbs + "/" + abs;
     try {
-      return new URL(abs, `file://${cwdAbs}/`).href;
+      return new URL(abs, "file://" + cwdAbs + "/").href;
     } catch {
-      return `file://${encodeURI(abs)}`;
+      return "file://" + encodeURI(abs);
     }
   }
-  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(text)) {
-    return `http://${text}`;
+  if (isLoopbackInputHost(text)) {
+    return "http://" + text;
   }
   const hostPart = text.split("/")[0];
   if (!/\s/.test(text) && (hostPart.includes(".") || hostPart.includes(":"))) {
-    return `https://${text}`;
+    return "https://" + text;
   }
   if (searchTemplate) {
     return searchTemplate.replace("%s", encodeURIComponent(text));
@@ -261,11 +284,16 @@ let tabSeq = 0;
 
 export function BrowserPanel(props: {
   cwd?: string;
+  env?: EnvironmentRecord;
   maxWidth?: number;
   homepage?: string;
   restoreTabs?: boolean;
   searchTemplate?: string;
   defaultZoomFactor?: number;
+  defaultAppearance?: "system" | "light" | "dark";
+  defaultViewport?:
+    | { kind: "fill" }
+    | { kind: "sized"; width: number; height: number; presetId?: string };
   initialUrl?: string;
   requestedPreview?: { seq: number; url: string } | null;
   hideMiniPlayerAction?: boolean;
@@ -283,7 +311,7 @@ export function BrowserPanel(props: {
   const nav = signal<WebViewNavigation | null>(null);
   const loadError = signal<string | null>(null);
   const history = signal<BrowserHistoryEntry[]>([]);
-  const servers = signal<string[]>([]);
+  const servers = signal<{ host: string; port: number; processName: string; url: string }[]>([]);
   const refs: Record<string, WebViewRef | undefined> = {};
   let lastSyncedUrl = props.initialUrl ?? "";
   let lastHandledPreviewSeq = 0;
@@ -292,16 +320,34 @@ export function BrowserPanel(props: {
   const zoom = signal(clampZoomFactor(props.defaultZoomFactor ?? 1));
   const zoomIndicatorVisible = signal(false);
   let zoomTimer: ReturnType<typeof setTimeout> | null = null;
-  const previewScheme = signal<"system" | "light" | "dark">("system");
+  const previewScheme = signal<"system" | "light" | "dark">(
+    props.defaultAppearance ?? "system",
+  );
   const findOpen = signal(false);
   const findQuery = signal("");
   const findMatches = signal<{ active: number; total: number } | null>(null);
   const deviceToolbarOpen = signal(false);
-  const viewportPreset = signal("responsive");
-  const viewportWidth = signal(390);
-  const viewportHeight = signal(844);
-  const widthDraft = signal("390");
-  const heightDraft = signal("844");
+  const initViewport = (() => {
+    const v = props.defaultViewport;
+    if (!v || v.kind === "fill") {
+      return { preset: "responsive", width: 390, height: 844 };
+    }
+    const inPanel =
+      v.presetId && PREVIEW_VIEWPORT_PRESETS.some((p) => p.id === v.presetId);
+    return {
+      preset: inPanel ? (v.presetId as string) : "custom",
+      width: v.width,
+      height: v.height,
+    };
+  })();
+  const viewportPreset = signal(initViewport.preset);
+  const viewportWidth = signal(initViewport.width);
+  const viewportHeight = signal(initViewport.height);
+  const aspectLocked = signal(false);
+  const aspectRatio = signal<number | null>(null);
+  const lastEditedDim = signal<"width" | "height">("width");
+  const widthDraft = signal(String(initViewport.width));
+  const heightDraft = signal(String(initViewport.height));
   const pickActive = signal(false);
   const statusNotice = signal<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -425,18 +471,36 @@ export function BrowserPanel(props: {
     try {
       history.set(parseBrowserHistory(await Storage.getItem(BROWSER_HISTORY_KEY)));
     } catch {}
-    const found: string[] = [];
-    for (const port of DEV_PORTS) {
-      try {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 350);
-        await fetch(`http://127.0.0.1:${port}/`, { signal: ctrl.signal });
-        clearTimeout(timer);
-        found.push(`http://127.0.0.1:${port}/`);
-        if (found.length >= 3) break;
-      } catch {}
+    if (!props.env) {
+      const entries = await probeLocalServers().catch(() => []);
+      if (entries.length) {
+        servers.set(
+          entries.map((e) => ({
+            host: e.host,
+            port: e.port,
+            processName: e.processName,
+            url: "http://" + e.host + ":" + e.port + "/",
+          })),
+        );
+      } else {
+        const found: { host: string; port: number; processName: string }[] = [];
+        for (const port of DEV_PORTS) {
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 350);
+            await fetch("http://127.0.0.1:" + port + "/", { signal: ctrl.signal });
+            clearTimeout(timer);
+            found.push({ host: "localhost", port, processName: "" });
+            if (found.length >= 3) break;
+          } catch {}
+        }
+        if (found.length) {
+          servers.set(
+            found.map((e) => ({ ...e, url: "http://localhost:" + e.port + "/" })),
+          );
+        }
+      }
     }
-    if (found.length) servers.set(found);
   })();
 
   effect(() => {
@@ -523,26 +587,33 @@ export function BrowserPanel(props: {
   const commitCustomDimensions = () => {
     const w = parseInt(widthDraft(), 10);
     const h = parseInt(heightDraft(), 10);
-    if (
-      Number.isInteger(w) &&
-      w >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
-      w <= PREVIEW_VIEWPORT_MAX_DIMENSION
-    ) {
-      viewportWidth.set(w);
-      viewportPreset.set("custom");
-    } else {
-      widthDraft.set(String(viewportWidth()));
+    const valid = (v: number) =>
+      Number.isInteger(v) &&
+      v >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
+      v <= PREVIEW_VIEWPORT_MAX_DIMENSION;
+    let nextW = valid(w) ? w : viewportWidth();
+    let nextH = valid(h) ? h : viewportHeight();
+    if (aspectLocked() && aspectRatio() !== null) {
+      const ratio = aspectRatio()!;
+      if (lastEditedDim() === "width" && valid(w)) {
+        nextH = Math.round(w / ratio);
+      } else if (lastEditedDim() === "height" && valid(h)) {
+        nextW = Math.round(h * ratio);
+      }
     }
-    if (
-      Number.isInteger(h) &&
-      h >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
-      h <= PREVIEW_VIEWPORT_MAX_DIMENSION
-    ) {
-      viewportHeight.set(h);
-      viewportPreset.set("custom");
-    } else {
-      heightDraft.set(String(viewportHeight()));
-    }
+    nextW = Math.min(
+      PREVIEW_VIEWPORT_MAX_DIMENSION,
+      Math.max(PREVIEW_VIEWPORT_MIN_DIMENSION, nextW),
+    );
+    nextH = Math.min(
+      PREVIEW_VIEWPORT_MAX_DIMENSION,
+      Math.max(PREVIEW_VIEWPORT_MIN_DIMENSION, nextH),
+    );
+    viewportWidth.set(nextW);
+    viewportHeight.set(nextH);
+    viewportPreset.set("custom");
+    widthDraft.set(String(nextW));
+    heightDraft.set(String(nextH));
   };
 
   const rotateViewport = () => {
@@ -552,7 +623,7 @@ export function BrowserPanel(props: {
     viewportHeight.set(nextH);
     widthDraft.set(String(nextW));
     heightDraft.set(String(nextH));
-    if (viewportPreset() === "responsive") viewportPreset.set("custom");
+    if (aspectLocked()) aspectRatio.set(nextW / Math.max(1, nextH));
   };
 
   const chromeBtn =
@@ -644,10 +715,26 @@ export function BrowserPanel(props: {
           accessibilityLabel={t("Search or enter URL")}
           class="flex-1 h-7 text-xs px-2 border border-border rounded-md bg-background"
         />
+        <Button
+          class={chromeBtn}
+          accessibilityLabel={t("Open in system browser")}
+          tooltip={t("Open in system browser")}
+          disabled={!activeTab().url}
+          onPress={() => {
+            if (activeTab().url) void openUrl(activeTab().url).catch(() => {});
+          }}
+        >
+          <Icon name="square-arrow-out-up-right" size={14} />
+        </Button>
         {/* Pick element */}
         <Button
           class={`${chromeBtn} ${pickActive() ? "bg-accent" : ""}`}
-          accessibilityLabel={t("Pick element")}
+          accessibilityLabel={pickActive() ? t("Cancel annotation") : t("Annotate preview")}
+          tooltip={
+            pickActive()
+              ? t("Cancel annotation (Esc)")
+              : t("Annotate elements, regions, and drawings")
+          }
           disabled={!activeTab().url}
           onPress={() => togglePicker()}
         >
@@ -733,25 +820,7 @@ export function BrowserPanel(props: {
             </Text>
           </MenuItem>
           <MenuItem
-            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(zoom() + 0.1)}
-          >
-            <Text>{`${t("Zoom in")} (${Math.round(zoom() * 100)}%)`}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(zoom() - 0.1)}
-          >
-            <Text>{t("Zoom out")}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(1)}
-          >
-            <Text>{t("Reset zoom")}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
             onSelect={() =>
               setScheme(
                 previewScheme() === "system"
@@ -762,25 +831,35 @@ export function BrowserPanel(props: {
               )
             }
           >
-            <Text>{`${t("Appearance")}: ${previewScheme() === "system" ? t("System") : previewScheme() === "light" ? t("Light") : t("Dark")}`}</Text>
+            <Text>{t("Appearance") + ": " + (previewScheme() === "system" ? t("System") : previewScheme() === "light" ? t("Light") : t("Dark"))}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(zoom() + 0.1)}
+          >
+            <Text>{t("Zoom in")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(zoom() - 0.1)}
+          >
+            <Text>{t("Zoom out")}</Text>
+          </MenuItem>
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+            onSelect={() => setZoom(1)}
+          >
+            <Text>{t("Reset zoom")}</Text>
           </MenuItem>
           <MenuItem
             class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
             onSelect={() => {
-              if (!activeTab().url) return;
-              void Clipboard.writeText(activeTab().url).catch(() => {});
+              refs[activeId()]?.injectJavaScript(
+                'try { document.cookie.split(";").forEach(function (c) { var n = c.split("=")[0].trim(); if (n) document.cookie = n + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/"; }); } catch {}',
+              );
             }}
           >
-            <Text>{t("Copy URL")}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => {
-              if (!activeTab().url) return;
-              void openUrl(activeTab().url).catch(() => {});
-            }}
-          >
-            <Text>{t("Open in external browser")}</Text>
+            <Text>{t("Clear cookies")}</Text>
           </MenuItem>
           <MenuItem
             class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
@@ -788,11 +867,9 @@ export function BrowserPanel(props: {
               refs[activeId()]?.injectJavaScript(
                 "try { localStorage.clear(); sessionStorage.clear(); } catch {}",
               );
-              history.set([]);
-              persistHistory([]);
             }}
           >
-            <Text>{t("Clear browsing data")}</Text>
+            <Text>{t("Clear cache")}</Text>
           </MenuItem>
         </Menu>
       </View>
@@ -800,7 +877,8 @@ export function BrowserPanel(props: {
       {/* Device Viewport Toolbar (BrowserDeviceToolbar.tsx) */}
       {deviceToolbarOpen() && activeTab().url ? (
         <View class="flex-row items-center gap-1.5 px-2 py-1 border-b border-border/60 bg-muted/30">
-          <View class="w-[156px]">
+          <Text class="text-xs text-muted-foreground">{t("Dimensions")}</Text>
+          <View class="w-[120px]">
             <Select
               class="w-full"
               placement="bottom"
@@ -831,64 +909,59 @@ export function BrowserPanel(props: {
                   title: `${p.label} (${p.width}×${p.height})`,
                 })),
               ]}
-              accessibilityLabel={t("Show device toolbar")}
+              accessibilityLabel={t("Browser device preset")}
             />
           </View>
           <Input
             value={widthDraft()}
-            onChange={(e) => widthDraft.set(e.value)}
+            onChange={(e) => {
+              widthDraft.set(e.value);
+              lastEditedDim.set("width");
+            }}
             onBlur={commitCustomDimensions}
             onSubmit={commitCustomDimensions}
-            accessibilityLabel="Viewport width"
-            class="w-[54px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
+            accessibilityLabel={t("Viewport width")}
+            class="w-[48px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
           />
           <Text class="text-xs text-muted-foreground">×</Text>
           <Input
             value={heightDraft()}
-            onChange={(e) => heightDraft.set(e.value)}
+            onChange={(e) => {
+              heightDraft.set(e.value);
+              lastEditedDim.set("height");
+            }}
             onBlur={commitCustomDimensions}
             onSubmit={commitCustomDimensions}
-            accessibilityLabel="Viewport height"
-            class="w-[54px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
+            accessibilityLabel={t("Viewport height")}
+            class="w-[48px] h-7 text-xs text-center px-1 border border-border rounded-md bg-background font-mono"
           />
-          <Button
+                    <Button
+            class={chromeBtn + (aspectLocked() ? " bg-accent" : "")}
+            accessibilityLabel={
+              aspectLocked() ? t("Unlock viewport aspect ratio") : t("Lock viewport aspect ratio")
+            }
+            tooltip={aspectLocked() ? t("Unlock aspect ratio") : t("Lock aspect ratio")}
+            onPress={() => {
+              const on = !aspectLocked();
+              aspectLocked.set(on);
+              if (on) aspectRatio.set(viewportWidth() / Math.max(1, viewportHeight()));
+            }}
+          >
+            <Icon name="link-2" size={13} />
+          </Button>
+<Button
             class={chromeBtn}
-            accessibilityLabel={t("Rotate")}
+            accessibilityLabel={t("Rotate viewport")}
             onPress={rotateViewport}
           >
             <Icon name="rotate-cw" size={13} />
           </Button>
           <View class="flex-1" />
-          <View class="flex-row items-center gap-0.5">
-            <Button
-              class="size-6 items-center justify-center rounded hover:bg-accent"
-              accessibilityLabel={t("Zoom out")}
-              onPress={() => setZoom(zoom() - 0.1)}
-            >
-              <Icon name="minus" size={12} />
-            </Button>
-            <Button
-              class="h-6 px-1.5 items-center justify-center rounded hover:bg-accent"
-              accessibilityLabel={t("Reset zoom")}
-              onPress={() => setZoom(1)}
-            >
-              <Text class="text-[11px] font-mono text-muted-foreground">
-                {`${Math.round(zoom() * 100)}%`}
-              </Text>
-            </Button>
-            <Button
-              class="size-6 items-center justify-center rounded hover:bg-accent"
-              accessibilityLabel={t("Zoom in")}
-              onPress={() => setZoom(zoom() + 0.1)}
-            >
-              <Icon name="plus" size={12} />
-            </Button>
-          </View>
           <Button
             class={chromeBtn}
-            accessibilityLabel={t("Hide device toolbar")}
+            accessibilityLabel={t("Close device toolbar")}
+            tooltip={t("Close device toolbar")}
             onPress={() => {
-              viewportPreset.set("responsive");
               deviceToolbarOpen.set(false);
             }}
           >
@@ -1132,14 +1205,17 @@ export function BrowserPanel(props: {
                   </Text>
                 </View>
                 <View class="border border-border rounded-xl px-4">
-                  {servers().map((url, idx) => (
+                  {servers().map((server, idx) => (
                     <Button
-                      class={`w-full flex-row items-center gap-2 py-2.5 ${idx === 0 ? "" : "border-t border-border/60"}`}
-                      accessibilityLabel={url}
-                      onPress={() => navigate(url)}
+                      class={"w-full flex-row items-center gap-2 py-2.5" + (idx === 0 ? "" : " border-t border-border/60")}
+                      accessibilityLabel={server.processName || t("Listening")}
+                      onPress={() => navigate(server.url)}
                     >
                       <Icon name="globe" size={13} />
-                      <Text class="flex-1 text-sm text-foreground text-left">{url}</Text>
+                      <View class="flex-1 min-w-0">
+                        <Text class="text-sm text-foreground">{server.processName || t("Listening")}</Text>
+                        <Text class="text-xs text-muted-foreground">{server.host}:{server.port}</Text>
+                      </View>
                     </Button>
                   ))}
                 </View>

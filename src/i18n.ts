@@ -131,6 +131,46 @@ export function formatDayAwareTimestamp(
   return `${datePart} ${time}`;
 }
 
+/** Original formatRelativeTimeLabel (timestampFormat.ts): just now /
+ * {n}m ago / {n}h ago / {n}d ago against a live clock. */
+export function formatRelativeElapsedLabel(ms: number, nowMs: number = Date.now()): string {
+  const seconds = Math.floor((nowMs - ms) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 60) return t("just now");
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return t("%{count}m ago", { count: String(minutes) });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("%{count}h ago", { count: String(hours) });
+  return t("%{count}d ago", { count: String(Math.floor(hours / 24)) });
+}
+
+/** Original formatDateTimeTimestamp: medium date + short time. */
+export function formatDateTimeTimestamp(
+  ms: number,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(locale(), {
+    dateStyle: "medium",
+    timeStyle: "short",
+    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
+  });
+}
+
+/** Original formatTimeOfDay: wall-clock H:MM rendered in the chosen clock. */
+export function formatTimeOfDay(
+  timeOfDay: string,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay);
+  if (!match) return timeOfDay;
+  return new Date(2000, 0, 1, Number(match[1]), Number(match[2])).toLocaleTimeString(locale(), {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
+  });
+}
+
 export function formatWorkingDuration(elapsedMs: number): string {
   const zh = locale().toLowerCase().startsWith("zh");
   const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;

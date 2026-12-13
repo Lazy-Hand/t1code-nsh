@@ -10,15 +10,27 @@ import {
   Storage,
   Text,
   View,
+  token,
+  locale,
   windowSize,
 } from "nsh";
-import { Button, Input, Menu, MenuItem, Popover, TextView } from "nsh/base";
+import { Button, DiffView, Input, Menu, MenuItem, Popover, TextView } from "nsh/base";
 import { projectMonogramStyle, threadPendingApproval, type Message, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
-import { TerminalPane } from "./TerminalPane";
+import {
+  drawerTerminalSessionKey,
+  killTerminalSession,
+  TerminalPane,
+} from "./TerminalPane";
 import {
   isTextAttachment,
+  isSupportedImageMime,
+  chatAttachmentLimitError,
+  MAX_CHAT_ATTACHMENTS,
+  MAX_CHAT_IMAGE_BYTES,
+  MAX_CHAT_FILE_BYTES,
+  MAX_PROMPT_CHARS,
   thoughtPreviewLine,
   type AttachmentInput,
   type SkillEntry,
@@ -28,7 +40,7 @@ import {
 } from "./agent";
 import { speakText, stopSpeaking } from "./agent";
 import { PERMISSION_MODE_LABELS } from "./agent";
-import { formatDayAwareTimestamp, formatDuration, t } from "./i18n";
+import { formatDateTimeTimestamp, formatDayAwareTimestamp, formatDuration, t } from "./i18n";
 import { diffStats } from "./workspace";
 import type { EffortDisplay } from "./theme";
 import { PROJECT_ACTION_ICON_NAMES, type EnvironmentRecord, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type TimestampFormat, type VoiceShortcutMode } from "./persistence";
@@ -198,6 +210,57 @@ export function messageVisibleByToolVisibility(m: Message, mode: ToolCallVisibil
   return m.toolStatus !== "completed";
 }
 
+/** Port of terminalNumber (packages/shared terminalLabels.ts). */
+export function terminalNumber(terminalId: string): string | undefined {
+  return /^term(?:inal)?-(\d+)(?:-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})?$/i.exec(
+    terminalId,
+  )?.[1];
+}
+
+export function getTerminalLabel(terminalId: string): string {
+  const numericSuffix = terminalNumber(terminalId);
+  return numericSuffix ? t("Terminal %{number}", { number: numericSuffix }) : terminalId;
+}
+
+/** Port of nextTerminalId (terminalLabels.ts) without the UUID suffix. */
+export function nextTerminalId(existingTerminalIds: readonly string[]): string {
+  const usedNumbers = new Set(existingTerminalIds.map(terminalNumber));
+  let nextIndex = 1;
+  while (usedNumbers.has(String(nextIndex))) {
+    nextIndex += 1;
+  }
+  return "term-" + nextIndex;
+}
+
+export interface TerminalPaneStateRecord {
+  ids: string[];
+  active: string;
+  orientation: "row" | "column";
+}
+
+/** Pure: persisted per-thread drawer pane state (NSH storage). */
+export function parseTerminalPanes(raw: string | null): Record<string, TerminalPaneStateRecord> {
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+    const out: Record<string, TerminalPaneStateRecord> = {};
+    for (const [tid, v] of Object.entries(data)) {
+      const rec = v as Record<string, unknown> | null;
+      if (!rec || typeof rec !== "object" || !Array.isArray(rec.ids)) continue;
+      const ids = rec.ids.filter((x): x is string => typeof x === "string" && x.length > 0);
+      if (!ids.length) continue;
+      out[tid] = {
+        ids,
+        active: typeof rec.active === "string" && ids.includes(rec.active) ? rec.active : ids[0],
+        orientation: rec.orientation === "column" ? "column" : "row",
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function toolRunAt(messages: Message[], index: number): ToolRun | null {
   if (messages[index]?.role !== "tool") return null;
   let start = index;
@@ -307,10 +370,16 @@ export function ThreadView(props: {
   onEditQueued: (item: QueuedMessage) => void;
   onDraftChange: (value: string) => void;
   onFork: (messageId: string) => void;
+  /** Open a markdown link (http(s) to the browser panel, relative paths to Files). */
+  onOpenLink?: (url: string) => void;
+  /** Revert to just before this user message and restore its text as the draft. */
+  onEditFromHere?: (messageId: string) => void;
   onUndo: (messageId: string) => void;
   attachments: AttachmentInput[];
   onAttachmentsChange: (list: AttachmentInput[]) => void;
   files: string[];
+  /** Bots offered in the @ menu (original bot context records). */
+  bots?: { slug: string; title: string }[];
   slashCommands: SlashCommand[];
   sendShortcut: SendShortcut;
   showSkillsInSlashMenu: boolean;
@@ -348,31 +417,34 @@ export function ThreadView(props: {
     orientation: "row" | "column";
   };
   const panesByThread = signal<Record<string, PaneState>>({});
-  const newPaneId = () =>
-    `p-${Date.now()}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const newPaneId = (tid: string) => nextTerminalId(paneStateOf(tid).ids);
   const paneStateOf = (tid: string): PaneState =>
-    panesByThread()[tid] ??
-    { ids: [`p-${tid}-1`], active: `p-${tid}-1`, orientation: "row" };
-  const setPaneState = (tid: string, s: PaneState) =>
-    panesByThread.set({ ...panesByThread(), [tid]: s });
+    panesByThread()[tid] ?? { ids: ["term-1"], active: "term-1", orientation: "row" };
+  const setPaneState = (tid: string, s: PaneState) => {
+    const next = { ...panesByThread(), [tid]: s };
+    panesByThread.set(next);
+    void Storage.setItem("t1code-nsh.terminal-panes.v1", JSON.stringify(next)).catch(() => {});
+  };
   const addPane = (orientation: "row" | "column") => {
     const tid = props.thread.id;
     const cur = paneStateOf(tid);
     if (cur.ids.length >= 4) return;
-    const id = newPaneId();
+    const id = newPaneId(tid);
     setPaneState(tid, { ids: [...cur.ids, id], active: id, orientation });
   };
-  const closeActivePane = () => {
+  const closePane = (paneId: string) => {
     const proceed = () => {
       const tid = props.thread.id;
       const cur = paneStateOf(tid);
+      void killTerminalSession(drawerTerminalSessionKey(tid, paneId));
       if (cur.ids.length <= 1) {
-        const id = newPaneId();
+        const id = nextTerminalId(cur.ids);
         setPaneState(tid, { ...cur, ids: [id], active: id });
         return;
       }
-      const ids = cur.ids.filter((x) => x !== cur.active);
-      setPaneState(tid, { ...cur, ids, active: ids[ids.length - 1] });
+      const ids = cur.ids.filter((x) => x !== paneId);
+      const active = cur.active === paneId ? ids[ids.length - 1] : cur.active;
+      setPaneState(tid, { ...cur, ids, active });
     };
     if (props.confirmTerminalClose && props.onTerminalCloseRequest) {
       props.onTerminalCloseRequest(proceed);
@@ -380,6 +452,7 @@ export function ThreadView(props: {
       proceed();
     }
   };
+  const closeActivePane = () => closePane(paneStateOf(props.thread.id).active);
   // Drawer height: original default 280, min 180, max 75% of the
   // window (further capped so header+composer keep room).
   const drawerHeight = signal(280);
@@ -395,6 +468,9 @@ export function ThreadView(props: {
         const raw = await Storage.getItem("t1code-nsh.terminalHeight.v1");
         const n = raw ? parseInt(raw, 10) : NaN;
         if (Number.isFinite(n)) drawerHeight.set(clampDrawer(n));
+        const rawPanes = await Storage.getItem("t1code-nsh.terminal-panes.v1");
+        const parsedPanes = parseTerminalPanes(rawPanes);
+        if (Object.keys(parsedPanes).length > 0) panesByThread.set(parsedPanes);
       } catch {}
     })();
   });
@@ -412,6 +488,18 @@ export function ThreadView(props: {
       if (copiedId() === id) copiedId.set(null);
     }, 1500);
   };
+  const openMarkdownLink = (url: string) => {
+    props.onOpenLink?.(url);
+  };
+  const expandImageSrc = (src: string, alt?: string) => {
+    const name =
+      alt || src.split("/").pop()?.split("?")[0] || src;
+    expandedPreview.set({
+      items: [{ name, mime: "image/png", size: src.length, dataUrl: src }],
+      index: 0,
+    });
+  };
+  const expandedUserIds = signal<Record<string, boolean>>({});
   const visibleMessages = () =>
     props.toolCallVisibility
       ? props.thread.messages.filter((m) =>
@@ -605,6 +693,34 @@ export function ThreadView(props: {
   // One tool row (WorkLog row shape, identical inside and outside a
   // group). Called with the accessor's current message at each JSX
   // use site, so recycled cells always render fresh values.
+  // Tool outputs that carry a unified patch (OpenCode edit/write results)
+  // render through DiffView instead of plain text (original tool-call diffs).
+  const extractPatch = (text?: string): string | null => {
+    if (!text) return null;
+    const fenceMark = String.fromCharCode(96, 96, 96) + "diff";
+    let start = text.indexOf("diff --git ");
+    if (start < 0) {
+      const fence = text.indexOf(fenceMark);
+      if (fence >= 0) {
+        const nl = text.indexOf("\n", fence);
+        start = nl >= 0 ? nl + 1 : -1;
+      }
+    }
+    if (start < 0) {
+      const hunk = text.indexOf("\n@@ ");
+      if (hunk >= 0) start = hunk + 1;
+    }
+    if (start < 0) return null;
+    const lines = text.slice(start).split(String.fromCharCode(10));
+    while (
+      lines.length > 0 &&
+      lines[lines.length - 1]!.trim() === String.fromCharCode(96, 96, 96)
+    ) {
+      lines.pop();
+    }
+    const sliced = lines.join(String.fromCharCode(10)).trimEnd();
+    return sliced || null;
+  };
   const renderToolRow = (msg: Message) => (
     <View>
       <Button
@@ -629,10 +745,20 @@ export function ThreadView(props: {
               {msg.text}
             </Text>
           ) : null}
-          {msg.output ? (
+          {msg.output && !extractPatch(msg.output) ? (
             <Text class="text-xs font-mono leading-5 text-foreground" style={{ userSelect: "text" }}>
               {msg.output}
             </Text>
+          ) : null}
+          {extractPatch(msg.output) ? (
+            <DiffView
+              patch={extractPatch(msg.output)!}
+              class="h-44"
+              fontFamily={props.codeFontFamily}
+              fontSize={props.codeFontSize}
+              layout="unified"
+              softWrap={props.wordWrap}
+            />
           ) : null}
           {msg.toolStatus ? (
             <Text class="text-xs text-muted-foreground">{msg.toolStatus}</Text>
@@ -645,13 +771,15 @@ export function ThreadView(props: {
   // media above the bubble, file rows inside it.
   const userImages = (msg: Message) =>
     (msg.attachments ?? []).filter(
-      (a) => a.mime.startsWith("image/") && a.dataUrl,
+      (a) => isSupportedImageMime(a.mime) && a.dataUrl,
     );
   const userFiles = (msg: Message) => {
     const images = new Set(userImages(msg));
     return (msg.attachments ?? []).filter((a) => !images.has(a));
   };
   const pickerOpen = signal(false);
+  const menuSel = signal(0);
+  const menuDismissedFor = signal<string | null>(null);
   // @file mention: a trailing "@query" token at the end of the draft.
   const mentionOf = (): { query: string; start: number } | null => {
     const m = /(?:^|\s)@([^\s@]*)$/.exec(props.draft);
@@ -670,6 +798,26 @@ export function ThreadView(props: {
     const m = mentionOf();
     if (!m) return;
     props.onDraftChange(props.draft.slice(0, m.start) + "@" + path + " ");
+  };
+  type MentionItem =
+    | { kind: "file"; label: string }
+    | { kind: "bot"; label: string; slug: string };
+  const mentionItems = (): MentionItem[] => {
+    const m = mentionOf();
+    if (!m) return [];
+    const q = m.query.toLowerCase();
+    const files: MentionItem[] = mentionFiles().map((label) => ({ kind: "file", label }));
+    const bots: MentionItem[] = (props.bots ?? [])
+      .filter(
+        (b) => b.title.toLowerCase().includes(q) || b.slug.toLowerCase().includes(q),
+      )
+      .map((b) => ({ kind: "bot", label: b.title, slug: b.slug }));
+    return [...files, ...bots].slice(0, 8);
+  };
+  const insertMentionBot = (title: string) => {
+    const m = mentionOf();
+    if (!m) return;
+    props.onDraftChange(props.draft.slice(0, m.start) + "@" + title + " ");
   };
   const slashOf = (): string | null => {
     const m = /^\/([^\s]*)$/.exec(props.draft);
@@ -816,30 +964,56 @@ export function ThreadView(props: {
       else startDictation();
     }
   };
-  const send = (flip = false) => {
-    // Enter picks the first slash/skill/@mention match instead of sending.
-    if (slashOf() !== null && slashMatches().length) {
-      props.onDraftChange("/" + slashMatches()[0].name + " ");
-      return;
+  const activeMenu = ():
+    | { kind: "slash"; count: number }
+    | { kind: "skill"; count: number }
+    | { kind: "mention"; count: number }
+    | null => {
+    if (menuDismissedFor() === props.draft) return null;
+    if (slashOf() !== null) {
+      const count = slashMatches().length + slashSkillMatches().length;
+      return count > 0 ? { kind: "slash", count } : null;
     }
-    if (slashOf() !== null && slashSkillMatches().length) {
-      insertSkill(slashSkillMatches()[0].id);
-      return;
+    if (skillOf() !== null) {
+      const count = skillMatches().length;
+      return count > 0 ? { kind: "skill", count } : null;
     }
-    if (skillOf() !== null && skillMatches().length) {
-      insertSkill(skillMatches()[0].id);
-      return;
+    if (mentionOf()) {
+      const count = mentionItems().length;
+      return count > 0 ? { kind: "mention", count } : null;
     }
-    const mention = mentionOf();
-    if (mention) {
-      const first = mentionFiles()[0];
-      if (first) {
-        insertMention(first);
-        return;
+    return null;
+  };
+  const pickFromMenu = (): boolean => {
+    const menu = activeMenu();
+    if (!menu) return false;
+    const sel = Math.min(menuSel(), menu.count - 1);
+    if (sel < 0) return false;
+    if (menu.kind === "slash") {
+      const cmds = slashMatches();
+      if (sel < cmds.length) {
+        props.onDraftChange("/" + cmds[sel]!.name + " ");
+      } else {
+        insertSkill(slashSkillMatches()[sel - cmds.length]!.id);
       }
+      return true;
     }
+    if (menu.kind === "skill") {
+      insertSkill(skillMatches()[sel]!.id);
+      return true;
+    }
+    const item = mentionItems()[sel];
+    if (!item) return false;
+    if (item.kind === "bot") insertMentionBot(item.label);
+    else insertMention(item.label);
+    return true;
+  };
+  const send = (flip = false) => {
+    // Enter picks the highlighted slash/skill/@mention match instead of sending.
+    if (pickFromMenu()) return;
     if (dictSession) abortDictation();
     const text = props.draft.trim();
+    if (text.length > MAX_PROMPT_CHARS) return;
     if (!text && props.attachments.length === 0) return;
     props.onDraftChange("");
     props.onSend(text, flip);
@@ -852,7 +1026,23 @@ export function ThreadView(props: {
   const composerFocused = signal(false);
   // Clicked composer image attachment, shown in the preview overlay
   // (original ExpandedImageDialog; zoom/annotation actions not ported).
-  const expandedAttachment = signal<AttachmentInput | null>(null);
+  const expandedPreview = signal<{
+    items: AttachmentInput[];
+    index: number;
+  } | null>(null);
+  // ZoomableImage subset: click/Enter toggles fit<->2x, +/- step x1.5
+  // (max 8x), 0 resets; pan and ctrl-wheel are not ported.
+  const previewZoom = signal(1);
+  const setPreviewZoom = (next: number) => {
+    previewZoom.set(Math.min(8, Math.max(1, next)));
+  };
+  const openExpandedPreview = (items: AttachmentInput[], index: number) => {
+    if (items.length) {
+      previewZoom.set(1);
+      expandedPreview.set({ items, index });
+    }
+  };
+  const attachmentError = signal("");
   // composer.sendAlternate (flip follow-up behavior for one message):
   // mod+enter normally, mod+shift+enter when the send mode requires the
   // modifier (original resolveShortcutForComposerModifier). When the
@@ -874,7 +1064,7 @@ export function ThreadView(props: {
   keymap.bind(
     "escape",
     () => {
-      if (expandedAttachment()) expandedAttachment.set(null);
+      if (expandedPreview()) expandedPreview.set(null);
     },
     { when: "always" },
   );
@@ -894,7 +1084,11 @@ export function ThreadView(props: {
   ) => {
     const items: AttachmentInput[] = [];
     for (const f of files) {
-      if (f.size > 20 * 1024 * 1024) continue;
+      // Original caps (contracts chatAttachment.ts): images 10 MiB (the
+      // web app downscales via prepareImageForAttachment; NSH skips
+      // oversized images instead), other files 50 MiB.
+      if (isSupportedImageMime(f.type) && f.size > MAX_CHAT_IMAGE_BYTES) continue;
+      if (!isSupportedImageMime(f.type) && f.size > MAX_CHAT_FILE_BYTES) continue;
       const bytes = new Uint8Array(await f.arrayBuffer());
       let textContent: string | undefined;
       if (isTextAttachment(f.type, f.name)) {
@@ -910,9 +1104,28 @@ export function ThreadView(props: {
         textContent,
       });
     }
-    if (items.length) {
-      props.onAttachmentsChange([...props.attachments, ...items]);
+    if (!items.length) return;
+    const combined = [...props.attachments, ...items];
+    const violation = chatAttachmentLimitError(combined);
+    if (violation === "count") {
+      attachmentError.set(
+        t("You can attach up to %{count} files per message.", {
+          count: String(MAX_CHAT_ATTACHMENTS),
+        }),
+      );
+      props.onAttachmentsChange(combined.slice(0, MAX_CHAT_ATTACHMENTS));
+      return;
     }
+    if (violation === "total-images") {
+      attachmentError.set(
+        t(
+          "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.",
+        ),
+      );
+      return;
+    }
+    attachmentError.set("");
+    props.onAttachmentsChange(combined);
   };
   const composerBlock = (
       <View class="px-6 pb-5 pt-2">
@@ -920,8 +1133,7 @@ export function ThreadView(props: {
           class="w-full self-center gap-2"
           style={{ maxWidth: props.chatMaxWidth, position: "relative", zIndex: 30 }}
         >
-          {slashOf() !== null &&
-          (slashMatches().length || slashSkillMatches().length) ? (
+          {slashOf() !== null && menuDismissedFor() !== props.draft ? (
             <View
               style={{
                 position: "absolute",
@@ -932,9 +1144,12 @@ export function ThreadView(props: {
               }}
             >
               <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {slashMatches().map((c) => (
+                {slashMatches().map((c, ci) => (
                   <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    class={
+                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
+                      (ci === menuSel() ? " bg-accent" : "")
+                    }
                     accessibilityLabel={"/" + c.name}
                     onPress={() => props.onDraftChange("/" + c.name + " ")}
                   >
@@ -948,9 +1163,12 @@ export function ThreadView(props: {
                     ) : null}
                   </Button>
                 ))}
-                {slashSkillMatches().map((s) => (
+                {slashSkillMatches().map((s, si) => (
                   <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    class={
+                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
+                      (slashMatches().length + si === menuSel() ? " bg-accent" : "")
+                    }
                     accessibilityLabel={"$" + s.id}
                     onPress={() => insertSkill(s.id)}
                   >
@@ -964,10 +1182,15 @@ export function ThreadView(props: {
                     ) : null}
                   </Button>
                 ))}
+                {slashMatches().length === 0 && slashSkillMatches().length === 0 ? (
+                  <Text class="px-2 py-1.5 text-xs text-muted-foreground">
+                    {t("No matching command.")}
+                  </Text>
+                ) : null}
               </View>
             </View>
           ) : null}
-          {skillOf() !== null && skillMatches().length ? (
+          {skillOf() !== null && menuDismissedFor() !== props.draft ? (
             <View
               style={{
                 position: "absolute",
@@ -978,9 +1201,12 @@ export function ThreadView(props: {
               }}
             >
               <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {skillMatches().map((s) => (
+                {skillMatches().map((s, si) => (
                   <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
+                    class={
+                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
+                      (si === menuSel() ? " bg-accent" : "")
+                    }
                     accessibilityLabel={"$" + s.id}
                     onPress={() => insertSkill(s.id)}
                   >
@@ -994,10 +1220,15 @@ export function ThreadView(props: {
                     ) : null}
                   </Button>
                 ))}
+                {skillMatches().length === 0 ? (
+                  <Text class="px-2 py-1.5 text-xs text-muted-foreground">
+                    {t("No skills found. Try / to browse provider commands.")}
+                  </Text>
+                ) : null}
               </View>
             </View>
           ) : null}
-          {mentionOf() && mentionFiles().length ? (
+          {mentionOf() && menuDismissedFor() !== props.draft ? (
             <View
               style={{
                 position: "absolute",
@@ -1008,19 +1239,30 @@ export function ThreadView(props: {
               }}
             >
               <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {mentionFiles().map((path) => (
+                {mentionItems().map((item, mi) => (
                   <Button
-                    class="w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent"
-                    accessibilityLabel={path}
-                    onPress={() => insertMention(path)}
+                    class={
+                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
+                      (mi === menuSel() ? " bg-accent" : "")
+                    }
+                    accessibilityLabel={item.label}
+                    onPress={() =>
+                      item.kind === "bot" ? insertMentionBot(item.label) : insertMention(item.label)
+                    }
                   >
-                    <Icon name="file-diff" size={13} />
-                    <Text class="flex-1 text-sm text-foreground">{path}</Text>
+                    <Icon name={item.kind === "bot" ? "bot" : "file-diff"} size={13} />
+                    <Text class="flex-1 text-sm text-foreground">{item.label}</Text>
                   </Button>
                 ))}
+                {mentionItems().length === 0 ? (
+                  <Text class="px-2 py-1.5 text-xs text-muted-foreground">
+                    {t("No matching files or folders.")}
+                  </Text>
+                ) : null}
               </View>
             </View>
           ) : null}
+
           <View class="border border-border/80 bg-card rounded-2xl shadow-sm px-2 pb-2 gap-1" style={{ minHeight: 92 }}>
             <View class="px-2 pt-3 gap-1">
             {props.queued.length ? (
@@ -1050,12 +1292,17 @@ export function ThreadView(props: {
             {props.attachments.length ? (
               <View class="flex-row flex-wrap gap-1.5 pb-1">
                 {props.attachments.map((a) =>
-                  a.mime.startsWith("image/") && a.dataUrl ? (
+                  isSupportedImageMime(a.mime) && a.dataUrl ? (
                     <View class="size-10 shrink-0" style={{ position: "relative" }}>
                       <Button
                         class="size-10 shrink-0"
                         accessibilityLabel={t("Preview image")}
-                        onPress={() => expandedAttachment.set(a)}
+                        onPress={() => {
+                          const imgs = props.attachments.filter(
+                            (x) => isSupportedImageMime(x.mime) && x.dataUrl,
+                          );
+                          openExpandedPreview(imgs, imgs.indexOf(a));
+                        }}
                       >
                         <Image
                           src={a.dataUrl}
@@ -1098,17 +1345,61 @@ export function ThreadView(props: {
                 ))}
               </View>
             ) : null}
+            {attachmentError() ? (
+              <Text class="text-xs text-warning-foreground px-1">
+                {attachmentError()}
+              </Text>
+            ) : null}
             {dictError() ? (
               <Text class="text-xs text-warning-foreground px-1">
                 {dictError()}
               </Text>
             ) : null}
+            {props.draft.trim().length > MAX_PROMPT_CHARS ? (
+              <Text class="text-xs text-red-600 px-1">
+                {props.draft.trim().length - MAX_PROMPT_CHARS === 1
+                  ? t(
+                      "Prompt is %{excess} character over the %{limit}-character limit. Shorten or split it before sending.",
+                      {
+                        excess: (props.draft.trim().length - MAX_PROMPT_CHARS).toLocaleString(
+                          locale(),
+                        ),
+                        limit: MAX_PROMPT_CHARS.toLocaleString(locale()),
+                      },
+                    )
+                  : t(
+                      "Prompt is %{excess} characters over the %{limit}-character limit. Shorten or split it before sending.",
+                      {
+                        excess: (props.draft.trim().length - MAX_PROMPT_CHARS).toLocaleString(
+                          locale(),
+                        ),
+                        limit: MAX_PROMPT_CHARS.toLocaleString(locale()),
+                      },
+                    )}
+              </Text>
+            ) : null}
             <Input
               testID="composer-input"
               value={props.draft}
-              onChange={(e) => props.onDraftChange(e.value)}
+              onChange={(e) => {
+                props.onDraftChange(e.value);
+                menuSel.set(0);
+              }}
+              onKeyDown={(e) => {
+                const menu = activeMenu();
+                if (!menu) return;
+                if (e.key === "ArrowDown") {
+                  menuSel.set((menuSel() + 1) % menu.count);
+                } else if (e.key === "ArrowUp") {
+                  menuSel.set((menuSel() - 1 + menu.count) % menu.count);
+                } else if (e.key === "Tab") {
+                  pickFromMenu();
+                } else if (e.key === "Escape") {
+                  menuDismissedFor.set(props.draft);
+                }
+              }}
               onSubmit={() => send()}
-              pasteMaxSize={20 * 1024 * 1024}
+              pasteMaxSize={MAX_CHAT_FILE_BYTES}
               onPaste={(e) => {
                 if (e.files.length) void addAttachmentFiles(e.files);
               }}
@@ -1139,7 +1430,7 @@ export function ThreadView(props: {
                     try {
                       const picked = await Picker.pickFiles({
                         multiple: true,
-                        maxSize: 20 * 1024 * 1024,
+                        maxSize: MAX_CHAT_FILE_BYTES,
                       });
                       await addAttachmentFiles(
                         picked.flatMap((f) => (f.file ? [f.file] : [])),
@@ -1575,44 +1866,53 @@ export function ThreadView(props: {
           >
             {item().role === "approval" ? (
             <View class="pb-2">
-              <View class="flex-row gap-1.5 px-0.5">
-                <View class="w-6 shrink-0 items-center justify-center">
-                  <Icon name={workIconForName(item().permissionType)} size={16} />
-                </View>
-                <Text
-                  class="flex-1 text-xs font-mono leading-5 text-foreground"
-                  style={{ userSelect: "text" }}
-                >
-                  {(item().patterns ?? []).join("\n")}
-                </Text>
-              </View>
-              {item().approvalState === "once" ||
-              item().approvalState === "session" ||
-              item().approvalState === "reject" ||
-              item().approvalState === "expired" ? (
-                <View style={{ marginLeft: 30 }} class="flex-row items-center gap-1.5 pt-1">
-                  <Icon
-                    name={item().approvalState === "reject" || item().approvalState === "expired" ? "x" : "circle-check"}
-                    size={14}
-                    color={item().approvalState === "reject" ? "#dc2626" : item().approvalState === "expired" ? "#8e8e93" : "#16a34a"}
-                  />
-                  <Text class="text-xs text-muted-foreground">
-                    {item().approvalState === "expired"
-                      ? t("Expired")
-                      : item().approvalState === "reject"
-                        ? t("Declined")
-                        : item().approvalState === "session"
-                          ? t("Approved for session")
-                          : t("Approved once")}
+              <View class="gap-2.5 rounded-xl border border-border/60 bg-card p-3">
+                <View class="flex-row items-start gap-2">
+                  <Icon name="shield" size={16} color={token("warning")} />
+                  <Text class="flex-1 text-sm font-medium text-foreground">
+                    {["bash", "shell", "execute"].includes(
+                      (item().permissionType ?? "").toLowerCase(),
+                    )
+                      ? t("Command approval")
+                      : ["edit", "write"].includes(
+                            (item().permissionType ?? "").toLowerCase(),
+                          )
+                        ? t("File change approval")
+                        : (item().permissionType ?? "").toLowerCase() === "read"
+                          ? t("File read approval")
+                          : t("App permission approval")}
                   </Text>
                 </View>
-              ) : (
-                <View style={{ marginLeft: 30 }} class="gap-1 pt-1">
-                  <View class="flex-row items-center gap-1">
-                    <Icon name="shield" size={12} color="#d97706" />
-                    <Text class="text-xs" style={{ color: "#d97706" }}>{t("Waiting for approval")}</Text>
+                <View class="rounded-lg border border-border bg-background px-2.5 py-2">
+                  <Text
+                    class="text-xs font-mono leading-5 text-foreground"
+                    style={{ userSelect: "text" }}
+                  >
+                    {(item().patterns ?? []).join("\n") || item().label || ""}
+                  </Text>
+                </View>
+                {item().approvalState === "once" ||
+                item().approvalState === "session" ||
+                item().approvalState === "reject" ||
+                item().approvalState === "expired" ? (
+                  <View class="flex-row items-center gap-1.5">
+                    <Icon
+                      name={item().approvalState === "reject" || item().approvalState === "expired" ? "x" : "circle-check"}
+                      size={14}
+                      color={item().approvalState === "reject" ? "#dc2626" : item().approvalState === "expired" ? "#8e8e93" : "#16a34a"}
+                    />
+                    <Text class="text-xs text-muted-foreground">
+                      {item().approvalState === "expired"
+                        ? t("Expired")
+                        : item().approvalState === "reject"
+                          ? t("Declined")
+                          : item().approvalState === "session"
+                            ? t("Approved for session")
+                            : t("Approved once")}
+                    </Text>
                   </View>
-                  <View class="flex-row flex-wrap items-center gap-2 pt-1">
+                ) : (
+                  <View class="flex-row flex-wrap items-center justify-end gap-2">
                     <Button
                       class="h-8 px-3 rounded-md border border-border items-center justify-center hover:bg-accent"
                       accessibilityLabel={t("Decline")}
@@ -1620,13 +1920,25 @@ export function ThreadView(props: {
                     >
                       <Text class="text-sm text-foreground">{t("Decline")}</Text>
                     </Button>
-                    <Button
-                      class="h-8 px-3 rounded-md border border-border items-center justify-center hover:bg-accent"
-                      accessibilityLabel={t("Always allow this session")}
-                      onPress={() => props.onApprovalReply(item().id, "session")}
+                    <Menu
+                      trigger={
+                        <View
+                          class="size-8 items-center justify-center rounded-md border border-border hover:bg-accent"
+                          accessibilityLabel={t("More approval options")}
+                          tooltip={t("More approval options")}
+                        >
+                          <Icon name="ellipsis" size={14} />
+                        </View>
+                      }
+                      popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
                     >
-                      <Text class="text-sm text-foreground">{t("Always allow this session")}</Text>
-                    </Button>
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        onSelect={() => props.onApprovalReply(item().id, "session")}
+                      >
+                        <Text>{t("Always allow this session")}</Text>
+                      </MenuItem>
+                    </Menu>
                     <Button
                       class="h-8 px-3 rounded-md bg-primary items-center justify-center"
                       accessibilityLabel={t("Approve")}
@@ -1635,8 +1947,8 @@ export function ThreadView(props: {
                       <Text class="text-sm font-medium text-primary-foreground">{t("Approve")}</Text>
                     </Button>
                   </View>
-                </View>
-              )}
+                )}
+              </View>
             </View>
           ) : item().role === "reasoning" ? (
             <View class="pb-1">
@@ -1678,6 +1990,9 @@ export function ThreadView(props: {
                     markdown={item().text}
                     selectable
                     options={{ math: props.renderMath }}
+                    codeBlockActions={[{ id: "copy" }]}
+                    onLinkPress={(e) => openMarkdownLink(e.url)}
+                    onImagePress={(e) => expandImageSrc(e.image.src, e.image.alt)}
                     classes={{
                       root: "text-sm leading-relaxed text-muted-foreground",
                       heading: "font-semibold text-foreground",
@@ -1712,6 +2027,10 @@ export function ThreadView(props: {
                         src={a.dataUrl}
                         accessibilityLabel={a.name}
                         style={{ width: 180, borderRadius: 12 }}
+                        onPress={() => {
+                          const imgs = userImages(item());
+                          openExpandedPreview(imgs, imgs.indexOf(a));
+                        }}
                       />
                     ))}
                   </View>
@@ -1733,12 +2052,54 @@ export function ThreadView(props: {
                       </View>
                     ) : null}
                     {item().text ? (
-                      <Text class="text-sm leading-relaxed text-message-foreground" style={{ userSelect: "text" }}>{item().text}</Text>
+                      <View
+                        style={
+                          !expandedUserIds()[item().id] &&
+                          (item().text.split("\n").length > 8 || item().text.length > 700)
+                            ? { maxHeight: 176, overflow: "hidden" as const }
+                            : undefined
+                        }
+                      >
+                        <Text class="text-sm leading-relaxed text-message-foreground" style={{ userSelect: "text" }}>{item().text}</Text>
+                      </View>
                     ) : null}
+                  </View>
+                ) : null}
+                {item().text &&
+                (item().text.split("\n").length > 8 || item().text.length > 700) ? (
+                  <View class="flex-row justify-end pt-1">
+                    <Button
+                      class="h-6 px-2 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={
+                        expandedUserIds()[item().id] ? t("Show less") : t("Show full message")
+                      }
+                      onPress={() =>
+                        expandedUserIds.set({
+                          ...expandedUserIds(),
+                          [item().id]: !expandedUserIds()[item().id],
+                        })
+                      }
+                    >
+                      <Text class="text-xs text-muted-foreground">
+                        {expandedUserIds()[item().id]
+                          ? t("Show less")
+                          : t("Show full message")}
+                      </Text>
+                    </Button>
                   </View>
                 ) : null}
                 {hasMessageTime(item()) || item().text ? (
                   <View class="flex-row items-center justify-end gap-1.5 pt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
+                    {item().text && props.onEditFromHere ? (
+                      <Button
+                        class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                        accessibilityLabel={t("Edit from here")}
+                        tooltip={t("Edit from here")}
+                        onPress={() => props.onEditFromHere?.(item().id)}
+                      >
+                        <Icon name="pencil" size={13} />
+                      </Button>
+                    ) : null}
                     {item().text ? (
                       <Button
                         class="size-6 items-center justify-center rounded-md hover:bg-accent"
@@ -1825,10 +2186,14 @@ export function ThreadView(props: {
                   <Icon name="chevron-right" size={14} />
                 </View>
               ) : null}
+              {item().text.trim() || item().active ? (
               <TextView
                 markdown={item().text}
                 selectable
                 options={{ math: props.renderMath }}
+                codeBlockActions={[{ id: "copy" }]}
+                onLinkPress={(e) => openMarkdownLink(e.url)}
+                onImagePress={(e) => expandImageSrc(e.image.src, e.image.alt)}
                 classes={{
                   root: "text-sm leading-relaxed text-foreground/90",
                   heading: "font-semibold text-foreground",
@@ -1850,6 +2215,9 @@ export function ThreadView(props: {
                   },
                 }}
               />
+              ) : (
+                <Text class="text-sm text-muted-foreground">{t("(empty response)")}</Text>
+              )}
               {hasMessageTime(item()) ? (
                 <View class="flex-row items-center gap-1 pt-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                   <Button
@@ -1865,7 +2233,8 @@ export function ThreadView(props: {
                   </Button>
                   <Button
                     class="size-6 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Fork thread")}
+                    accessibilityLabel={t("Fork from this response")}
+                    tooltip={t("Fork from this response")}
                     onPress={() => props.onFork(item().id)}
                   >
                     <Icon name="git-fork" size={13} />
@@ -1877,6 +2246,7 @@ export function ThreadView(props: {
                   >
                     <Icon name="undo-2" size={13} />
                   </Button>
+                  {!item().active ? (
                   <Button
                     class="size-6 items-center justify-center rounded-md hover:bg-accent"
                     accessibilityLabel={speakingId() === item().id ? t("Stop reading") : t("Read aloud")}
@@ -1891,9 +2261,21 @@ export function ThreadView(props: {
                   >
                     <Icon name={speakingId() === item().id ? "stop-square" : "play"} size={13} />
                   </Button>
-                  <Text class="text-xs text-muted-foreground tabular-nums pl-1">
-                    {messageTimeLabel(item())}
-                  </Text>
+                  ) : null}
+                  <View
+                    tooltip={
+                      item().createdAt != null || item().updatedAt != null
+                        ? formatDateTimeTimestamp(
+                            item().updatedAt ?? item().createdAt ?? 0,
+                            props.timestampFormat ?? "locale",
+                          )
+                        : undefined
+                    }
+                  >
+                    <Text class="text-xs text-muted-foreground tabular-nums pl-1">
+                      {messageTimeLabel(item())}
+                    </Text>
+                  </View>
                 </View>
               ) : null}
             </View>
@@ -1942,7 +2324,40 @@ export function ThreadView(props: {
               dragState = null;
             }}
           />
-          <View
+                    <View class="flex-row items-center gap-1 px-2 pt-1.5 pb-1">
+            {paneStateOf(props.thread.id).ids.map((id) => {
+              const label = getTerminalLabel(id);
+              const isActiveTab = paneStateOf(props.thread.id).active === id;
+              return (
+                <View
+                  class={
+                    "flex-row items-center gap-0.5 rounded-md h-6 " +
+                    (isActiveTab ? "bg-accent" : "hover:bg-accent")
+                  }
+                >
+                  <Button
+                    class="flex-row items-center px-2 h-6"
+                    accessibilityLabel={label}
+                    onPress={() => {
+                      const tid2 = props.thread.id;
+                      const cur2 = paneStateOf(tid2);
+                      if (cur2.active !== id) setPaneState(tid2, { ...cur2, active: id });
+                    }}
+                  >
+                    <Text class="text-xs text-foreground">{label}</Text>
+                  </Button>
+                  <Button
+                    class="size-5 items-center justify-center rounded hover:bg-accent shrink-0"
+                    accessibilityLabel={t("Close %{terminal}", { terminal: label })}
+                    onPress={() => closePane(id)}
+                  >
+                    <Icon name="x" size={11} />
+                  </Button>
+                </View>
+              );
+            })}
+          </View>
+<View
             class={`flex-1 min-h-0 ${
               paneStateOf(props.thread.id).orientation === "column"
                 ? "flex-col"
@@ -1969,6 +2384,8 @@ export function ThreadView(props: {
                   env={props.env}
                   toolbar={false}
                   active={id === paneStateOf(props.thread.id).active}
+                  sessionKey={drawerTerminalSessionKey(props.thread.id, id)}
+                  label={getTerminalLabel(id)}
                 />
               </View>
             ))}
@@ -2013,7 +2430,7 @@ export function ThreadView(props: {
           </View>
         </View>
       ) : null}
-      {expandedAttachment() ? (
+      {expandedPreview() ? (
         <View
           class="items-center justify-center"
           style={{
@@ -2025,18 +2442,75 @@ export function ThreadView(props: {
             backgroundColor: "rgba(0,0,0,0.72)",
             zIndex: 60,
           }}
-          onPress={() => expandedAttachment.set(null)}
+          onPress={() => expandedPreview.set(null)}
         >
           <Image
-            src={expandedAttachment()!.dataUrl}
-            accessibilityLabel={expandedAttachment()!.name}
-            style={{ width: "90%", height: "82%", objectFit: "contain", borderRadius: 8 }}
+            testID="expanded-image"
+            src={expandedPreview()!.items[expandedPreview()!.index]!.dataUrl}
+            accessibilityLabel={expandedPreview()!.items[expandedPreview()!.index]!.name}
+            onPress={() => setPreviewZoom(previewZoom() > 1 ? 1 : 2)}
+            style={{
+              width: (String(90 * previewZoom()) + "%") as `${number}%`,
+              height: (String(82 * previewZoom()) + "%") as `${number}%`,
+              objectFit: "contain",
+              borderRadius: 8,
+            }}
           />
+          {expandedPreview()!.items.length > 1 ? (
+            <>
+              <Button
+                class="size-9 items-center justify-center rounded-full"
+                style={{
+                  position: "absolute",
+                  left: 16,
+                  top: "45%",
+                  backgroundColor: "rgba(0,0,0,0.55)",
+                }}
+                accessibilityLabel={t("Previous media")}
+                disabled={expandedPreview()!.index === 0}
+                onPress={() => {
+                  previewZoom.set(1);
+                  expandedPreview.set({
+                    items: expandedPreview()!.items,
+                    index: Math.max(0, expandedPreview()!.index - 1),
+                  });
+                }}
+              >
+                <Icon name="chevron-left" size={16} color="#ffffff" />
+              </Button>
+              <Button
+                class="size-9 items-center justify-center rounded-full"
+                style={{
+                  position: "absolute",
+                  right: 16,
+                  top: "45%",
+                  backgroundColor: "rgba(0,0,0,0.55)",
+                }}
+                accessibilityLabel={t("Next media")}
+                disabled={
+                  expandedPreview()!.index === expandedPreview()!.items.length - 1
+                }
+                onPress={() => {
+                  previewZoom.set(1);
+                  expandedPreview.set({
+                    items: expandedPreview()!.items,
+                    index: Math.min(
+                      expandedPreview()!.items.length - 1,
+                      expandedPreview()!.index + 1,
+                    ),
+                  });
+                }}
+              >
+                <Icon name="chevron-right" size={16} color="#ffffff" />
+              </Button>
+            </>
+          ) : null}
           <Button
             class="size-9 items-center justify-center rounded-full"
             style={{ position: "absolute", top: 16, right: 16, backgroundColor: "rgba(0,0,0,0.55)" }}
-            accessibilityLabel={t("Close")}
-            onPress={() => expandedAttachment.set(null)}
+            accessibilityLabel={t("Close image preview")}
+            tooltip={t("Close image preview")}
+            onPress={() => expandedPreview.set(null)}
           >
             <Icon name="x" size={16} color="#ffffff" />
           </Button>
@@ -2044,8 +2518,9 @@ export function ThreadView(props: {
             class="flex-row items-center gap-1.5 rounded-md px-2 py-1"
             style={{ position: "absolute", bottom: 20, backgroundColor: "rgba(0,0,0,0.55)" }}
           >
-            <Text class="text-xs text-white">{expandedAttachment()!.name}</Text>
-            <Icon name="pencil" size={12} color="#ffffff" />
+            <Text class="text-xs text-white">
+              {expandedPreview()!.items[expandedPreview()!.index]!.name}
+            </Text>
           </View>
         </View>
       ) : null}

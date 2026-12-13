@@ -1,11 +1,15 @@
 import { Storage } from "nsh";
 import { restoreSessionIds, snapshotSessionIds, type ModelSelection, type PermissionMode } from "./agent";
-import type { Thread } from "./data";
+import type { ProjectIconColor, ProjectIconOverride, Thread } from "./data";
+import { PROJECT_ICON_COLORS } from "./data";
 
 // Thread persistence (Milestone 4 of docs/PLAN.md) via NSH Storage.
 // Missing or corrupted data falls back to the demo seed in App.tsx.
 
 export const STORAGE_KEY = "t1code-nsh.threads.v1";
+
+/** Preferred editor id (original editorPreferences LAST_EDITOR_KEY). */
+export const LAST_EDITOR_STORAGE_KEY = "t1code-nsh.last-editor.v1";
 
 export interface PersistedState {
   threads: Thread[];
@@ -37,7 +41,31 @@ export function parsePersisted(raw: string | null): PersistedState | null {
     if (!Array.isArray(data.threads) || !data.threads.every(isThread)) {
       return null;
     }
-    const threads = data.threads as Thread[];
+    const threads = (data.threads as Thread[]).map((t) => {
+      const lu = (t as { lastUsage?: unknown }).lastUsage as
+        | Record<string, unknown>
+        | undefined;
+      if (
+        lu &&
+        typeof lu === "object" &&
+        Number.isFinite(lu.input) &&
+        Number.isFinite(lu.output) &&
+        Number.isFinite(lu.cacheRead) &&
+        Number.isFinite(lu.cacheWrite)
+      ) {
+        return {
+          ...t,
+          lastUsage: {
+            input: lu.input as number,
+            output: lu.output as number,
+            cacheRead: lu.cacheRead as number,
+            cacheWrite: lu.cacheWrite as number,
+          },
+        };
+      }
+      const { lastUsage: _drop, ...rest } = t;
+      return rest;
+    });
     if (!threads.length) return null;
     const selectedId =
       typeof data.selectedId === "string" &&
@@ -288,9 +316,20 @@ export interface GeneralSettings {
   providerHealthRefreshIntervalSec: number;
   /** Global idle-session compaction mode (original idleCompaction). */
   idleCompaction: "onReturn" | "beforeCacheExpires" | "off";
+  confirmQuit: "direct" | "hold" | "double-click";
+  usageLimitsShowUsed: boolean;
+  proactivePanelsEnabled: boolean;
+  pullRequestLinksOpenInApp: boolean;
   loadBalancingEnabled: boolean;
   loadBalancingWeights: Record<string, number>;
   pullRequestRouting: Record<string, PullRequestRoutingPermission>;
+  /** Original enableDeviceSupport (default false). */
+  enableDeviceSupport: boolean;
+  /** Original enableAgentDeviceAccess (default false). */
+  enableAgentDeviceAccess: boolean;
+  /** Original speechPostProcessingModelSelection (null = follow the
+   * text generation model; NSH has no voice runtime yet). */
+  speechPostProcessingModel: ModelSelection | null;
 }
 
 export type PullRequestRoutingPermission = "off" | "read" | "read-write";
@@ -323,9 +362,16 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   voiceShortcutMode: "auto",
   providerHealthRefreshIntervalSec: 300,
   idleCompaction: "onReturn",
+  confirmQuit: "hold",
+  usageLimitsShowUsed: false,
+  proactivePanelsEnabled: false,
+  pullRequestLinksOpenInApp: true,
   loadBalancingEnabled: false,
   loadBalancingWeights: {},
   pullRequestRouting: {},
+  enableDeviceSupport: false,
+  enableAgentDeviceAccess: false,
+  speechPostProcessingModel: null,
 };
 
 export const GENERAL_STORAGE_KEY = "t1code-nsh.general.v1";
@@ -434,9 +480,21 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.idleCompaction === "beforeCacheExpires" || data?.idleCompaction === "off"
           ? data.idleCompaction
           : "onReturn",
+      confirmQuit:
+        data?.confirmQuit === "direct" || data?.confirmQuit === "double-click"
+          ? data.confirmQuit
+          : "hold",
+      usageLimitsShowUsed: data?.usageLimitsShowUsed === true,
+      proactivePanelsEnabled: data?.proactivePanelsEnabled === true,
+      pullRequestLinksOpenInApp: data?.pullRequestLinksOpenInApp !== false,
       loadBalancingEnabled: data?.loadBalancingEnabled === true,
       loadBalancingWeights: parseLoadBalancingWeights(data?.loadBalancingWeights),
       pullRequestRouting: parsePullRequestRouting(data?.pullRequestRouting),
+      enableDeviceSupport: data?.enableDeviceSupport === true,
+      enableAgentDeviceAccess: data?.enableAgentDeviceAccess === true,
+      speechPostProcessingModel: isModelSelection(data?.speechPostProcessingModel)
+        ? data.speechPostProcessingModel
+        : null,
       sidebarRowLayout: (() => {
         const raw = data?.sidebarRowLayout;
         if (typeof raw !== "object" || raw === null) return {};
@@ -541,9 +599,16 @@ export function parseMcpServers(raw: string | null): Record<string, McpServerCon
     for (const [name, value] of Object.entries(data)) {
       if (typeof value !== "object" || value === null) continue;
       const cfg = value as Record<string, unknown>;
+      if (
+        name.length > 48 ||
+        !/^[a-z][a-z0-9_-]*$/.test(name) ||
+        name === "t3-code" ||
+        name === "t3-code-direct"
+      )
+        continue;
       const t = cfg.transport as Record<string, unknown> | undefined;
       if (!t || typeof t !== "object") continue;
-      if (t.type === "stdio" && typeof t.command === "string" && t.command) {
+      if (t.type === "stdio" && typeof t.command === "string" && t.command.trim()) {
         out[name] = {
           enabled: cfg.enabled !== false,
           transport: {
@@ -555,7 +620,7 @@ export function parseMcpServers(raw: string | null): Record<string, McpServerCon
             env: parseMcpVariables(t.env),
           },
         };
-      } else if (t.type === "http" && typeof t.url === "string" && t.url) {
+      } else if (t.type === "http" && typeof t.url === "string" && t.url.trim()) {
         const oauthRaw = t.oauth as Record<string, unknown> | undefined;
         const oauth =
           oauthRaw && typeof oauthRaw === "object" && typeof oauthRaw.clientId === "string"
@@ -573,7 +638,7 @@ export function parseMcpServers(raw: string | null): Record<string, McpServerCon
                         value: String(
                           (oauthRaw.clientSecret as Record<string, unknown>).value ?? "",
                         ),
-                        sensitive: true,
+                        sensitive: (oauthRaw.clientSecret as Record<string, unknown>).sensitive === true,
                         ...((oauthRaw.clientSecret as Record<string, unknown>)
                           .valueRedacted === true
                           ? { valueRedacted: true }
@@ -601,19 +666,31 @@ export function parseMcpServers(raw: string | null): Record<string, McpServerCon
 }
 
 export async function loadMcpServers(): Promise<Record<string, McpServerConfig>> {
-  try {
-    return parseMcpServers(await Storage.getItem(MCP_SERVERS_STORAGE_KEY));
-  } catch {
-    return {};
-  }
+  return parseMcpServers(await Storage.getItem(MCP_SERVERS_STORAGE_KEY));
 }
 
 export async function saveMcpServers(servers: Record<string, McpServerConfig>): Promise<void> {
+  await Storage.setItem(MCP_SERVERS_STORAGE_KEY, JSON.stringify(servers));
+}
+
+export const DISABLED_AGENT_MCP_SERVERS_KEY = "t1code-nsh.disabled-agent-mcp-servers.v1";
+
+export function parseDisabledAgentMcpServers(raw: string | null): string[] {
   try {
-    await Storage.setItem(MCP_SERVERS_STORAGE_KEY, JSON.stringify(servers));
+    const data = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!Array.isArray(data)) return [];
+    return [...new Set(data.filter((x): x is string => typeof x === "string" && x.length > 0))];
   } catch {
-    // best-effort
+    return [];
   }
+}
+
+export async function loadDisabledAgentMcpServers(): Promise<string[]> {
+  return parseDisabledAgentMcpServers(await Storage.getItem(DISABLED_AGENT_MCP_SERVERS_KEY));
+}
+
+export async function saveDisabledAgentMcpServers(list: string[]): Promise<void> {
+  await Storage.setItem(DISABLED_AGENT_MCP_SERVERS_KEY, JSON.stringify(list));
 }
 
 // Projects / Worktrees / Source control settings. Sources: original
@@ -1006,11 +1083,18 @@ export interface ThreadDefaults {
   sidebarAutoSettleAfterDays: number | null;
   sidebarAutoSettleKeepPullRequests: boolean;
   textGenerationModel: ModelSelection | null;
+  promptSuggestionsEnabled: boolean;
   titleInstructions: string;
   responseStreamingMode: "turn" | "paragraph";
   checkProviderUpdates: boolean;
   continueAfterRestarts: boolean;
   keepAwake: boolean;
+  /** Original backgroundActivity profile (default "balanced"). */
+  backgroundActivityProfile: "balanced" | "performance" | "battery-saver";
+  /** Original storageCleanup.browserArtifactsAfterDays (null = keep). */
+  storageBrowserArtifactsAfterDays: number | null;
+  /** Original storageCleanup.logsAfterDays (null = keep). */
+  storageLogsAfterDays: number | null;
 }
 
 export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
@@ -1028,11 +1112,15 @@ export const DEFAULT_THREAD_DEFAULTS: ThreadDefaults = {
   sidebarAutoSettleAfterDays: 7,
   sidebarAutoSettleKeepPullRequests: false,
   textGenerationModel: null,
+  promptSuggestionsEnabled: true,
   titleInstructions: "",
   responseStreamingMode: "paragraph",
   checkProviderUpdates: true,
   continueAfterRestarts: true,
   keepAwake: true,
+  backgroundActivityProfile: "balanced",
+  storageBrowserArtifactsAfterDays: null,
+  storageLogsAfterDays: null,
 };
 
 export const THREAD_DEFAULTS_KEY = "t1code-nsh.thread-defaults.v1";
@@ -1064,13 +1152,20 @@ export function parseSnoozePresets(v: unknown): SnoozePresetSetting[] {
       typeof r.day === "string" &&
       SNOOZE_DAYS.has(r.day) &&
       typeof r.time === "string" &&
-      /^([01]?\d|2[0-3]):([0-5]\d)$/.test(r.time)
+      /^([01]\d|2[0-3]):([0-5]\d)$/.test(r.time)
     ) {
       out.push({ kind: "at", day: r.day, time: r.time });
     }
     if (out.length >= 8) break;
   }
-  return out.length ? out : DEFAULT_SNOOZE_PRESETS.map((p) => ({ ...p }));
+  return out;
+}
+
+/** Original StorageRetentionDays: null or an integer in [1, 3650]. */
+export function parseStorageRetentionDays(v: unknown): number | null {
+  if (v === null) return null;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > 3650) return null;
+  return v;
 }
 
 export function parseThreadDefaults(raw: string | null): ThreadDefaults {
@@ -1078,7 +1173,7 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
     const r = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
     if (!r) return { ...DEFAULT_THREAD_DEFAULTS };
     const days = (x: unknown): number | null =>
-      typeof x === "number" && Number.isFinite(x) && x >= 1 ? Math.floor(x) : null;
+      typeof x === "number" && Number.isFinite(x) && x >= 1 ? Math.min(90, Math.floor(x)) : null;
     return {
       snoozePresets: parseSnoozePresets(r.snoozePresets),
       model: isModelSelection(r.model) ? r.model : null,
@@ -1104,15 +1199,89 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
       textGenerationModel: isModelSelection(r.textGenerationModel)
         ? r.textGenerationModel
         : null,
+      promptSuggestionsEnabled: r.promptSuggestionsEnabled !== false,
       titleInstructions: typeof r.titleInstructions === "string" ? r.titleInstructions : "",
       responseStreamingMode: r.responseStreamingMode === "turn" ? "turn" : "paragraph",
       checkProviderUpdates: r.checkProviderUpdates !== false,
       continueAfterRestarts: r.continueAfterRestarts !== false,
       keepAwake: r.keepAwake !== false,
+      backgroundActivityProfile:
+        r.backgroundActivityProfile === "performance" ||
+        r.backgroundActivityProfile === "battery-saver"
+          ? r.backgroundActivityProfile
+          : "balanced",
+      storageBrowserArtifactsAfterDays: parseStorageRetentionDays(
+        r.storageBrowserArtifactsAfterDays,
+      ),
+      storageLogsAfterDays: parseStorageRetentionDays(r.storageLogsAfterDays),
     };
   } catch {
     return { ...DEFAULT_THREAD_DEFAULTS };
   }
+}
+
+// --- Auto-settlement (original ThreadSettlementService) -----------------
+// Inactivity branch ported: candidate gates (archived / settled override /
+// pinned / opt-out / running / queued / snoozed) plus the days threshold
+// anchored at thread activity (createdAt, last message, snooze wake).
+// The merged-PR branch has no NSH counterpart (no PR link snapshots are
+// stored on threads), so hasPullRequest is caller-supplied and false in
+// the current wiring; keepPullRequests therefore never blocks here yet.
+
+export interface AutoSettleCandidateThread {
+  archived?: boolean;
+  settled?: boolean;
+  pinned?: boolean;
+  autoSettleDisabled?: boolean;
+  snoozedUntil?: number;
+  createdAt?: number;
+  status?: string;
+  messages: readonly { createdAt?: number }[];
+}
+
+export const AUTO_SETTLE_DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Latest activity anchor (original threadActivityAtMs inputs). */
+export function threadLastActivityMs(thread: AutoSettleCandidateThread): number | null {
+  let latest: number | null = null;
+  const consider = (v: number | undefined) => {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      latest = latest === null ? v : Math.max(latest, v);
+    }
+  };
+  consider(thread.createdAt);
+  for (const m of thread.messages) consider(m.createdAt);
+  return latest;
+}
+
+export function shouldAutoSettleThread(input: {
+  thread: AutoSettleCandidateThread;
+  nowMs: number;
+  afterDays: number | null;
+  keepPullRequests: boolean;
+  hasPullRequest: boolean;
+  isRunning: boolean;
+  hasQueued: boolean;
+}): boolean {
+  const { thread, nowMs, afterDays } = input;
+  if (afterDays === null) return false;
+  if (thread.archived === true) return false;
+  // An explicit settled override (either way) blocks auto-settlement.
+  if (thread.settled !== undefined) return false;
+  if (thread.pinned === true || thread.autoSettleDisabled === true) return false;
+  if (input.isRunning || input.hasQueued) return false;
+  if (typeof thread.snoozedUntil === "number" && thread.snoozedUntil > nowMs) return false;
+  if (input.keepPullRequests && input.hasPullRequest) return false;
+  let activity = threadLastActivityMs(thread);
+  if (
+    typeof thread.snoozedUntil === "number" &&
+    thread.snoozedUntil <= nowMs &&
+    (activity === null || thread.snoozedUntil > activity)
+  ) {
+    activity = thread.snoozedUntil;
+  }
+  if (activity === null) return false;
+  return activity < nowMs - afterDays * AUTO_SETTLE_DAY_MS;
 }
 
 export async function loadThreadDefaults(): Promise<ThreadDefaults> {
@@ -1185,7 +1354,7 @@ function parseSchedule(v: unknown): ScheduledTaskSchedule | null {
     return Number.isFinite(everyMs) ? { type: "interval", everyMs } : null;
   }
   if (r.type === "fixed_time") {
-    if (typeof r.timeOfDay !== "string" || !/^([01]?\d|2[0-3]):([0-5]\d)$/.test(r.timeOfDay)) {
+    if (typeof r.timeOfDay !== "string" || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(r.timeOfDay)) {
       return null;
     }
     const weekdays = Array.isArray(r.weekdays)
@@ -1232,7 +1401,9 @@ export function parseScheduledTasks(raw: string | null): ScheduledTasksState {
         threadMode:
           r.threadMode === "continue" || r.threadMode === "fresh_session"
             ? r.threadMode
-            : "new_thread",
+            : typeof r.threadId === "string" && r.threadId
+              ? "continue"
+              : "new_thread",
         envMode: r.envMode === "worktree" ? "worktree" : "local",
         model: isModelSelection(r.model) ? r.model : null,
         permissionMode:
@@ -1314,6 +1485,18 @@ export interface LabsSettings {
   workflowSkippedRunsKept: number;
   promptSuggestionsEnabled: boolean;
   mcpGatewayEnabled: boolean;
+  /** Original boringSidebarEnabled (default false). */
+  boringSidebarEnabled: boolean;
+  /** Original boringSidebarMultilineRows (default false). */
+  boringSidebarMultilineRows: boolean;
+  /** Original threadPopoutWindowsEnabled (default false). */
+  threadPopoutWindowsEnabled: boolean;
+  /** Original guestSharingEnabled (default false). */
+  guestSharingEnabled: boolean;
+  /** Original workflowsEnabled (default false). */
+  workflowsEnabled: boolean;
+  /** Original simlockDeviceHostsEnabled (default false). */
+  simlockDeviceHostsEnabled: boolean;
 }
 
 export const DEFAULT_LABS_SETTINGS: LabsSettings = {
@@ -1325,6 +1508,12 @@ export const DEFAULT_LABS_SETTINGS: LabsSettings = {
   workflowSkippedRunsKept: 500,
   promptSuggestionsEnabled: false,
   mcpGatewayEnabled: false,
+  boringSidebarEnabled: false,
+  boringSidebarMultilineRows: false,
+  threadPopoutWindowsEnabled: false,
+  guestSharingEnabled: false,
+  workflowsEnabled: false,
+  simlockDeviceHostsEnabled: false,
 };
 
 export const LABS_SETTINGS_KEY = "t1code-nsh.labs.v1";
@@ -1348,6 +1537,12 @@ export function parseLabsSettings(raw: string | null): LabsSettings {
           : 500,
       promptSuggestionsEnabled: r.promptSuggestionsEnabled === true,
       mcpGatewayEnabled: r.mcpGatewayEnabled === true,
+      boringSidebarEnabled: r.boringSidebarEnabled === true,
+      boringSidebarMultilineRows: r.boringSidebarMultilineRows === true,
+      threadPopoutWindowsEnabled: r.threadPopoutWindowsEnabled === true,
+      guestSharingEnabled: r.guestSharingEnabled === true,
+      workflowsEnabled: r.workflowsEnabled === true,
+      simlockDeviceHostsEnabled: r.simlockDeviceHostsEnabled === true,
     };
   } catch {
     return { ...DEFAULT_LABS_SETTINGS };
@@ -1428,7 +1623,102 @@ export async function saveSnapShotSettings(s: SnapShotSettings): Promise<void> {
   } catch {}
 }
 
-export type BrowserSearchEngine = "duckduckgo" | "google" | "bing" | "custom";
+export type BrowserSearchEngine =
+  | "duckduckgo" | "google" | "bing" | "brave" | "kagi" | "ecosia" | "custom";
+
+/** Shared steps keep settings aligned with desktop Chromium zoom controls
+ * (contracts PREVIEW_ZOOM_LEVELS). */
+export const PREVIEW_ZOOM_LEVELS = [
+  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+] as const;
+
+export const PREVIEW_VIEWPORT_MIN_DIMENSION = 240;
+export const PREVIEW_VIEWPORT_MAX_DIMENSION = 3840;
+export const PREVIEW_VIEWPORT_MAX_AREA = 3840 * 2160;
+export const RESPONSIVE_VIEWPORT_SEED = { width: 1280, height: 800 } as const;
+
+export interface BrowserViewportPreset {
+  id: string;
+  label: string;
+  category: string;
+  detail: string;
+  width: number;
+  height: number;
+}
+
+/** Chromium EmulatedDevices sizes in Chrome DevTools order
+ * (packages/shared/src/previewViewport.ts). */
+export const PREVIEW_VIEWPORT_PRESETS: readonly BrowserViewportPreset[] = [
+  { id: "iphone-se", label: "iPhone SE", category: "Phone", detail: "375 × 667", width: 375, height: 667 },
+  { id: "iphone-xr", label: "iPhone XR", category: "Phone", detail: "414 × 896", width: 414, height: 896 },
+  { id: "iphone-12-pro", label: "iPhone 12 Pro", category: "Phone", detail: "390 × 844", width: 390, height: 844 },
+  { id: "iphone-14-pro-max", label: "iPhone 14 Pro Max", category: "Phone", detail: "430 × 932", width: 430, height: 932 },
+  { id: "pixel-7", label: "Pixel 7", category: "Phone", detail: "412 × 915", width: 412, height: 915 },
+  { id: "samsung-galaxy-s8-plus", label: "Samsung Galaxy S8+", category: "Phone", detail: "360 × 740", width: 360, height: 740 },
+  { id: "samsung-galaxy-s20-ultra", label: "Samsung Galaxy S20 Ultra", category: "Phone", detail: "412 × 915", width: 412, height: 915 },
+  { id: "ipad-mini", label: "iPad Mini", category: "Tablet", detail: "768 × 1024", width: 768, height: 1024 },
+  { id: "ipad-air", label: "iPad Air", category: "Tablet", detail: "820 × 1180", width: 820, height: 1180 },
+  { id: "ipad-pro", label: "iPad Pro", category: "Tablet", detail: "1024 × 1366", width: 1024, height: 1366 },
+  { id: "surface-pro-7", label: "Surface Pro 7", category: "Tablet", detail: "912 × 1368", width: 912, height: 1368 },
+  { id: "surface-duo", label: "Surface Duo", category: "Phone", detail: "540 × 720", width: 540, height: 720 },
+  { id: "galaxy-z-fold-5", label: "Galaxy Z Fold 5", category: "Phone", detail: "344 × 882", width: 344, height: 882 },
+  { id: "asus-zenbook-fold", label: "Asus Zenbook Fold", category: "Tablet", detail: "853 × 1280", width: 853, height: 1280 },
+  { id: "samsung-galaxy-a51-71", label: "Samsung Galaxy A51/71", category: "Phone", detail: "412 × 914", width: 412, height: 914 },
+  { id: "nest-hub", label: "Nest Hub", category: "Tablet", detail: "1024 × 600", width: 1024, height: 600 },
+  { id: "nest-hub-max", label: "Nest Hub Max", category: "Tablet", detail: "1280 × 800", width: 1280, height: 800 },
+];
+
+export type BrowserViewportSetting =
+  | { kind: "fill" }
+  | { kind: "sized"; width: number; height: number; presetId?: string };
+
+export const DEFAULT_BROWSER_VIEWPORT: BrowserViewportSetting = { kind: "fill" };
+
+export function isValidViewportSize(width: number, height: number): boolean {
+  return (
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
+    width <= PREVIEW_VIEWPORT_MAX_DIMENSION &&
+    height >= PREVIEW_VIEWPORT_MIN_DIMENSION &&
+    height <= PREVIEW_VIEWPORT_MAX_DIMENSION &&
+    width * height <= PREVIEW_VIEWPORT_MAX_AREA
+  );
+}
+
+export function parseBrowserViewport(v: unknown): BrowserViewportSetting {
+  if (!v || typeof v !== "object") return { kind: "fill" };
+  const r = v as Record<string, unknown>;
+  if (r.kind === "fill") return { kind: "fill" };
+  if (r.kind === "sized") {
+    const width = typeof r.width === "number" ? r.width : NaN;
+    const height = typeof r.height === "number" ? r.height : NaN;
+    if (!isValidViewportSize(width, height)) return { kind: "fill" };
+    const presetId =
+      typeof r.presetId === "string" &&
+      PREVIEW_VIEWPORT_PRESETS.some((p) => p.id === r.presetId)
+        ? r.presetId
+        : undefined;
+    return { kind: "sized", width, height, ...(presetId ? { presetId } : {}) };
+  }
+  return { kind: "fill" };
+}
+
+/** Port of isValidSearchUrlTemplate (packages/shared/src/preview.ts). */
+export function isValidSearchUrlTemplate(template: string): boolean {
+  if (!template.includes("%s")) return false;
+  try {
+    const authority = (url: URL) => url.username + ":" + url.password + "@" + url.host;
+    const fill = (q: string) => template.replaceAll("%s", q);
+    const a = new URL(fill("a"));
+    const b = new URL(fill("b"));
+    return (
+      (a.protocol === "http:" || a.protocol === "https:") && authority(a) === authority(b)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export interface BrowserSettings {
   homepage: string;
@@ -1436,14 +1726,38 @@ export interface BrowserSettings {
   searchEngine: BrowserSearchEngine;
   customSearchUrl: string;
   defaultZoomFactor: number;
+  /** Original enableAgentBrowserAccess (server default true). */
+  agentBrowserAccess: boolean;
+  /** Original browserLinkTarget (default "system"). */
+  linkTarget: "system" | "app";
+  /** Original browserAutoShowFloatingPreview (default true). */
+  autoShowFloatingPreview: boolean;
+  /** Original browserDefaultViewport (default fill). */
+  viewport: BrowserViewportSetting;
+  /** Original browserDefaultAppearance (default "system"). */
+  appearance: "system" | "light" | "dark";
+  /** Original browserRecordingFrameRate (default 30). */
+  recordingFrameRate: 30 | 60;
+  /** Original browserRecordingShowKeyPresses (default false). */
+  recordingShowKeyPresses: boolean;
+  /** Original browserRecordingShowMousePresses (default false). */
+  recordingShowMousePresses: boolean;
 }
 
 export const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
   homepage: "",
   restoreTabs: true,
   searchEngine: "duckduckgo",
-  customSearchUrl: "https://duckduckgo.com/?q=%s",
+  customSearchUrl: "",
   defaultZoomFactor: 1,
+  agentBrowserAccess: true,
+  linkTarget: "system",
+  autoShowFloatingPreview: true,
+  viewport: { kind: "fill" },
+  appearance: "system",
+  recordingFrameRate: 30,
+  recordingShowKeyPresses: false,
+  recordingShowMousePresses: false,
 };
 
 export const BROWSER_SETTINGS_KEY = "t1code-nsh.browser-settings.v1";
@@ -1455,8 +1769,14 @@ export function browserSearchTemplate(s: BrowserSettings): string {
       return "https://www.google.com/search?q=%s";
     case "bing":
       return "https://www.bing.com/search?q=%s";
+    case "brave":
+      return "https://search.brave.com/search?q=%s";
+    case "kagi":
+      return "https://kagi.com/search?q=%s";
+    case "ecosia":
+      return "https://www.ecosia.org/search?q=%s";
     case "custom":
-      return s.customSearchUrl.includes("%s")
+      return isValidSearchUrlTemplate(s.customSearchUrl)
         ? s.customSearchUrl
         : "https://duckduckgo.com/?q=%s";
     default:
@@ -1474,19 +1794,30 @@ export function parseBrowserSettings(raw: string | null): BrowserSettings {
       searchEngine:
         r.searchEngine === "google" ||
         r.searchEngine === "bing" ||
+        r.searchEngine === "brave" ||
+        r.searchEngine === "kagi" ||
+        r.searchEngine === "ecosia" ||
         r.searchEngine === "custom"
           ? r.searchEngine
           : "duckduckgo",
       customSearchUrl:
-        typeof r.customSearchUrl === "string" && r.customSearchUrl.includes("%s")
-          ? r.customSearchUrl
-          : DEFAULT_BROWSER_SETTINGS.customSearchUrl,
+        typeof r.customSearchUrl === "string"
+          ? r.customSearchUrl.slice(0, 2048)
+          : "",
       defaultZoomFactor:
         typeof r.defaultZoomFactor === "number" &&
-        Number.isFinite(r.defaultZoomFactor) &&
-        r.defaultZoomFactor > 0
+        (PREVIEW_ZOOM_LEVELS as readonly number[]).includes(r.defaultZoomFactor)
           ? r.defaultZoomFactor
           : 1,
+      agentBrowserAccess: r.agentBrowserAccess !== false,
+      linkTarget: r.linkTarget === "app" ? "app" : "system",
+      autoShowFloatingPreview: r.autoShowFloatingPreview !== false,
+      viewport: parseBrowserViewport(r.viewport),
+      appearance:
+        r.appearance === "light" || r.appearance === "dark" ? r.appearance : "system",
+      recordingFrameRate: r.recordingFrameRate === 60 ? 60 : 30,
+      recordingShowKeyPresses: r.recordingShowKeyPresses === true,
+      recordingShowMousePresses: r.recordingShowMousePresses === true,
     };
   } catch {
     return { ...DEFAULT_BROWSER_SETTINGS };
@@ -1913,6 +2244,7 @@ export interface CachedProviderProbe {
   version: string | null;
   authenticated: boolean | null;
   authDetail: string | null;
+  email?: string | null;
   /** Latest published version when the 4-driver advisory lookup ran. */
   latestVersion?: string | null;
   at: number;
@@ -1926,12 +2258,38 @@ export const PROVIDER_PROBES_KEY = "t1code-nsh.provider-probes.v1";
 
 export interface UsageSource {
   id: string;
-  kind: "relay" | "http";
-  name: string;
+  kind: "cliproxy" | "http";
+  label?: string;
   url: string;
+  key: string;
+  enabled: boolean;
 }
 
 export const USAGE_SOURCES_KEY = "t1code-nsh.usage-sources.v1";
+
+/** Port of sourceIdFromUrl (AddUsageLimitSourceDialog.logic.ts). */
+export function sourceIdFromUrl(
+  url: string,
+  sources: UsageSource[],
+  kind: "http" | "cliproxy" = "cliproxy",
+): string {
+  const saved = sources.find((source) => source.kind === kind && source.url === url);
+  if (saved) return saved.id;
+  let host = url;
+  try {
+    host = new URL(url).host;
+  } catch {}
+  const slug = host
+    .toLowerCase()
+    .replace(/[^a-z0-9.-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const base = kind + "-" + (slug || "source");
+  let id = base;
+  for (let suffix = 2; sources.some((s) => s.id === id); suffix += 1) {
+    id = base + "-" + String(suffix);
+  }
+  return id;
+}
 
 export function parseUsageSources(raw: string | null): UsageSource[] {
   try {
@@ -1941,10 +2299,19 @@ export function parseUsageSources(raw: string | null): UsageSource[] {
     for (const item of arr) {
       const r = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
       const id = typeof r.id === "string" ? r.id.trim() : "";
-      const name = typeof r.name === "string" ? r.name.trim() : "";
       const url = typeof r.url === "string" ? r.url.trim() : "";
-      if (!id || !name || !url) continue;
-      out.push({ id, kind: r.kind === "http" ? "http" : "relay", name, url });
+      if (!id || !url) continue;
+      const label =
+        (typeof r.label === "string" ? r.label.trim() : "") ||
+        (typeof r.name === "string" ? r.name.trim() : "");
+      out.push({
+        id,
+        kind: r.kind === "http" ? "http" : "cliproxy",
+        ...(label ? { label } : {}),
+        url,
+        key: typeof r.key === "string" ? r.key : "",
+        enabled: r.enabled !== false,
+      });
     }
     return out;
   } catch {
@@ -1979,6 +2346,7 @@ export function parseProviderProbes(raw: string | null): Record<string, CachedPr
         authenticated:
           r.authenticated === true ? true : r.authenticated === false ? false : null,
         authDetail: typeof r.authDetail === "string" ? r.authDetail : null,
+        email: typeof r.email === "string" ? r.email : null,
         latestVersion: typeof r.latestVersion === "string" ? r.latestVersion : null,
         at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
       };
@@ -2023,6 +2391,9 @@ export interface BotRecord {
   memory: string;
   memoryFiles: BotMemoryFile[];
   model: ModelSelection | null;
+  /** Per-bot byte budgets (original BotMetadata.memory; defaults 8192). */
+  maxSoulBytes: number;
+  maxMemoryBytes: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -2080,6 +2451,14 @@ export function parseBots(raw: string | null): BotRecord[] {
         memory: typeof r.memory === "string" ? r.memory : "",
         memoryFiles: files,
         model: isModelSelection(r.model) ? r.model : null,
+        maxSoulBytes:
+          typeof r.maxSoulBytes === "number" && Number.isFinite(r.maxSoulBytes) && r.maxSoulBytes > 0
+            ? Math.floor(r.maxSoulBytes)
+            : 8192,
+        maxMemoryBytes:
+          typeof r.maxMemoryBytes === "number" && Number.isFinite(r.maxMemoryBytes) && r.maxMemoryBytes > 0
+            ? Math.floor(r.maxMemoryBytes)
+            : 8192,
         createdAt: typeof r.createdAt === "number" && Number.isFinite(r.createdAt) ? r.createdAt : 0,
         updatedAt: typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
       });
@@ -2154,6 +2533,26 @@ export function classifySecretProvider(entry: { kind: string; config: unknown })
     return { kind: "one_password", account };
   }
   return { kind: "unsupported" };
+}
+
+const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+
+/** Port of redactedPlaceholder (RedactedSensitiveText): deterministic fake
+ * characters preserving @ . - _ so masked values keep their shape. */
+export function redactedPlaceholder(value: string): string {
+  let state = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    state ^= value.charCodeAt(index);
+    state = Math.imul(state, 0x01000193);
+  }
+  const nextChar = () => {
+    state = Math.imul(state ^ (state >>> 13), 0x85ebca6b);
+    state = Math.imul(state ^ (state >>> 16), 0xc2b2ae35);
+    return REDACTED_TEXT_ALPHABET[Math.abs(state) % REDACTED_TEXT_ALPHABET.length] ?? "x";
+  };
+  return Array.from(value, (char) =>
+    char === "@" || char === "." || char === "-" || char === "_" ? char : nextChar(),
+  ).join("");
 }
 
 export function parseSecretProviders(raw: string | null): SecretProviderEntry[] {
@@ -2471,6 +2870,7 @@ export interface EnvironmentSettingsRecord {
   mcpServers?: Record<string, McpServerConfig>;
   usageSources?: UsageSource[];
   textGenerators?: Record<string, TextGeneratorEntry>;
+  disabledAgentMcpServers?: string[];
   secretProviders?: SecretProviderEntry[];
   deviceHosts?: DeviceHostsState;
 }
@@ -2584,6 +2984,11 @@ export function parseEnvironmentSettings(raw: string | null): EnvironmentSetting
       if (Array.isArray(rec.usageSources)) {
         parsed.usageSources = parseUsageSources(JSON.stringify(rec.usageSources));
       }
+      if (Array.isArray(rec.disabledAgentMcpServers)) {
+        parsed.disabledAgentMcpServers = rec.disabledAgentMcpServers.filter(
+          (x): x is string => typeof x === "string" && x.length > 0,
+        );
+      }
       if (typeof rec.textGenerators === "object" && rec.textGenerators !== null) {
         parsed.textGenerators = parseTextGenerators(JSON.stringify(rec.textGenerators));
       }
@@ -2660,6 +3065,164 @@ export function peerLinkHealth(
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil((link.expiresAt - nowMs) / (24 * 60 * 60 * 1000));
   return { kind: "reachable", expiresInDays: days <= PEER_LINK_EXPIRY_WARNING_DAYS ? days : null };
+}
+
+/** Trouble rank, worst first (original environmentsMap.logic
+ * linkTroubleRank): expired, failing, unreachable, expiring, fine. */
+export function linkTroubleRank(health: PeerLinkHealth): number {
+  return health.kind === "expired"
+    ? 0
+    : health.kind === "failing"
+      ? 1
+      : health.kind === "unreachable"
+        ? 2
+        : health.expiresInDays === null
+          ? 4
+          : 3;
+}
+
+export function worseLinkHealth(left: PeerLinkHealth, right: PeerLinkHealth): PeerLinkHealth {
+  return linkTroubleRank(right) < linkTroubleRank(left) ? right : left;
+}
+
+export interface LinkThroughRoute {
+  viaEnvironmentId: string;
+  environmentId: string;
+  label: string;
+  urls: string[];
+}
+
+/** Port of linkThroughRoutes (client-runtime state/peerLinks.ts): the
+ * machines the source can link to through another environment's
+ * full-access link that currently answers; first route wins. NSH
+ * reachability is the stored record's error/expiry state (no live
+ * probe per listing). */
+export function linkThroughRoutes(
+  sourceEnvironmentId: string,
+  hosts: ReadonlyArray<{
+    environmentId: string;
+    links: ReadonlyArray<PeerLinkRecord>;
+  }>,
+  now: number,
+): Map<string, LinkThroughRoute> {
+  const routes = new Map<string, LinkThroughRoute>();
+  for (const host of hosts) {
+    if (host.environmentId === sourceEnvironmentId) continue;
+    for (const link of host.links) {
+      if (
+        link.environmentId === sourceEnvironmentId ||
+        link.access !== "full-access" ||
+        routes.has(link.environmentId) ||
+        peerLinkHealth(link, now, true).kind !== "reachable"
+      ) {
+        continue;
+      }
+      routes.set(link.environmentId, {
+        viaEnvironmentId: host.environmentId,
+        environmentId: link.environmentId,
+        label: link.label,
+        urls: link.urls,
+      });
+    }
+  }
+  return routes;
+}
+
+export type LinkBackBlock =
+  | "target_links_off"
+  | "target_no_access"
+  | "source_no_access"
+  | "source_no_address";
+
+export type LinkBackOffer =
+  | { kind: "offered" }
+  | { kind: "blocked"; reason: LinkBackBlock }
+  | { kind: "hidden" };
+
+/** Port of linkBackOffer (client-runtime linkBatch.ts). */
+export function linkBackOffer(input: {
+  target: {
+    connected: boolean;
+    offersLinks: boolean;
+    writable: boolean;
+    links: ReadonlyArray<Pick<PeerLinkRecord, "environmentId" | "expiresAt">> | null;
+  } | null;
+  source: {
+    environmentId: string;
+    connected: boolean;
+    writable: boolean;
+    urls: ReadonlyArray<string>;
+  };
+  now: number;
+}): LinkBackOffer {
+  const { target, source } = input;
+  if (!target || !target.connected || !source.connected) return { kind: "hidden" };
+  if (!target.offersLinks) return { kind: "blocked", reason: "target_links_off" };
+  if (!target.writable) return { kind: "blocked", reason: "target_no_access" };
+  if (!source.writable) return { kind: "blocked", reason: "source_no_access" };
+  if (source.urls.length === 0) return { kind: "blocked", reason: "source_no_address" };
+  if (
+    target.links === null ||
+    target.links.some(
+      (link) => link.environmentId === source.environmentId && link.expiresAt > input.now,
+    )
+  ) {
+    return { kind: "hidden" };
+  }
+  return { kind: "offered" };
+}
+
+export interface LoadBalancingResources {
+  cpuUtilization: number | null;
+  cpuCount: number;
+  totalMemoryBytes: number;
+  availableMemoryBytes: number;
+}
+
+/** Port of chooseLoadBalancedEnvironment (client-runtime
+ * load-balancing.ts): highest weight * cores * idle-CPU * free-memory
+ * score among fresh (<=15s, not future-skewed >5s) candidates under
+ * cpu/memory pressure ceilings, preferring always-on machines. */
+export function chooseLoadBalancedEnvironment(
+  candidates: ReadonlyArray<{
+    environmentId: string;
+    resources: LoadBalancingResources | null;
+    receivedAt?: number;
+    sampleAt?: number;
+    weight: number;
+    alwaysOn?: boolean;
+  }>,
+  now: number,
+): string | null {
+  let selected: string | null = null;
+  let bestScore = 0;
+  let selectedStays = false;
+  for (const { environmentId, resources, receivedAt, sampleAt, weight, alwaysOn } of candidates) {
+    const sampledAt = receivedAt ?? sampleAt ?? 0;
+    if (
+      !resources ||
+      !Number.isFinite(weight) ||
+      weight <= 0 ||
+      now - sampledAt > 15_000 ||
+      sampledAt > now + 5_000 ||
+      resources.cpuUtilization === null ||
+      resources.cpuUtilization >= 0.95 ||
+      resources.totalMemoryBytes <= 0 ||
+      resources.cpuCount <= 0
+    ) {
+      continue;
+    }
+    const memoryAvailable = resources.availableMemoryBytes / resources.totalMemoryBytes;
+    if (memoryAvailable <= 0.05) continue;
+    const score = weight * resources.cpuCount * (1 - resources.cpuUtilization) * memoryAvailable;
+    const stays = alwaysOn !== false;
+    if (stays === selectedStays ? score > bestScore : stays) {
+      selected = environmentId;
+      bestScore = score;
+      selectedStays = stays;
+    }
+  }
+  return selected;
 }
 
 const PEER_LINK_ACCESS_VALUES = new Set([
@@ -2812,5 +3375,80 @@ export async function loadUserProjects(): Promise<UserProjectRecord[]> {
 export async function saveUserProjects(list: UserProjectRecord[]): Promise<void> {
   try {
     await Storage.setItem(USER_PROJECTS_STORAGE_KEY, JSON.stringify({ list }));
+  } catch {}
+}
+
+/** Per-project overrides that apply to seed and user projects alike
+ * (original stores these on the server project record: title, pinned,
+ * archived, projectIcon; NSH has no server record, so they live here). */
+export interface ProjectOverride {
+  name?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  icon?: ProjectIconOverride | null;
+  /** Project removed (entry + threads deleted; files untouched). */
+  removed?: boolean;
+}
+
+export type ProjectOverridesMap = Record<string, ProjectOverride>;
+
+export const PROJECT_OVERRIDES_KEY = "t1code-nsh.project-overrides.v1";
+
+const PROJECT_ICON_COLOR_VALUES = new Set<string>(PROJECT_ICON_COLORS.map((c) => c.value));
+
+export function parseProjectIconOverride(v: unknown): ProjectIconOverride | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  const color = typeof r.color === "string" ? r.color : "";
+  if (!PROJECT_ICON_COLOR_VALUES.has(color)) return null;
+  if (r.kind === "lucide") {
+    const name = typeof r.name === "string" ? r.name.trim() : "";
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return null;
+    return { kind: "lucide", name, color: color as ProjectIconColor };
+  }
+  if (r.kind === "monogram") {
+    const text = typeof r.text === "string" ? r.text.trim().toUpperCase() : "";
+    const glyphs = [...text];
+    if (glyphs.length < 1 || glyphs.length > 2 || !glyphs.every((g) => /[a-zA-Z0-9]/.test(g))) {
+      return null;
+    }
+    return { kind: "monogram", text, color: color as ProjectIconColor };
+  }
+  return null;
+}
+
+export function parseProjectOverrides(raw: string | null): ProjectOverridesMap {
+  try {
+    const r0 = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!r0 || typeof r0 !== "object" || Array.isArray(r0)) return {};
+    const out: ProjectOverridesMap = {};
+    for (const [id, v] of Object.entries(r0 as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const r = v as Record<string, unknown>;
+      const rec: ProjectOverride = {};
+      if (typeof r.name === "string" && r.name.trim()) rec.name = r.name;
+      if (r.pinned === true) rec.pinned = true;
+      if (r.archived === true) rec.archived = true;
+      if (r.removed === true) rec.removed = true;
+      if ("icon" in r) rec.icon = parseProjectIconOverride(r.icon);
+      if (Object.keys(rec).length > 0) out[id] = rec;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function loadProjectOverrides(): Promise<ProjectOverridesMap> {
+  try {
+    return parseProjectOverrides(await Storage.getItem(PROJECT_OVERRIDES_KEY));
+  } catch {
+    return {};
+  }
+}
+
+export async function saveProjectOverrides(map: ProjectOverridesMap): Promise<void> {
+  try {
+    await Storage.setItem(PROJECT_OVERRIDES_KEY, JSON.stringify(map));
   } catch {}
 }

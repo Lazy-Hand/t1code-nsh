@@ -9,59 +9,274 @@ import { Icon } from "./Icon";
 import { mkdir, writeFile } from "fs/promises";
 
 /**
- * PTY broker (python3 stdlib): forks the shell onto a real pty slave
- * (controlling tty, winsize set), relays stdin/stdout bytes between
- * the app pipe and the pty master. Resize arrives as a magic control
- * line on stdin (RS byte + "RESIZE:COLSxROWS") intercepted here
- * instead of reaching the program. NSH cannot allocate a pty itself
- * and its Rust modules do not load on the macOS dev host, so the
- * broker runs as a child process. Falls back to a plain pipe shell
- * (with manual echo), then to demo lines.
+ * PTY broker (python3 stdlib): a small daemon owns the shell on a
+ * real pty slave (controlling tty, winsize set) and serves it over a
+ * unix socket; each pane spawns an attach client relaying bytes, so
+ * sessions survive pane unmounts and app restarts and replay their
+ * buffered scrollback (512KB ring) on reattach. Resize and session
+ * kill arrive as magic control lines (RS byte + RESIZE:/KILL)
+ * intercepted by the daemon. NSH cannot allocate a pty itself and
+ * its Rust modules do not load on the macOS dev host, so the broker
+ * runs as a python3 child. Falls back to a plain pipe shell (with
+ * manual echo), then to demo lines.
  */
 const PTY_BROKER = `
-import os, pty, select, sys, fcntl, termios, struct, signal, json
+import os, pty, select, sys, fcntl, termios, struct, signal, json, socket, subprocess, time
 NL = bytes([10])
-MAGIC = bytes([30]) + b"RESIZE:"
+MAGIC_R = bytes([30]) + b"RESIZE:"
+MAGIC_K = bytes([30]) + b"KILL"
+MAGIC_E = bytes([30]) + b"EXIT:"
+BUFFER_MAX = 512 * 1024
 def set_winsize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-def main():
-    cols = int(os.environ.get("PTY_COLS", "80"))
-    rows = int(os.environ.get("PTY_ROWS", "24"))
+def shell_argv(argv_json):
+    if argv_json:
+        try:
+            a = json.loads(argv_json)
+            if isinstance(a, list) and a:
+                return [str(x) for x in a]
+        except Exception:
+            pass
+    shell = os.environ.get("SHELL", "/bin/zsh")
+    return [shell, "-i"]
+def fork_shell(argv):
     master, slave = pty.openpty()
-    set_winsize(master, cols, rows)
+    try:
+        set_winsize(master, int(os.environ.get("PTY_COLS", "80")), int(os.environ.get("PTY_ROWS", "24")))
+    except Exception:
+        pass
     pid = os.fork()
     if pid == 0:
-        os.close(master)
-        os.setsid()
-        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-        os.dup2(slave, 0)
-        os.dup2(slave, 1)
-        os.dup2(slave, 2)
-        if slave > 2:
-            os.close(slave)
-        env = dict(os.environ)
-        if not env.get("TERM"):
-            env["TERM"] = "xterm-256color"
-        argv = None
-        if len(sys.argv) > 1:
-            try: argv = json.loads(sys.argv[1])
-            except Exception: argv = None
         try:
-            if argv:
+            os.close(master)
+            os.setsid()
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            os.dup2(slave, 0)
+            os.dup2(slave, 1)
+            os.dup2(slave, 2)
+            if slave > 2:
+                os.close(slave)
+            env = dict(os.environ)
+            if not env.get("TERM"):
+                env["TERM"] = "xterm-256color"
+            try:
                 os.execvpe(argv[0], argv, env)
-            else:
-                shell = env.get("SHELL", "/bin/zsh")
-                os.execvpe(shell, [shell, "-i"], env)
+            except Exception:
+                os._exit(127)
         except Exception:
             os._exit(127)
     os.close(slave)
     os.set_blocking(master, False)
-    os.set_blocking(0, False)
+    return pid, master
+def reap(pid):
+    try:
+        wpid, st = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        return 1
+    except Exception:
+        return None
+    if wpid != pid:
+        return None
+    try:
+        code = os.waitstatus_to_exitcode(st)
+    except Exception:
+        return 1
+    return code if isinstance(code, int) and code >= 0 else 1
+def serve(sock_path, argv_json):
+    try:
+        os.unlink(sock_path)
+    except OSError:
+        pass
+    pid, master = fork_shell(shell_argv(argv_json))
+    lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        lsock.bind(sock_path)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGHUP)
+        except OSError:
+            pass
+        return
+    lsock.listen(1)
+    lsock.setblocking(False)
+    client = None
+    buf = bytearray()
     pending = b""
-    status = 1
+    exit_code = None
+    def send_exit():
+        if client is not None and exit_code is not None:
+            try:
+                client.sendall(MAGIC_E + str(exit_code).encode() + NL)
+            except OSError:
+                pass
+    def cleanup():
+        try:
+            os.unlink(sock_path)
+        except OSError:
+            pass
+    while True:
+        fds = [lsock, master] + ([client] if client is not None else [])
+        try:
+            ready, _, _ = select.select(fds, [], [], 0.2)
+        except (OSError, ValueError):
+            break
+        if exit_code is None:
+            c = reap(pid)
+            if c is not None:
+                exit_code = c
+        if lsock in ready:
+            try:
+                conn, _ = lsock.accept()
+                conn.setblocking(False)
+                if client is not None:
+                    try:
+                        client.close()
+                    except OSError:
+                        pass
+                client = conn
+                if buf:
+                    try:
+                        client.sendall(bytes(buf))
+                    except OSError:
+                        pass
+                if exit_code is not None:
+                    send_exit()
+            except OSError:
+                pass
+        if client is not None and client in ready:
+            try:
+                data = client.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                try:
+                    client.close()
+                except OSError:
+                    pass
+                client = None
+            else:
+                pending += data
+                killed = False
+                while NL in pending:
+                    line, pending = pending.split(NL, 1)
+                    if line.startswith(MAGIC_R):
+                        try:
+                            txt = line[len(MAGIC_R):].decode("ascii", "ignore").strip()
+                            c_part, r_part = txt.split("x")
+                            set_winsize(master, int(c_part), int(r_part))
+                        except Exception:
+                            pass
+                        continue
+                    if line.startswith(MAGIC_K):
+                        killed = True
+                        break
+                    try:
+                        os.write(master, line + NL)
+                    except OSError:
+                        pass
+                if killed:
+                    try:
+                        os.kill(pid, signal.SIGHUP)
+                    except OSError:
+                        pass
+                    code = None
+                    for _ in range(50):
+                        code = reap(pid)
+                        if code is not None:
+                            break
+                        time.sleep(0.02)
+                    if code is None:
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        try:
+                            os.waitpid(pid, 0)
+                        except Exception:
+                            pass
+                        code = 137
+                    exit_code = code
+                    send_exit()
+                    cleanup()
+                    return
+                if pending and not MAGIC_R.startswith(pending) and not MAGIC_K.startswith(pending):
+                    try:
+                        os.write(master, pending)
+                    except OSError:
+                        pass
+                    pending = b""
+        if master in ready:
+            try:
+                data = os.read(master, 65536)
+            except OSError:
+                data = b""
+            if data:
+                buf += data
+                if len(buf) > BUFFER_MAX:
+                    del buf[:len(buf) - BUFFER_MAX]
+                if client is not None:
+                    try:
+                        client.sendall(data)
+                    except OSError:
+                        pass
+        if exit_code is not None and client is None:
+            # A short-lived command may exit before the first client
+            # attaches; keep the buffer + exit state until one does.
+            continue
+        if exit_code is not None:
+            # Drain any remaining output, then finish.
+            for _ in range(10):
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                buf += data
+                if client is not None:
+                    try:
+                        client.sendall(data)
+                    except OSError:
+                        pass
+            send_exit()
+            cleanup()
+            return
+    if exit_code is None:
+        try:
+            os.kill(pid, signal.SIGHUP)
+        except OSError:
+            pass
+    cleanup()
+def attach(sock_path, argv_json):
+    sock = None
+    for attempt in range(60):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(sock_path)
+            sock = s
+            break
+        except OSError:
+            if attempt == 0:
+                try:
+                    subprocess.Popen(
+                        [sys.executable, os.path.abspath(__file__), "serve", sock_path, argv_json or ""],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    pass
+            time.sleep(0.05)
+    if sock is None:
+        return 1
+    os.set_blocking(0, False)
+    sock.setblocking(False)
+    tail = b""
+    code = 0
     while True:
         try:
-            ready, _, _ = select.select([0, master], [], [], 0.2)
+            ready, _, _ = select.select([0, sock], [], [], 0.2)
         except (OSError, ValueError):
             break
         if 0 in ready:
@@ -71,43 +286,76 @@ def main():
                 data = b""
             if not data:
                 break
-            pending += data
-            while NL in pending:
-                line, pending = pending.split(NL, 1)
-                if line.startswith(MAGIC):
-                    try:
-                        txt = line[len(MAGIC):].decode("ascii", "ignore").strip()
-                        c_part, r_part = txt.split("x")
-                        set_winsize(master, int(c_part), int(r_part))
-                    except Exception:
-                        pass
-                    continue
-                os.write(master, line + NL)
-            if pending and not MAGIC.startswith(pending):
-                os.write(master, pending)
-                pending = b""
-        if master in ready:
             try:
-                data = os.read(master, 65536)
+                sock.sendall(data)
             except OSError:
                 break
+        if sock in ready:
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                data = b""
             if not data:
                 break
-            try:
-                os.write(1, data)
-            except OSError:
+            buf = tail + data
+            idx = buf.find(MAGIC_E)
+            if idx >= 0:
+                if idx > 0:
+                    try:
+                        os.write(1, buf[:idx])
+                    except OSError:
+                        pass
+                rest = buf[idx + len(MAGIC_E):]
+                nl = rest.find(NL)
+                code_txt = rest[:nl] if nl >= 0 else rest
+                try:
+                    code = int(code_txt.decode("ascii", "ignore").strip() or "1")
+                except Exception:
+                    code = 1
                 break
+            hold = 0
+            for k in range(1, len(MAGIC_E)):
+                if buf.endswith(MAGIC_E[:k]):
+                    hold = k
+                    break
+            if hold:
+                try:
+                    os.write(1, buf[:-hold])
+                except OSError:
+                    pass
+                tail = buf[-hold:]
+            else:
+                try:
+                    os.write(1, buf)
+                except OSError:
+                    pass
+                tail = b""
     try:
-        os.kill(pid, signal.SIGHUP)
+        sock.close()
     except OSError:
         pass
-    try:
-        _, st = os.waitpid(pid, 0)
-        code = os.waitstatus_to_exitcode(st)
-        status = code if isinstance(code, int) and code >= 0 else 1
-    except Exception:
-        pass
-    sys.exit(status)
+    return code
+def kill(sock_path):
+    for attempt in range(20):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(sock_path)
+            s.sendall(MAGIC_K + NL)
+            s.close()
+            return 0
+        except OSError:
+            time.sleep(0.05)
+    return 0
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "serve":
+        serve(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+        return
+    if mode == "attach":
+        sys.exit(attach(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""))
+    if mode == "kill":
+        sys.exit(kill(sys.argv[2]))
+    sys.exit(2)
 main()
 `;
 
@@ -123,6 +371,44 @@ function brokerPath(): Promise<string> {
     await writeFile(path, PTY_BROKER);
     return path;
   });
+}
+
+function brokerSocketPath(brokerFile: string, key: string): string {
+  const dir = brokerFile.slice(0, brokerFile.lastIndexOf("/"));
+  return dir + "/" + terminalSocketName(key) + ".sock";
+}
+
+/** Pure: stable short socket name for a session key (sun_path limits). */
+export function terminalSocketName(key: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+/** Session key for a drawer pane (stable across restarts). */
+export function drawerTerminalSessionKey(threadId: string, paneId: string): string {
+  return "drawer:" + threadId + ":" + paneId;
+}
+
+/** Session key for the right-panel terminal tab surface. */
+export function panelTerminalSessionKey(cwd: string | undefined, envId: string | undefined): string {
+  return "panel:" + (cwd ?? "") + "|" + (envId ?? "local");
+}
+
+/** End a broker session by key (fire-and-forget; used when a pane is
+ * closed without a live attach client). */
+export async function killTerminalSession(key: string): Promise<void> {
+  try {
+    const broker = await brokerPath();
+    spawn("/usr/bin/python3", [broker, "kill", brokerSocketPath(broker, key)], {
+      stdin: "pipe",
+    });
+  } catch {}
 }
 
 /** Pure: broker argv for an SSH terminal (the broker execs this instead
@@ -151,6 +437,10 @@ export function TerminalPane(props: {
   active?: boolean;
   /** Typed into the shell as soon as it starts (e.g. a login command). */
   initialInput?: string;
+  /** Stable broker session identity; sessions persist across mounts. */
+  sessionKey?: string;
+  /** Screen-reader label for the terminal (original session label). */
+  label?: string;
   /** Ask before the toolbar close button stops the shell (confirmTerminalClose). */
   confirmClose?: boolean;
   onCloseRequest?: (proceed: () => void) => void;
@@ -176,29 +466,31 @@ export function TerminalPane(props: {
     }
   };
   let generation = 0;
+  const sessionKeyNow = () =>
+    props.sessionKey ?? "plain:" + (props.env?.id ?? "local") + ":" + (props.cwd ?? "");
+  const expandedCwd = () => {
+    const home = homedir();
+    const cwd = props.cwd ?? null;
+    if (!cwd || !home) return cwd;
+    if (cwd === "~") return home;
+    return cwd.startsWith("~/") ? home + "/" + cwd.slice(2) : cwd;
+  };
   const launch = async () => {
     const gen = ++generation;
       try {
         const broker = await brokerPath();
         if (gen !== generation) return;
-        shell = props.env
-          ? spawn(
-              "/usr/bin/python3",
-              [broker, JSON.stringify(buildSshTerminalArgv(props.env, props.cwd))],
-              { stdin: "pipe" },
-            )
-          : spawn("/usr/bin/python3", [broker], {
-              stdin: "pipe",
-              // Project paths are stored display-style ("~/..."); spawn
-              // needs a real directory or it fails with ENOENT.
-              cwd: (() => {
-                const home = homedir();
-                const cwd = props.cwd ?? null;
-                if (!cwd || !home) return cwd;
-                if (cwd === "~") return home;
-                return cwd.startsWith("~/") ? `${home}/${cwd.slice(2)}` : cwd;
-              })(),
-            });
+        const sock = brokerSocketPath(broker, sessionKeyNow());
+        const argvJson = props.env
+          ? JSON.stringify(buildSshTerminalArgv(props.env, props.cwd))
+          : "";
+        shell = spawn("/usr/bin/python3", [broker, "attach", sock, argvJson], {
+          stdin: "pipe",
+          // Project paths are stored display-style ("~/..."); spawn
+          // needs a real directory or it fails with ENOENT. The broker
+          // daemon inherits this cwd for its shell.
+          cwd: props.env ? undefined : expandedCwd(),
+        });
         ptyMode = true;
         shell.on("stdout", (chunk) => terminal?.write(chunk));
         shell.on("stderr", (chunk) => terminal?.write(chunk));
@@ -268,18 +560,21 @@ export function TerminalPane(props: {
     }
     void launch();
   };
-  const restartShell = () => {
-    generation++;
+  const terminateSession = () => {
     try {
-      shell?.kill();
+      shell?.write("\u001eKILL\n");
     } catch {}
-    shell = null;
-    ptyMode = false;
-    bufferedInput = [];
+    killShell();
+  };
+  const restartShell = () => {
+    const gen = ++generation;
+    terminateSession();
     try {
       terminal?.reset();
     } catch {}
-    void launch();
+    setTimeout(() => {
+      if (gen === generation) void launch();
+    }, 150);
   };
   const killShell = () => {
     try {
@@ -324,9 +619,9 @@ export function TerminalPane(props: {
             accessibilityLabel={t("Close terminal")}
             onPress={() => {
               if (props.confirmClose && props.onCloseRequest) {
-                props.onCloseRequest(killShell);
+                props.onCloseRequest(terminateSession);
               } else {
-                killShell();
+                terminateSession();
               }
             }}
           >
@@ -342,7 +637,7 @@ export function TerminalPane(props: {
         </Text>
       ) : null}
       <Terminal
-        accessibilityLabel={t("Terminal")}
+        accessibilityLabel={props.label ?? t("Terminal")}
         cursorClass="bg-foreground/60"
         ref={startTerminal}
         fontFamily={props.fontFamily}

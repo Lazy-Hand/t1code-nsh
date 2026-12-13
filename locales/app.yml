@@ -7,7 +7,7 @@ _version: 2
   zh: "（无回复）"
 "About":
   en: "About"
-  zh: "主题"
+  zh: "关于"
 "Access":
   en: "Access"
   zh: "访问权限"
@@ -68,9 +68,6 @@ _version: 2
 "Bars":
   en: "Bars"
   zh: "条形"
-"Blue-orange":
-  en: "Blue-orange"
-  zh: "蓝橙色"
 "Bots":
   en: "Bots"
   zh: "机器人"
@@ -116,9 +113,6 @@ _version: 2
 "Collapse pull requests":
   en: "Collapse pull requests"
   zh: "收起拉取请求"
-"Colors & themes":
-  en: "Colors & themes"
-  zh: "颜色与主题"
 "Comfortable":
   en: "Comfortable"
   zh: "适中"
@@ -155,9 +149,6 @@ _version: 2
 "Demo patch (loading git diff…)":
   en: "Demo patch (loading git diff…)"
   zh: "演示补丁（正在加载 git diff…)"
-"Demo reply":
-  en: "Demo reply"
-  zh: "演示回复"
 "Desktop hosts only: the web target":
   en: "Desktop hosts only: the web target"
   zh: "仅桌面端支持：Web 目标"
@@ -227,9 +218,6 @@ _version: 2
 "Font smoothing":
   en: "Font smoothing"
   zh: "字体平滑"
-"Fork thread":
-  en: "Fork thread"
-  zh: "分叉会话"
 "Full":
   en: "Full"
   zh: "全宽"
@@ -242,9 +230,6 @@ _version: 2
 "Glass opacity":
   en: "Glass opacity"
   zh: "毛玻璃不透明度"
-"HTML preview surface (demo page).":
-  en: "HTML preview surface (demo page)."
-  zh: "HTML 预览界面（演示页）。"
 "HTML preview width":
   en: "HTML preview width"
   zh: "HTML 预览宽度"
@@ -254,9 +239,6 @@ _version: 2
 "Higher values make menus, dialogs, and the composer more solid.":
   en: "Higher values make menus, dialogs, and the composer more solid."
   zh: "数值越高，菜单、对话框和输入框越不透明。"
-"History":
-  en: "History"
-  zh: "历史记录"
 "Indigo":
   en: "Indigo"
   zh: "靛蓝色"
@@ -269,15 +251,9 @@ _version: 2
 "Interface font":
   en: "Interface font"
   zh: "界面字体"
-"Interface size":
-  en: "Interface size"
-  zh: "界面字号"
 "Keep branch and worktree controls below the composer after a thread starts.":
   en: "Keep branch and worktree controls below the composer after a thread starts."
   zh: "会话开始后，仍在输入框下方显示分支和工作树控件。"
-"Keep composer context":
-  en: "Keep composer context"
-  zh: "保留输入框上下文"
 "Keep composer context visible in active threads":
   en: "Keep composer context visible in active threads"
   zh: "在活跃会话中保持输入框上下文可见"
@@ -359,9 +335,6 @@ _version: 2
 "Orange":
   en: "Orange"
   zh: "橙色"
-"Packages":
-  en: "Packages"
-  zh: "软件包"
 "Panel animation duration":
   en: "Panel animation duration"
   zh: "面板动画时长"
@@ -392,15 +365,9 @@ _version: 2
 "Reading file":
   en: "Reading file"
   zh: "正在读取文件"
-"Red-green":
-  en: "Red-green"
-  zh: "红绿色"
 "Refresh":
   en: "Refresh"
   zh: "刷新"
-"Release":
-  en: "Release"
-  zh: "正式版"
 "Render math":
   en: "Render math"
   zh: "渲染数学公式"
@@ -485,15 +452,9 @@ _version: 2
 "Show reasoning effort in the composer as its name, such as High, or as bars.":
   en: "Show reasoning effort in the composer as its name, such as High, or as bars."
   zh: "在输入框中用名称（如 High）或条形显示推理强度。"
-"Snap-shot":
-  en: "Snap-shot"
-  zh: "快照"
 "Source control":
   en: "Source control"
   zh: "版本控制"
-"Star a model to pin it here.":
-  en: "Star a model to pin it here."
-  zh: "将模型标记为收藏以固定在此处。"
 "Start a chat first so the OpenCode server is running, then reopen this picker.":
   en: "Start a chat first so the OpenCode server is running, then reopen this picker."
   zh: "请先发送一条消息启动 OpenCode 服务器，然后重新打开此选择器。"
@@ -506,9 +467,6 @@ _version: 2
 "Stopping…":
   en: "Stopping…"
   zh: "正在停止…"
-"Stored only: panel animation duration follows the animation setting in the original; NSH has no global panel-transition duration.":
-  en: "Stored only: panel animation duration follows the animation setting in the original; NSH has no global panel-transition duration."
-  zh: "仅存储：面板动画时长遵循原版的动画设置；NSH 没有全局面板过渡时长。"
 "Supervised":
   en: "Supervised"
   zh: "需审批"
@@ -530,9 +488,6 @@ _version: 2
 "Terminal output, independent from code blocks and diffs.":
   en: "Terminal output, independent from code blocks and diffs."
   zh: "终端输出，与代码块和差异视图独立设置。"
-"The HTML preview width setting caps this surface when the panel is wider than the chat column.":
-  en: "The HTML preview width setting caps this surface when the panel is wider than the chat column."
-  zh: "当面板宽于聊天列时，HTML 预览宽度设置会限制此界面的宽度。"
 "Thinking":
   en: "Thinking"
   zh: "正在思考"
@@ -599,9 +554,6 @@ _version: 2
 "Worktrees":
   en: "Worktrees"
   zh: "工作树"
-"Wrap code":
-  en: "Wrap code"
-  zh: "代码换行"
 "Wrap code, diffs, and file previews by default":
   en: "Wrap code, diffs, and file previews by default"
   zh: "默认对代码、差异和文件预览自动换行"
@@ -617,12 +569,6 @@ _version: 2
 "cannot spawn processes, so no PTY here.":
   en: "cannot spawn processes, so no PTY here."
   zh: "无法启动进程，这里没有 PTY。"
-"vs origin/main":
-  en: "vs origin/main"
-  zh: "对比 origin/main"
-"vs %{base}":
-  en: "vs %{base}"
-  zh: "对比 %{base}"
 "%{count} changed files":
   en: "%{count} changed files"
   zh: "%{count} 个已更改文件"
@@ -722,9 +668,6 @@ _version: 2
 "Steer":
   en: "Steer"
   zh: "引导"
-"Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message.":
-  en: "Queue follow-ups while the agent runs or steer the current run. Press Cmd + Enter to do the opposite for one message."
-  zh: "追问消息排队等待当前运行结束，或转向当前运行。按 Cmd + Enter 可对单条消息做相反操作。"
 "Edit queued message":
   en: "Edit queued message"
   zh: "编辑排队消息"
@@ -746,12 +689,6 @@ _version: 2
 "Enter":
   en: "Enter"
   zh: "回车"
-"⌘ + Enter always":
-  en: "⌘ + Enter always"
-  zh: "⌘ + 回车始终发送"
-"⌘ + Enter for multiline prompts":
-  en: "⌘ + Enter for multiline prompts"
-  zh: "多行提示时按 ⌘ + Enter 发送"
 "Choose when Enter sends a prompt or inserts a new line":
   en: "Choose when Enter sends a prompt or inserts a new line"
   zh: "选择 Enter 是发送提示词还是插入换行"
@@ -866,15 +803,9 @@ _version: 2
 "Usage access":
   en: "Usage access"
   zh: "用量访问"
-"Read its conversation history.":
-  en: "Read its conversation history."
-  zh: "读取其会话历史。"
 "Executable path":
   en: "Executable path"
   zh: "可执行文件路径"
-"The executable this instance uses.":
-  en: "The executable this instance uses."
-  zh: "此实例使用的可执行文件路径。"
 "Environment variables":
   en: "Environment variables"
   zh: "环境变量"
@@ -887,9 +818,6 @@ _version: 2
 "Provider default":
   en: "Provider default"
   zh: "提供方默认"
-"Sign in on this device.":
-  en: "Sign in on this device."
-  zh: "在当前设备上登录。"
 "Enabled":
   en: "Enabled"
   zh: "已启用"
@@ -899,21 +827,12 @@ _version: 2
 "Authenticated":
   en: "Authenticated"
   zh: "已认证"
-"Not signed in":
-  en: "Not signed in"
-  zh: "未登录"
 "Not installed":
   en: "Not installed"
-  zh: "未安装。"
+  zh: "未安装"
 "Delete provider":
   en: "Delete provider"
   zh: "删除提供方"
-"Confirm delete":
-  en: "Confirm delete"
-  zh: "确认删除"
-"Driver":
-  en: "Driver"
-  zh: "驱动"
 "Custom":
   en: "Custom"
   zh: "自定义"
@@ -935,15 +854,9 @@ _version: 2
 "Name":
   en: "Name"
   zh: "名称"
-"Pi · connected":
-  en: "Pi · connected"
-  zh: "Pi · 已连接"
 "Reasoning":
   en: "Reasoning"
   zh: "推理"
-"No effort levels":
-  en: "No effort levels"
-  zh: "没有可选的推理强度"
 "Provider":
   en: "Provider"
   zh: "提供方"
@@ -989,18 +902,6 @@ _version: 2
 "Optional marker shown in the picker.":
   en: "Optional marker shown in the picker."
   zh: "选择器中显示的可选标记。"
-"Binary path":
-  en: "Binary path"
-  zh: "可执行文件路径"
-"Path to the OpenCode binary.":
-  en: "Path to the OpenCode binary."
-  zh: "OpenCode 可执行文件的路径。"
-"Path to the Pi coding agent binary.":
-  en: "Path to the Pi coding agent binary."
-  zh: "Pi 编码智能体可执行文件的路径。"
-"Path to the Claude binary used by this instance.":
-  en: "Path to the Claude binary used by this instance."
-  zh: "此实例使用的 Claude 可执行文件路径。"
 "Launch arguments":
   en: "Launch arguments"
   zh: "启动参数"
@@ -1073,27 +974,6 @@ _version: 2
 "Demo reply — %{name} prompt failed (%{reason}).":
   en: "Demo reply — %{name} prompt failed (%{reason})."
   zh: "演示回复 — %{name} 提示失败（%{reason}）。"
-"Path to the Codex binary.":
-  en: "Path to the Codex binary."
-  zh: "Codex 二进制的路径。"
-"Path to the Antigravity (agy) binary.":
-  en: "Path to the Antigravity (agy) binary."
-  zh: "Antigravity (agy) 二进制的路径。"
-"Path to the fx binary.":
-  en: "Path to the fx binary."
-  zh: "fx 二进制的路径。"
-"Path to the Kiro CLI binary.":
-  en: "Path to the Kiro CLI binary."
-  zh: "Kiro CLI 二进制的路径。"
-"Optional executable override for the ACP agent.":
-  en: "Optional executable override for the ACP agent."
-  zh: "可选的 ACP 智能体可执行文件覆盖。"
-"Agent ID":
-  en: "Agent ID"
-  zh: "智能体 ID"
-"ACP Registry agent identifier, e.g. omp.":
-  en: "ACP Registry agent identifier, e.g. omp."
-  zh: "ACP Registry 智能体标识，例如 omp。"
 "Agent ID is required.":
   en: "Agent ID is required."
   zh: "必须填写智能体 ID。"
@@ -1124,9 +1004,6 @@ _version: 2
 "Automatically pull":
   en: "Automatically pull"
   zh: "自动拉取"
-"Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet.":
-  en: "Automatically pull, agent-credit removal and merge method are stored for now — NSH has no pull or pull-request surface yet."
-  zh: "自动拉取、智能体署名移除与合并方式目前仅保存——NSH 尚无拉取/拉取请求界面。"
 "Branch naming instructions":
   en: "Branch naming instructions"
   zh: "分支命名说明"
@@ -1145,9 +1022,6 @@ _version: 2
 "Command":
   en: "Command"
   zh: "命令"
-"Commands that run in this project's checkout.":
-  en: "Commands that run in this project's checkout."
-  zh: "在该项目检出目录中运行的命令。"
 "Commit and pull request writing":
   en: "Commit and pull request writing"
   zh: "提交与拉取请求文案"
@@ -1162,7 +1036,7 @@ _version: 2
   zh: "Conventional Commit 前缀，拉取请求标题和描述保持简短。"
 "Conventional Commits":
   en: "Conventional Commits"
-  zh: "Conventional Commits"
+  zh: "约定式提交"
 "Creation":
   en: "Creation"
   zh: "创建"
@@ -1229,18 +1103,12 @@ _version: 2
 "Model":
   en: "Model"
   zh: "模型"
-"Model for commit messages, pull request text, and branch names.":
-  en: "Model for commit messages, pull request text, and branch names."
-  zh: "提交信息、拉取请求文本与分支名的模型。"
 "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.":
   en: "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment."
   zh: "提交信息、拉取请求文本与分支或书签名的模型。关闭时使用为此环境配置的文本生成模型。"
 "Model for new threads in this project.":
   en: "Model for new threads in this project."
   zh: "该项目新线程的模型。"
-"Model that writes pull request review guides.":
-  en: "Model that writes pull request review guides."
-  zh: "编写拉取请求审查指南的模型。"
 "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.":
   en: "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator."
   zh: "必须是编程智能体：它要分多步阅读拉取请求。关闭时使用作者模型，或在该模型是文本生成器时改用 Codex 或 Claude。"
@@ -1334,9 +1202,6 @@ _version: 2
 "Static prefix":
   en: "Static prefix"
   zh: "静态前缀"
-"Status unknown":
-  en: "Status unknown"
-  zh: "状态未知"
 "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.":
   en: "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth."
   zh: "模型会选择描述工作的前缀，如 feat/add-search、fix/login-timeout 或 refactor/auth。"
@@ -1361,9 +1226,6 @@ _version: 2
 "Use the repository's pull request template when it has one.":
   en: "Use the repository's pull request template when it has one."
   zh: "拉取请求有模板时使用该模板。"
-"Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.":
-  en: "Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
-  zh: "使用基分支所跟踪远端分支的最新提交，即使名称不同。否则使用 origin 上的同名分支。远端分支缺失时使用本地分支。"
 "Version Control":
   en: "Version Control"
   zh: "版本控制"
@@ -1379,9 +1241,6 @@ _version: 2
 "Worktree submodules":
   en: "Worktree submodules"
   zh: "Worktree 子模块"
-"Write the instructions each selected environment should use.":
-  en: "Write the instructions each selected environment should use."
-  zh: "填写各所选环境应使用的说明。"
 "Your instructions shape commit messages and pull request titles and descriptions.":
   en: "Your instructions shape commit messages and pull request titles and descriptions."
   zh: "你的说明决定提交信息与拉取请求的标题和描述。"
@@ -1528,7 +1387,7 @@ _version: 2
   zh: "检查已安装提供方 CLI 是否有新版本，并获取模型目录更新。关闭后新模型可能不出现。"
 "Continue threads after restarts":
   en: "Continue threads after restarts"
-  zh: "重启后续续线程"
+  zh: "重启后继续线程"
 "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.":
   en: "Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments. In NSH, provider sessions resume from stored session ids on your next message; automatic continuation is not wired yet."
   zh: "更新、崩溃或机器重启后，在所选环境上自动恢复中断的线程。 NSH 中提供方会话会凭已存的会话 ID 在你下一条消息时恢复；自动继续尚未接通。"
@@ -1541,9 +1400,6 @@ _version: 2
 "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.":
   en: "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep."
   zh: "阻止电脑在智能体工作时睡眠，完成后恢复。合上笔记本盖仍会睡眠。"
-"Usage limits, auto-settle, updates and background settings are stored for now — NSH has no server-side counterparts yet. The fallback model is not enforced when a provider is out of usage.":
-  en: "Usage limits, auto-settle, updates and background settings are stored for now — NSH has no server-side counterparts yet. The fallback model is not enforced when a provider is out of usage."
-  zh: "用量限制、自动落定、更新与后台设置目前仅保存——NSH 尚无对应的服务端机制。提供方用量耗尽时不会强制使用备用模型。"
 "Thread title":
   en: "Thread title"
   zh: "会话标题"
@@ -1574,9 +1430,6 @@ _version: 2
 "Mark unread":
   en: "Mark unread"
   zh: "标记为未读"
-"Mark read":
-  en: "Mark read"
-  zh: "标记为已读"
 "New thread on %{branch}":
   en: "New thread on %{branch}"
   zh: "在 %{branch} 上新建线程"
@@ -1703,9 +1556,6 @@ _version: 2
 "Link several…":
   en: "Link several…"
   zh: "关联多台…"
-"Link an environment":
-  en: "Link an environment"
-  zh: "关联环境"
 "Link %{source} to %{target}":
   en: "Link %{source} to %{target}"
   zh: "将 %{source} 关联到 %{target}"
@@ -1754,9 +1604,6 @@ _version: 2
 "Forget":
   en: "Forget"
   zh: "移除"
-"Forgetting…":
-  en: "Forgetting…"
-  zh: "正在移除…"
 "Forget %{label}?":
   en: "Forget %{label}?"
   zh: "移除 %{label}？"
@@ -1873,7 +1720,7 @@ _version: 2
   zh: "推送并创建 PR"
 "Sync ref":
   en: "Sync ref"
-  zh: "同步分支"
+  zh: "同步引用"
 "Branch has diverged from upstream. Rebase/merge first.":
   en: "Branch has diverged from upstream. Rebase/merge first."
   zh: "分支与上游已分叉。请先变基/合并。"
@@ -2018,12 +1865,6 @@ _version: 2
 "All agents":
   en: "All agents"
   zh: "全部智能体"
-"Arguments":
-  en: "Arguments"
-  zh: "参数"
-"Command is required.":
-  en: "Command is required."
-  zh: "命令不能为空。"
 "Couldn't read your agents' configs":
   en: "Couldn't read your agents' configs"
   zh: "无法读取智能体的配置"
@@ -2033,9 +1874,6 @@ _version: 2
 "Found in your agents":
   en: "Found in your agents"
   zh: "在你的智能体中发现"
-"HTTP":
-  en: "HTTP"
-  zh: "HTTP"
 "Headers":
   en: "Headers"
   zh: "请求头"
@@ -2048,42 +1886,15 @@ _version: 2
 "Reading your agents' configs…":
   en: "Reading your agents' configs…"
   zh: "正在读取智能体的配置…"
-"Server name":
-  en: "Server name"
-  zh: "服务器名称"
-"Server name is required.":
-  en: "Server name is required."
-  zh: "服务器名称不能为空。"
-"Servers from your agents' own configs. Changes take effect on next session start.":
-  en: "Servers from your agents' own configs. Changes take effect on next session start."
-  zh: "来自你的智能体自身配置的服务器。更改将在下次会话启动时生效。"
 "Show servers from":
   en: "Show servers from"
   zh: "显示来源服务器"
-"Stdio":
-  en: "Stdio"
-  zh: "Stdio"
-"T3-managed MCP gateway servers are not part of NSH; managing the agent config files above is the equivalent surface.":
-  en: "T3-managed MCP gateway servers are not part of NSH; managing the agent config files above is the equivalent surface."
-  zh: "T3 托管的 MCP 网关不是 NSH 的一部分；直接管理上方智能体配置文件即为等价界面。"
 "Test":
   en: "Test"
   zh: "测试"
-"Testing…":
-  en: "Testing…"
-  zh: "测试中…"
-"Transport":
-  en: "Transport"
-  zh: "传输方式"
 "URL":
   en: "URL"
   zh: "URL"
-"URL is required.":
-  en: "URL is required."
-  zh: "URL 不能为空。"
-"Which agent config to write to.":
-  en: "Which agent config to write to."
-  zh: "写入哪个智能体的配置。"
 "New thread in group":
   en: "New thread in group"
   zh: "在组内新建线程"
@@ -2132,15 +1943,6 @@ _version: 2
 "Prompt":
   en: "Prompt"
   zh: "提示词"
-"Schedule type":
-  en: "Schedule type"
-  zh: "计划类型"
-"Interval":
-  en: "Interval"
-  zh: "间隔"
-"Fixed time":
-  en: "Fixed time"
-  zh: "固定时间"
 "Once":
   en: "Once"
   zh: "一次"
@@ -2171,9 +1973,6 @@ _version: 2
 "One thread, fresh session each run":
   en: "One thread, fresh session each run"
   zh: "同一线程，每次运行新会话"
-"None (start a new thread)":
-  en: "None (start a new thread)"
-  zh: "无（新建线程）"
 "New task":
   en: "New task"
   zh: "新建任务"
@@ -2186,15 +1985,9 @@ _version: 2
 "No scheduled tasks":
   en: "No scheduled tasks"
   zh: "暂无定时任务"
-"Schedule a prompt to run on its own — for example a nightly check.":
-  en: "Schedule a prompt to run on its own — for example a nightly check."
-  zh: "让提示词按计划自行运行——例如夜间检查。"
 "Next run":
   en: "Next run"
   zh: "下次运行"
-"No next run":
-  en: "No next run"
-  zh: "无下次运行"
 "Open thread":
   en: "Open thread"
   zh: "打开线程"
@@ -2210,66 +2003,24 @@ _version: 2
 "Succeeded":
   en: "Succeeded"
   zh: "已成功"
-"Title is required.":
-  en: "Title is required."
-  zh: "标题不能为空。"
-"Prompt is required.":
-  en: "Prompt is required."
-  zh: "提示词不能为空。"
-"Interval must be at least 1 minute.":
-  en: "Interval must be at least 1 minute."
-  zh: "间隔至少为 1 分钟。"
-"Enter a time as HH:MM.":
-  en: "Enter a time as HH:MM."
-  zh: "请输入 HH:MM 格式的时间。"
-"Enter a date and time.":
-  en: "Enter a date and time."
-  zh: "请输入日期和时间。"
-"The run time has passed. Pick a time in the future.":
-  en: "The run time has passed. Pick a time in the future."
-  zh: "运行时间已过。请选择未来时间。"
 "Schedule task is already running.":
   en: "Schedule task is already running."
   zh: "该定时任务正在运行。"
 "The run was stopped.":
   en: "The run was stopped."
   zh: "运行已停止。"
-"Every %{n} hours":
-  en: "Every %{n} hours"
-  zh: "每 %{n} 小时"
-"Every %{n} minutes":
-  en: "Every %{n} minutes"
-  zh: "每 %{n} 分钟"
-"Once · %{when}":
-  en: "Once · %{when}"
-  zh: "一次 · %{when}"
-"Every day":
-  en: "Every day"
-  zh: "每天"
 "%{days} at %{time}":
   en: "%{days} at %{time}"
   zh: "%{days} %{time}"
-"Tasks run while the app is open. Webhook triggers are not supported in NSH.":
-  en: "Tasks run while the app is open. Webhook triggers are not supported in NSH."
-  zh: "任务只在应用打开时运行。NSH 不支持 Webhook 触发。"
-"Title":
-  en: "Title"
-  zh: "标题"
 "Version":
   en: "Version"
   zh: "版本"
-"Platform":
-  en: "Platform"
-  zh: "平台"
 "Open source licenses":
   en: "Open source licenses"
   zh: "开源许可"
 "Notices for dependencies, assets, and optional tools used by T3 Code.":
   en: "Notices for dependencies, assets, and optional tools used by T3 Code."
   zh: "T3 Code 使用的依赖、资源和可选工具的声明。"
-"Dependency notices are listed by name; full texts ship with each package.":
-  en: "Dependency notices are listed by name; full texts ship with each package."
-  zh: "依赖声明仅列名称；全文随各包分发。"
 "Beta":
   en: "Beta"
   zh: "Beta"
@@ -2279,9 +2030,6 @@ _version: 2
 "Fast worktree checkout":
   en: "Fast worktree checkout"
   zh: "快速 Worktree 检出"
-"On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.":
-  en: "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache."
-  zh: "在 Mac 上，从 T3 主目录中缓存的检出克隆新的 worktree，而不是写入每个文件。无法时使用 Git 的常规检出。关闭将删除缓存。"
 "Agent feedback":
   en: "Agent feedback"
   zh: "智能体反馈"
@@ -2333,9 +2081,6 @@ _version: 2
 "Total":
   en: "Total"
   zh: "总计"
-"Storage cleanup":
-  en: "Storage cleanup"
-  zh: "存储清理"
 "Delete archived threads":
   en: "Delete archived threads"
   zh: "删除已归档线程"
@@ -2375,9 +2120,6 @@ _version: 2
 "Threads JSON copied to clipboard.":
   en: "Threads JSON copied to clipboard."
   zh: "线程 JSON 已复制到剪贴板。"
-"Inspect provider status, storage use, and app information on this device.":
-  en: "Inspect provider status, storage use, and app information on this device."
-  zh: "查看本设备的提供方状态、存储占用和应用信息。"
 "View diagnostics":
   en: "View diagnostics"
   zh: "查看诊断信息"
@@ -2387,54 +2129,21 @@ _version: 2
 "Enable snapshots":
   en: "Enable snapshots"
   zh: "启用快照"
-"Capture snapshots with the shortcut below.":
-  en: "Capture snapshots with the shortcut below."
-  zh: "使用下面的快捷键捕获快照。"
 "Include app text in snapshots":
   en: "Include app text in snapshots"
   zh: "在快照中包含应用文本"
-"Include app text in captured snapshots.":
-  en: "Include app text in captured snapshots."
-  zh: "在捕获的快照中包含应用文本。"
-"Snapshot shortcut":
-  en: "Snapshot shortcut"
-  zh: "快照快捷键"
-"Modifier pair that captures a snapshot.":
-  en: "Modifier pair that captures a snapshot."
-  zh: "捕获快照的修饰键组合。"
 "Both Shift keys":
   en: "Both Shift keys"
   zh: "双 Shift 键"
 "Modifier pair":
   en: "Modifier pair"
   zh: "修饰键组合"
-"Play sound":
-  en: "Play sound"
-  zh: "播放声音"
-"Sound played when a snapshot is captured.":
-  en: "Sound played when a snapshot is captured."
-  zh: "捕获快照时播放的声音。"
-"Snapshot sound":
-  en: "Snapshot sound"
-  zh: "快照声音"
-"Soft pop":
-  en: "Soft pop"
-  zh: "轻柔弹跳"
-"Camera shutter":
-  en: "Camera shutter"
-  zh: "相机快门"
 "Flash captured window":
   en: "Flash captured window"
   zh: "闪烁捕获窗口"
-"Flash the captured window when a snapshot is taken.":
-  en: "Flash the captured window when a snapshot is taken."
-  zh: "捕获快照时闪烁目标窗口。"
 "Animate snapshots":
   en: "Animate snapshots"
   zh: "动画快照"
-"Animate snapshot capture.":
-  en: "Animate snapshot capture."
-  zh: "快照捕获动画。"
 "Snapshot capture itself is not available in NSH yet; these settings are stored only.":
   en: "Snapshot capture itself is not available in NSH yet; these settings are stored only."
   zh: "NSH 尚不支持快照捕获本身；这些设置仅保存。"
@@ -2453,24 +2162,12 @@ _version: 2
 "Search engine":
   en: "Search engine"
   zh: "搜索引擎"
-"Used when the address bar text is not a URL.":
-  en: "Used when the address bar text is not a URL."
-  zh: "地址栏文本不是 URL 时使用。"
 "Custom search URL":
   en: "Custom search URL"
   zh: "自定义搜索 URL"
-"Use %s where the query goes.":
-  en: "Use %s where the query goes."
-  zh: "在查询应出现的位置使用 %s。"
 "Default zoom factor":
   en: "Default zoom factor"
   zh: "默认缩放系数"
-"Default zoom for new browser tabs.":
-  en: "Default zoom for new browser tabs."
-  zh: "新浏览器标签页的默认缩放。"
-"Default zoom factor is stored for now — NSH WebView has no zoom API.":
-  en: "Default zoom factor is stored for now — NSH WebView has no zoom API."
-  zh: "默认缩放系数目前仅保存——NSH WebView 没有缩放 API。"
 "App":
   en: "App"
   zh: "应用"
@@ -2480,9 +2177,6 @@ _version: 2
 "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them.":
   en: "Keep this machine's related threads together in the sidebar, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups but nothing shows them."
   zh: "将本机相关线程在侧边栏中归拢在一起，含来自其他项目和机器的线程。其智能体可读写分组。需逐台开启。关闭后线程仍保留分组但不显示。"
-"Play a sound when a snapshot is captured.":
-  en: "Play a sound when a snapshot is captured."
-  zh: "捕获快照时播放声音。"
 "Snooze":
   en: "Snooze"
   zh: "休眠"
@@ -2495,9 +2189,6 @@ _version: 2
 "Wake thread now":
   en: "Wake thread now"
   zh: "立即唤醒线程"
-"Dismiss Woke notification":
-  en: "Dismiss Woke notification"
-  zh: "忽略唤醒提示"
 "Custom…":
   en: "Custom…"
   zh: "自定义…"
@@ -2513,15 +2204,6 @@ _version: 2
 "Indefinitely":
   en: "Indefinitely"
   zh: "无限期"
-"Snooze presets":
-  en: "Snooze presets"
-  zh: "休眠预设"
-"Add preset":
-  en: "Add preset"
-  zh: "添加预设"
-"Remove preset":
-  en: "Remove preset"
-  zh: "移除预设"
 "In":
   en: "In"
   zh: "在…内"
@@ -2534,24 +2216,6 @@ _version: 2
 "Monday":
   en: "Monday"
   zh: "周一"
-"Tuesday":
-  en: "Tuesday"
-  zh: "周二"
-"Wednesday":
-  en: "Wednesday"
-  zh: "周三"
-"Thursday":
-  en: "Thursday"
-  zh: "周四"
-"Friday":
-  en: "Friday"
-  zh: "周五"
-"Saturday":
-  en: "Saturday"
-  zh: "周六"
-"Sunday":
-  en: "Sunday"
-  zh: "周日"
 "Next week":
   en: "Next week"
   zh: "下周"
@@ -2696,9 +2360,6 @@ _version: 2
 "Reset response streaming to default":
   en: "Reset response streaming to default"
   zh: "重置响应流式传输为默认值"
-"Wake-up options in the thread menu Snooze submenu.":
-  en: "Wake-up options in the thread menu Snooze submenu."
-  zh: "线程菜单休眠子菜单中的唤醒选项。"
 "Home chat":
   en: "Home chat"
   zh: "主会话"
@@ -2726,9 +2387,6 @@ _version: 2
 "Create bot":
   en: "Create bot"
   zh: "创建 Bot"
-"Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.":
-  en: "Persistent roles with SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models."
-  zh: "持久角色，其 SOUL.md 人格与 MEMORY.md 知识会自动注入到跨会话、跨模型的对话中。"
 "Purpose":
   en: "Purpose"
   zh: "用途"
@@ -2753,39 +2411,12 @@ _version: 2
 "Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat.":
   en: "Create a bot to give an assistant a durable role, long-term memory, and a dedicated home chat."
   zh: "创建一个 Bot，为助手赋予持久角色、长期记忆和专属主会话。"
-"Archive notes":
-  en: "Archive notes"
-  zh: "归档笔记"
 "No archive notes yet. Add a note or run memory consolidation.":
   en: "No archive notes yet. Add a note or run memory consolidation."
   zh: "还没有归档笔记。添加一条或运行记忆整合。"
-"Archive note content":
-  en: "Archive note content"
-  zh: "归档笔记内容"
 "Archive note name":
   en: "Archive note name"
   zh: "归档笔记名称"
-"Delete note":
-  en: "Delete note"
-  zh: "删除笔记"
-"Add note":
-  en: "Add note"
-  zh: "添加笔记"
-"Invalid archive note name.":
-  en: "Invalid archive note name."
-  zh: "归档笔记名称无效。"
-"An archive note with that name already exists.":
-  en: "An archive note with that name already exists."
-  zh: "已存在同名归档笔记。"
-"Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder.":
-  en: "Saving writes SOUL.md, MEMORY.md and the archive notes into the bot folder."
-  zh: "保存会将 SOUL.md、MEMORY.md 与归档笔记写入 Bot 文件夹。"
-"SOUL.md is over the %{limit}-byte limit.":
-  en: "SOUL.md is over the %{limit}-byte limit."
-  zh: "SOUL.md 超过了 %{limit} 字节的上限。"
-"MEMORY.md is over the %{limit}-byte limit.":
-  en: "MEMORY.md is over the %{limit}-byte limit."
-  zh: "MEMORY.md 超过了 %{limit} 字节的上限。"
 "Architect":
   en: "Architect"
   zh: "架构师"
@@ -2816,27 +2447,15 @@ _version: 2
 "A secret provider with this name exists.":
   en: "A secret provider with this name exists."
   zh: "已存在同名的密钥提供方。"
-"Access token":
-  en: "Access token"
-  zh: "访问令牌"
 "Add Expo host":
   en: "Add Expo host"
   zh: "添加 Expo 主机"
-"Add SSH host":
-  en: "Add SSH host"
-  zh: "添加 SSH 主机"
 "Add Simlock host":
   en: "Add Simlock host"
   zh: "添加 Simlock 主机"
 "Add a 1Password account, then pick it as the source of a provider variable.":
   en: "Add a 1Password account, then pick it as the source of a provider variable."
   zh: "添加一个 1Password 账户，然后将其选为提供方变量的来源。"
-"Add an SSH, Expo, or Simlock host to reach simulators and devices.":
-  en: "Add an SSH, Expo, or Simlock host to reach simulators and devices."
-  zh: "添加 SSH、Expo 或 Simlock 主机以访问模拟器和设备。"
-"Add host":
-  en: "Add host"
-  zh: "添加主机"
 "Agent token":
   en: "Agent token"
   zh: "Agent 令牌"
@@ -2846,18 +2465,9 @@ _version: 2
 "Authorized clients":
   en: "Authorized clients"
   zh: "已授权客户端"
-"Connect-device approvals need a T3 server, which NSH does not run.":
-  en: "Connect-device approvals need a T3 server, which NSH does not run."
-  zh: "连接设备审批需要 T3 服务器，而 NSH 不运行服务器。"
 "Device sources":
   en: "Device sources"
   zh: "设备源"
-"Edit host":
-  en: "Edit host"
-  zh: "编辑主机"
-"Edit provider":
-  en: "Edit provider"
-  zh: "编辑提供方"
 "Enter a gateway URL like https://gateway.example.com:4700.":
   en: "Enter a gateway URL like https://gateway.example.com:4700."
   zh: "请输入如 https://gateway.example.com:4700 的网关 URL。"
@@ -2897,45 +2507,15 @@ _version: 2
 "Local simulators":
   en: "Local simulators"
   zh: "本地模拟器"
-"Loopback only. NSH agents run on this machine; nothing remote can connect.":
-  en: "Loopback only. NSH agents run on this machine; nothing remote can connect."
-  zh: "仅回环。NSH 智能体在本机运行，远程无法连接。"
-"Max concurrent sessions":
-  en: "Max concurrent sessions"
-  zh: "最大并发会话数"
-"Max lease minutes":
-  en: "Max lease minutes"
-  zh: "最大租期分钟数"
-"Max leases":
-  en: "Max leases"
-  zh: "最大租约数"
-"Max session minutes":
-  en: "Max session minutes"
-  zh: "最大会话分钟数"
-"Network exposure":
-  en: "Network exposure"
-  zh: "网络暴露"
-"No device has connected through T3 Connect yet.":
-  en: "No device has connected through T3 Connect yet."
-  zh: "还没有设备通过 T3 Connect 连接。"
-"No device hosts configured.":
-  en: "No device hosts configured."
-  zh: "尚未配置设备主机。"
 "No pairing links or client sessions.":
   en: "No pairing links or client sessions."
   zh: "没有配对链接或客户端会话。"
 "No secret providers configured.":
   en: "No secret providers configured."
   zh: "尚未配置密钥提供方。"
-"Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH.":
-  en: "Pairing, Tailscale HTTPS, and multi-environment controls from the original need a server and are not available in NSH."
-  zh: "原版的配对、Tailscale HTTPS 与多环境控制需要服务器，NSH 中不可用。"
 "Port":
   en: "Port"
   zh: "端口"
-"Provider server":
-  en: "Provider server"
-  zh: "提供方服务器"
 "Reveal":
   en: "Reveal"
   zh: "显示"
@@ -3005,18 +2585,6 @@ _version: 2
 "Run agents on this computer. Turn off to use T3 Code only with remote environments.":
   en: "Run agents on this computer. Turn off to use T3 Code only with remote environments."
   zh: "在本机上运行智能体。关闭后，T3 Code 将仅使用远程环境。"
-"On":
-  en: "On"
-  zh: "开启"
-"No remote environments yet.":
-  en: "No remote environments yet."
-  zh: "尚无远程环境。"
-"Add an SSH machine to run agents there later.":
-  en: "Add an SSH machine to run agents there later."
-  zh: "添加一台 SSH 机器，之后可在那里运行智能体。"
-"SSH environments can be added and tested now; running agents on them, pairing links, and T3 Connect need a T3 server and are not available in NSH yet.":
-  en: "SSH environments can be added and tested now; running agents on them, pairing links, and T3 Connect need a T3 server and are not available in NSH yet."
-  zh: "SSH 环境现在即可添加和测试；在其上运行智能体、配对链接和 T3 Connect 需要 T3 服务器，NSH 暂不支持。"
 "Test connection":
   en: "Test connection"
   zh: "测试连接"
@@ -3029,9 +2597,6 @@ _version: 2
 "This app":
   en: "This app"
   zh: "本应用"
-"This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password.":
-  en: "This app has no server to pair with: agents run locally and the loopback provider server uses a per-launch password."
-  zh: "本应用没有可配对的服务器：智能体在本地运行，回环提供方服务器使用每次启动生成的密码。"
 "This machine":
   en: "This machine"
   zh: "本机"
@@ -3044,18 +2609,6 @@ _version: 2
 "user@host or SSH alias":
   en: "user@host or SSH alias"
   zh: "user@host 或 SSH 别名"
-"Timestamps":
-  en: "Timestamps"
-  zh: "时间戳"
-"Timestamp format":
-  en: "Timestamp format"
-  zh: "时间格式"
-"How message times are shown.":
-  en: "How message times are shown."
-  zh: "消息时间的显示方式。"
-"System locale":
-  en: "System locale"
-  zh: "系统区域"
 "12-hour":
   en: "12-hour"
   zh: "12 小时制"
@@ -3104,24 +2657,9 @@ _version: 2
 "Command palette":
   en: "Command palette"
   zh: "命令面板"
-"Type a command or search threads...":
-  en: "Type a command or search threads..."
-  zh: "输入命令或搜索线程…"
-"No matching commands.":
-  en: "No matching commands."
-  zh: "没有匹配的命令。"
-"No matching settings.":
-  en: "No matching settings."
-  zh: "没有匹配的设置。"
-"Delete thread \"%{title}\"?":
-  en: "Delete thread \"%{title}\"?"
-  zh: "删除线程 \"%{title}\"？"
 "This permanently clears conversation history for this thread.":
   en: "This permanently clears conversation history for this thread."
   zh: "这将永久清除此线程的对话历史。"
-"Archive thread \"%{title}\"?":
-  en: "Archive thread \"%{title}\"?"
-  zh: "归档线程 \"%{title}\"？"
 "Confirm thread deletion":
   en: "Confirm thread deletion"
   zh: "删除线程时确认"
@@ -3182,9 +2720,6 @@ _version: 2
 "Last user message":
   en: "Last user message"
   zh: "最后一条用户消息"
-"Created":
-  en: "Created"
-  zh: "创建时间"
 "Manual":
   en: "Manual"
   zh: "手动"
@@ -3217,10 +2752,7 @@ _version: 2
   zh: "PR"
 "Issues":
   en: "Issues"
-  zh: "issue"
-"Unpin thread \"%{title}\"?":
-  en: "Unpin thread \"%{title}\"?"
-  zh: "取消置顶线程 \"%{title}\"？"
+  zh: "议题"
 "What should we build?":
   en: "What should we build?"
   zh: "想构建什么？"
@@ -3275,12 +2807,6 @@ _version: 2
 "VS Code":
   en: "VS Code"
   zh: "VS Code"
-"Sublime Text":
-  en: "Sublime Text"
-  zh: "Sublime Text"
-"Open files":
-  en: "Open files"
-  zh: "打开文件"
 "CLI not detected on PATH.":
   en: "CLI not detected on PATH."
   zh: "在 PATH 中未检测到 CLI。"
@@ -3335,9 +2861,6 @@ _version: 2
 "Custom model slug":
   en: "Custom model slug"
   zh: "自定义模型 slug"
-"Custom model name":
-  en: "Custom model name"
-  zh: "自定义模型名称"
 "Enter a model slug.":
   en: "Enter a model slug."
   zh: "请输入模型 slug。"
@@ -3356,15 +2879,6 @@ _version: 2
 "just now":
   en: "just now"
   zh: "刚刚"
-"%{n}m ago":
-  en: "%{n}m ago"
-  zh: "%{n} 分钟前"
-"%{n}h ago":
-  en: "%{n}h ago"
-  zh: "%{n} 小时前"
-"%{n}d ago":
-  en: "%{n}d ago"
-  zh: "%{n} 天前"
 "Update all":
   en: "Update all"
   zh: "全部更新"
@@ -3383,27 +2897,9 @@ _version: 2
 "Usage data providers":
   en: "Usage data providers"
   zh: "用量数据提供方"
-"Add relay station":
-  en: "Add relay station"
-  zh: "添加中转站"
 "Add HTTP source":
   en: "Add HTTP source"
   zh: "添加 HTTP 来源"
-"No usage data providers yet.":
-  en: "No usage data providers yet."
-  zh: "尚无用量数据提供方。"
-"Usage source name":
-  en: "Usage source name"
-  zh: "用量来源名称"
-"Enter a name and a valid URL.":
-  en: "Enter a name and a valid URL."
-  zh: "请输入名称和有效 URL。"
-"Usage sources are stored only — collection is not wired in NSH yet.":
-  en: "Usage sources are stored only — collection is not wired in NSH yet."
-  zh: "用量来源仅存储——NSH 尚未接通采集。"
-"Relay":
-  en: "Relay"
-  zh: "中转站"
 "Or choose from the ACP Registry":
   en: "Or choose from the ACP Registry"
   zh: "或从 ACP Registry 中选择"
@@ -3422,9 +2918,6 @@ _version: 2
 "Registry unavailable.":
   en: "Registry unavailable."
   zh: "注册表不可用。"
-"Manual config":
-  en: "Manual config"
-  zh: "手动配置"
 "Early Access":
   en: "Early Access"
   zh: "抢先体验"
@@ -3434,9 +2927,6 @@ _version: 2
 "Muse Code":
   en: "Muse Code"
   zh: "Muse Code"
-"Sign in %{name}":
-  en: "Sign in %{name}"
-  zh: "登录 %{name}"
 "Add":
   en: "Add"
   zh: "添加"
@@ -3665,21 +3155,12 @@ _version: 2
 "Open separate preview window":
   en: "Open separate preview window"
   zh: "在独立窗口中打开预览"
-"Close separate preview window":
-  en: "Close separate preview window"
-  zh: "关闭独立预览窗口"
 "Floating browser preview":
   en: "Floating browser preview"
   zh: "悬浮浏览器小窗"
-"Open in panel":
-  en: "Open in panel"
-  zh: "停靠回右侧栏"
 "Pop into separate window":
   en: "Pop into separate window"
   zh: "弹出到独立窗口"
-"Zoom":
-  en: "Zoom"
-  zh: "缩放"
 "Zoom in":
   en: "Zoom in"
   zh: "放大"
@@ -3689,24 +3170,12 @@ _version: 2
 "Reset zoom":
   en: "Reset zoom"
   zh: "重置缩放"
-"Copy URL":
-  en: "Copy URL"
-  zh: "复制链接"
-"Open in external browser":
-  en: "Open in external browser"
-  zh: "在外部浏览器中打开"
-"Clear browsing data":
-  en: "Clear browsing data"
-  zh: "清除浏览数据"
 "Responsive":
   en: "Responsive"
   zh: "自适应"
 "Rotate":
   en: "Rotate"
   zh: "旋转方向"
-"Pick element":
-  en: "Pick element"
-  zh: "选取页面元素"
 "Compact":
   en: "Compact"
   zh: "紧凑"
@@ -3743,12 +3212,6 @@ _version: 2
 "No matches":
   en: "No matches"
   zh: "无匹配结果"
-"Unified":
-  en: "Unified"
-  zh: "统一"
-"Filter files…":
-  en: "Filter files…"
-  zh: "筛选文件…"
 "Copy path":
   en: "Copy path"
   zh: "复制路径"
@@ -3856,7 +3319,7 @@ _version: 2
   zh: "初始化"
 "on settle":
   en: "on settle"
-  zh: "回合结束"
+  zh: "安定时"
 "preview":
   en: "preview"
   zh: "预览"
@@ -3884,18 +3347,12 @@ _version: 2
 "Project icon":
   en: "Project icon"
   zh: "项目图标"
-"Checkout":
-  en: "Checkout"
-  zh: "检出目录"
 "Back to all projects":
   en: "Back to all projects"
   zh: "返回全部项目"
 "The shared name for this project group in the sidebar and thread lists.":
   en: "The shared name for this project group in the sidebar and thread lists."
   zh: "此项目组在侧边栏和线程列表中的共享名称。"
-"Edit server":
-  en: "Edit server"
-  zh: "编辑服务器"
 "Edit task":
   en: "Edit task"
   zh: "编辑任务"
@@ -3953,9 +3410,6 @@ _version: 2
 "Reset time format to default":
   en: "Reset time format to default"
   zh: "重置时间格式为默认值"
-"Close terminal \"%{label}\"?":
-  en: "Close terminal \"%{label}\"?"
-  zh: "关闭终端“%{label}”？"
 "This stops the running process and clears its history.":
   en: "This stops the running process and clears its history."
   zh: "这会停止正在运行的进程并清除其历史记录。"
@@ -4148,18 +3602,6 @@ _version: 2
 "Reset monospace font to default":
   en: "Reset monospace font to default"
   zh: "重置等宽字体为默认值"
-"Interface font size":
-  en: "Interface font size"
-  zh: "界面字号"
-"Prompt font size":
-  en: "Prompt font size"
-  zh: "提示词字号"
-"Code font size":
-  en: "Code font size"
-  zh: "代码字号"
-"Terminal font size":
-  en: "Terminal font size"
-  zh: "终端字号"
 "Word wrap":
   en: "Word wrap"
   zh: "自动换行"
@@ -4373,9 +3815,6 @@ _version: 2
 "Add one here, or from the servers your agents use below.":
   en: "Add one here, or from the servers your agents use below."
   zh: "在这里添加，或从下方智能体使用的服务器中添加。"
-"No MCP servers configured on this environment.":
-  en: "No MCP servers configured on this environment."
-  zh: "此环境尚未配置 MCP 服务器。"
 "Server":
   en: "Server"
   zh: "服务器"
@@ -4391,9 +3830,6 @@ _version: 2
 "Other servers":
   en: "Other servers"
   zh: "其他服务器"
-"Agents stop getting it from T3 Code, and T3 Code signs out of it.":
-  en: "Agents stop getting it from T3 Code, and T3 Code signs out of it."
-  zh: "智能体不再从 T3 Code 获取它，T3 Code 也会退出登录。"
 "Turned off":
   en: "Turned off"
   zh: "已关闭"
@@ -4550,9 +3986,6 @@ _version: 2
 "Move thread":
   en: "Move thread"
   zh: "移动会话"
-"Machine to continue on":
-  en: "Machine to continue on"
-  zh: "要继续使用的机器"
 "This machine has no linked machines.":
   en: "This machine has no linked machines."
   zh: "这台机器没有已关联的机器。"
@@ -4564,7 +3997,7 @@ _version: 2
   zh: "会话会连同对话和代码一起移动，包括尚未推送的提交和未提交的更改。此副本将变为只读。"
 "Settle":
   en: "Settle"
-  zh: "搞定"
+  zh: "落定"
 "Preview image":
   en: "Preview image"
   zh: "预览图片"
@@ -4573,7 +4006,7 @@ _version: 2
   zh: "稍后处理"
 "Un-settle":
   en: "Un-settle"
-  zh: "取消搞定"
+  zh: "取消落定"
 "No favorites yet":
   en: "No favorites yet"
   zh: "暂无收藏"
@@ -4781,12 +4214,6 @@ _version: 2
 "%{count} models available. Pick one in a text generation model picker.":
   en: "%{count} models available. Pick one in a text generation model picker."
   zh: "%{count} 个模型可用。在文本生成模型选择器中选择一个"
-"%{name} is connected and lists %{count} model.":
-  en: "%{name} is connected and lists %{count} model."
-  zh: "%{name} 已连接，列出 %{count} 个模型"
-"%{name} is connected and lists %{count} models.":
-  en: "%{name} is connected and lists %{count} models."
-  zh: "%{name} 已连接，列出 %{count} 个模型"
 "Add a text generator":
   en: "Add a text generator"
   zh: "添加文本生成器"
@@ -4847,3 +4274,1635 @@ _version: 2
 "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.":
   en: "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."
   zh: "空闲且超过 200,000 token 的 Claude 会话何时压缩：在你回来后、提示缓存即将过期前，或从不压缩。每个 Claude 提供方都可以单独覆盖此设置"
+"No settings found":
+  en: "No settings found"
+  zh: "未找到设置"
+"Clear settings search":
+  en: "Clear settings search"
+  zh: "清除设置搜索"
+"Close (Esc)":
+  en: "Close (Esc)"
+  zh: "关闭 (Esc)"
+"More":
+  en: "More"
+  zh: "更多"
+"Confirm thread unpinning":
+  en: "Confirm thread unpinning"
+  zh: "确认取消固定会话"
+"Confirm terminal closing":
+  en: "Confirm terminal closing"
+  zh: "确认关闭终端"
+"Quit shortcut":
+  en: "Quit shortcut"
+  zh: "退出快捷键"
+"Quit shortcut behavior":
+  en: "Quit shortcut behavior"
+  zh: "退出快捷键行为"
+"Direct":
+  en: "Direct"
+  zh: "直接退出"
+"Double press":
+  en: "Double press"
+  zh: "双击"
+"Hold mode also quits on two quick presses.":
+  en: "Hold mode also quits on two quick presses."
+  zh: "长按模式下两次快速按键也会退出"
+"Reset quit shortcut behavior to default":
+  en: "Reset quit shortcut behavior to default"
+  zh: "重置退出快捷键行为为默认值"
+"Show usage consumed":
+  en: "Show usage consumed"
+  zh: "显示已使用量"
+"Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.":
+  en: "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance."
+  zh: "按已使用量从 0% 填至 100%，而不是耗尽剩余额度"
+"Reset usage limit bar direction to default":
+  en: "Reset usage limit bar direction to default"
+  zh: "重置用量条方向为默认值"
+"Open subagents, pull requests, and changes panels proactively":
+  en: "Open subagents, pull requests, and changes panels proactively"
+  zh: "主动打开子智能体、拉取请求和更改面板"
+"Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.":
+  en: "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines."
+  zh: "优先打开活动子智能体和已链接的拉取请求。否则，为至少 3 个文件或 50 行的更改打开“更改”"
+"Reset proactive panels to default":
+  en: "Reset proactive panels to default"
+  zh: "重置主动打开面板为默认值"
+"Open pull requests in T3 Code":
+  en: "Open pull requests in T3 Code"
+  zh: "在 T3 Code 中打开拉取请求"
+"Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host.":
+  en: "Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host."
+  zh: "点击拉取请求链接时在 T3 Code 中打开。关闭后，拉取请求链接会像其他链接一样在你的 Git 主机上打开"
+"Reset open pull requests in T3 Code to default":
+  en: "Reset open pull requests in T3 Code to default"
+  zh: "重置在 T3 Code 中打开拉取请求为默认值"
+"Hide whitespace changes":
+  en: "Hide whitespace changes"
+  zh: "隐藏空白更改"
+"Reset diff layout to default":
+  en: "Reset diff layout to default"
+  zh: "重置 diff 布局为默认值"
+"Reset diff whitespace changes to default":
+  en: "Reset diff whitespace changes to default"
+  zh: "重置 diff 空白更改为默认值"
+"Reset default diff file state to default":
+  en: "Reset default diff file state to default"
+  zh: "重置默认 diff 文件状态为默认值"
+"%{modifier} + Enter always":
+  en: "%{modifier} + Enter always"
+  zh: "%{modifier} + Enter 总是发送"
+"%{modifier} + Enter for multiline prompts":
+  en: "%{modifier} + Enter for multiline prompts"
+  zh: "多行提示时使用 %{modifier} + Enter"
+"Navigation":
+  en: "Navigation"
+  zh: "导航"
+"Preview & diff":
+  en: "Preview & diff"
+  zh: "预览与 diff"
+"Sidebar: Toggle":
+  en: "Sidebar: Toggle"
+  zh: "侧边栏：切换"
+"Navigation: Back":
+  en: "Navigation: Back"
+  zh: "导航：后退"
+"Navigation: Forward":
+  en: "Navigation: Forward"
+  zh: "导航：前进"
+"Right Panel: Close":
+  en: "Right Panel: Close"
+  zh: "右侧面板：关闭"
+"Command Palette: Toggle":
+  en: "Command Palette: Toggle"
+  zh: "命令面板：切换"
+"File Picker: Toggle":
+  en: "File Picker: Toggle"
+  zh: "文件选择器：切换"
+"Thread: Jump: %{range}":
+  en: "Thread: Jump: %{range}"
+  zh: "会话：跳转到 %{range}"
+"Chat: Find":
+  en: "Chat: Find"
+  zh: "聊天：查找"
+"Model Picker: Jump: %{range}":
+  en: "Model Picker: Jump: %{range}"
+  zh: "模型选择器：跳转到 %{range}"
+"Terminal: Toggle":
+  en: "Terminal: Toggle"
+  zh: "终端：切换"
+"Diff: Toggle":
+  en: "Diff: Toggle"
+  zh: "Diff：切换"
+"Preview: Toggle":
+  en: "Preview: Toggle"
+  zh: "预览：切换"
+"Dictation shortcut mode":
+  en: "Dictation shortcut mode"
+  zh: "听写快捷键模式"
+"Capture a window and attach it to your current draft.":
+  en: "Capture a window and attach it to your current draft."
+  zh: "捕获窗口并将其附加到当前草稿"
+"Include app text":
+  en: "Include app text"
+  zh: "包含应用文本"
+"Include text and controls when the app makes them available.":
+  en: "Include text and controls when the app makes them available."
+  zh: "在应用提供时包含文本和控件"
+"Capture shortcut":
+  en: "Capture shortcut"
+  zh: "捕获快捷键"
+"Capture the window you're using without switching apps.":
+  en: "Capture the window you're using without switching apps."
+  zh: "无需切换应用即可捕获你正在使用的窗口"
+"Capture sound":
+  en: "Capture sound"
+  zh: "捕获声音"
+"Choose the sound played when capture starts.":
+  en: "Choose the sound played when capture starts."
+  zh: "选择捕获开始时播放的声音"
+"Whoosh (Default)":
+  en: "Whoosh (Default)"
+  zh: "Whoosh（默认）"
+"Click":
+  en: "Click"
+  zh: "点击"
+"Capture flash":
+  en: "Capture flash"
+  zh: "捕获闪光"
+"Show a gentle cue on the captured window.":
+  en: "Show a gentle cue on the captured window."
+  zh: "在捕获的窗口上显示轻柔提示"
+"Capture animations":
+  en: "Capture animations"
+  zh: "捕获动画"
+"Animate captured windows into your draft.":
+  en: "Animate captured windows into your draft."
+  zh: "将捕获的窗口动画放入草稿"
+"More for %{name}":
+  en: "More for %{name}"
+  zh: "更多操作：%{name}"
+"MCP servers apply to the whole environment. Select All projects to change them.":
+  en: "MCP servers apply to the whole environment. Select All projects to change them."
+  zh: "MCP 服务器适用于整个环境。选择“全部项目”以更改"
+"Turn %{name} back on for agents in T3 Code":
+  en: "Turn %{name} back on for agents in T3 Code"
+  zh: "为智能体重新开启 %{name}（在 T3 Code 中）"
+"Turn on":
+  en: "Turn on"
+  zh: "开启"
+"This MCP server no longer exists.":
+  en: "This MCP server no longer exists."
+  zh: "此 MCP 服务器已不存在"
+"Could not save MCP server.":
+  en: "Could not save MCP server."
+  zh: "无法保存 MCP 服务器"
+"T3 Code doesn't keep these settings: %{dropped}.":
+  en: "T3 Code doesn't keep these settings: %{dropped}."
+  zh: "T3 Code 不保留这些设置：%{dropped}"
+"Saved %{server}":
+  en: "Saved %{server}"
+  zh: "已保存 %{server}"
+"Added %{server}":
+  en: "Added %{server}"
+  zh: "已添加 %{server}"
+"Removed %{server}":
+  en: "Removed %{server}"
+  zh: "已移除 %{server}"
+"Saved":
+  en: "Saved"
+  zh: "已保存"
+"Invalid note path":
+  en: "Invalid note path"
+  zh: "笔记路径无效"
+"Use a relative markdown path inside memory/, such as notes.md.":
+  en: "Use a relative markdown path inside memory/, such as notes.md."
+  zh: "请使用 memory/ 内的相对 markdown 路径，例如 notes.md"
+"Persistent roles with git-backed SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models.":
+  en: "Persistent roles with git-backed SOUL.md personas and MEMORY.md knowledge injected automatically across sessions and models."
+  zh: "具有 git 支持的 SOUL.md 人设和跨会话、跨模型自动注入的 MEMORY.md 知识的持久角色"
+"Create a persistent role with its own workspace, SOUL.md persona, and cross-session memory.":
+  en: "Create a persistent role with its own workspace, SOUL.md persona, and cross-session memory."
+  zh: "创建具有独立工作区、SOUL.md 人设和跨会话记忆的持久角色"
+"e.g. Architect, Code Reviewer, Research Lead":
+  en: "e.g. Architect, Code Reviewer, Research Lead"
+  zh: "例如架构师、代码评审员、研究负责人"
+"One sentence describing what this bot owns":
+  en: "One sentence describing what this bot owns"
+  zh: "一句话描述这个机器人负责什么"
+"Saved as the default model for this bot.":
+  en: "Saved as the default model for this bot."
+  zh: "已保存为这个机器人的默认模型"
+"Uses the environment default model unless overridden.":
+  en: "Uses the environment default model unless overridden."
+  zh: "未覆盖时使用环境默认模型"
+"Bot created":
+  en: "Bot created"
+  zh: "机器人已创建"
+"Edit %{title}":
+  en: "Edit %{title}"
+  zh: "编辑 %{title}"
+"Delete %{title}":
+  en: "Delete %{title}"
+  zh: "删除 %{title}"
+"Change how this bot appears in the sidebar and bot lists.":
+  en: "Change how this bot appears in the sidebar and bot lists."
+  zh: "更改这个机器人在侧边栏和机器人列表中的显示方式"
+"Enter a bot name.":
+  en: "Enter a bot name."
+  zh: "请输入机器人名称"
+"Reload bot files":
+  en: "Reload bot files"
+  zh: "重新加载机器人文件"
+"Edit persistent instructions and memory. Changes automatically re-inject on the next turn across any model.":
+  en: "Edit persistent instructions and memory. Changes automatically re-inject on the next turn across any model."
+  zh: "编辑持久指令和记忆。更改会在下一轮对话中自动注入，对任何模型都有效"
+"One sentence describing this bot's role":
+  en: "One sentence describing this bot's role"
+  zh: "一句话描述这个机器人的职责"
+"Delete %{path}":
+  en: "Delete %{path}"
+  zh: "删除 %{path}"
+"New note filename (e.g. decisions.md)":
+  en: "New note filename (e.g. decisions.md)"
+  zh: "新笔记文件名（例如 decisions.md）"
+"Bot removed":
+  en: "Bot removed"
+  zh: "机器人已移除"
+"Effort":
+  en: "Effort"
+  zh: "推理强度"
+"Default model for new threads, selected automatically. Projects can override it.":
+  en: "Default model for new threads, selected automatically. Projects can override it."
+  zh: "新建会话的默认模型，自动选择。项目可以覆盖它"
+"Automatic defaults differ. Select one environment or choose a shared model to edit effort.":
+  en: "Automatic defaults differ. Select one environment or choose a shared model to edit effort."
+  zh: "自动默认设置不同。请选择一个环境，或选择一个共享模型来编辑推理强度"
+"Defaults differ. Select one environment or choose a shared model to edit effort.":
+  en: "Defaults differ. Select one environment or choose a shared model to edit effort."
+  zh: "默认设置不同。请选择一个环境，或选择一个共享模型来编辑推理强度"
+"New worktree":
+  en: "New worktree"
+  zh: "新工作树"
+"Reset suggest next prompt to default":
+  en: "Reset suggest next prompt to default"
+  zh: "重置建议下一提示为默认值"
+"Every %{minutes} min":
+  en: "Every %{minutes} min"
+  zh: "每 %{minutes} 分钟"
+"Every %{seconds} sec":
+  en: "Every %{seconds} sec"
+  zh: "每 %{seconds} 秒"
+"Once, %{when}":
+  en: "Once, %{when}"
+  zh: "一次，%{when}"
+"Daily at %{time}":
+  en: "Daily at %{time}"
+  zh: "每天 %{time}"
+"Weekdays at %{time}":
+  en: "Weekdays at %{time}"
+  zh: "工作日 %{time}"
+"Not scheduled":
+  en: "Not scheduled"
+  zh: "未计划"
+"in under a minute":
+  en: "in under a minute"
+  zh: "不到一分钟后"
+"in %{minutes}m":
+  en: "in %{minutes}m"
+  zh: "%{minutes}分钟后"
+"in %{hours}h":
+  en: "in %{hours}h"
+  zh: "%{hours}小时后"
+"in %{days}d":
+  en: "in %{days}d"
+  zh: "%{days}天后"
+"%{count}m ago":
+  en: "%{count}m ago"
+  zh: "%{count}分钟前"
+"%{count}h ago":
+  en: "%{count}h ago"
+  zh: "%{count}小时前"
+"%{count}d ago":
+  en: "%{count}d ago"
+  zh: "%{count}天前"
+"Amount":
+  en: "Amount"
+  zh: "数量"
+"Decrease amount":
+  en: "Decrease amount"
+  zh: "减少数量"
+"Increase amount":
+  en: "Increase amount"
+  zh: "增加数量"
+"The selected targets use different streaming modes.":
+  en: "The selected targets use different streaming modes."
+  zh: "所选目标使用不同的流式模式"
+"No text generation providers available.":
+  en: "No text generation providers available."
+  zh: "没有可用的文本生成提供方"
+"Reset compact idle threads to default":
+  en: "Reset compact idle threads to default"
+  zh: "重置压缩空闲会话为默认值"
+"Scheduled task is incomplete":
+  en: "Scheduled task is incomplete"
+  zh: "定时任务不完整"
+"Add a title, prompt, project, and model.":
+  en: "Add a title, prompt, project, and model."
+  zh: "请添加标题、提示、项目和模型"
+"Invalid interval":
+  en: "Invalid interval"
+  zh: "间隔无效"
+"Enter an interval of at least one minute.":
+  en: "Enter an interval of at least one minute."
+  zh: "请输入至少一分钟的间隔"
+"Invalid run time":
+  en: "Invalid run time"
+  zh: "运行时间无效"
+"Pick a date and time.":
+  en: "Pick a date and time."
+  zh: "请选择日期和时间"
+"No tasks match this environment and project selection.":
+  en: "No tasks match this environment and project selection."
+  zh: "没有与此环境和项目选择匹配的任务"
+"Paused":
+  en: "Paused"
+  zh: "已暂停"
+"Enable %{title}":
+  en: "Enable %{title}"
+  zh: "启用 %{title}"
+"Actions for %{title}":
+  en: "Actions for %{title}"
+  zh: "%{title} 的操作"
+"Archived threads will appear here.":
+  en: "Archived threads will appear here."
+  zh: "已归档会话将显示在这里"
+"Archived %{when}":
+  en: "Archived %{when}"
+  zh: "已归档于 %{when}"
+"Created %{when}":
+  en: "Created %{when}"
+  zh: "创建于 %{when}"
+"Unarchive %{title}":
+  en: "Unarchive %{title}"
+  zh: "取消归档 %{title}"
+"Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.":
+  en: "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called."
+  zh: "按间隔、固定时间、设定日期一次性运行提示，或在 webhook 调用时运行"
+"e.g. Check for Sentry issues":
+  en: "e.g. Check for Sentry issues"
+  zh: "例如检查 Sentry 问题"
+"Destination":
+  en: "Destination"
+  zh: "目的地"
+"Started by the first run":
+  en: "Started by the first run"
+  zh: "由第一次运行启动"
+"Search all threads...":
+  en: "Search all threads..."
+  zh: "搜索所有会话..."
+"Each run starts a new thread with the workspace and model below.":
+  en: "Each run starts a new thread with the workspace and model below."
+  zh: "每次运行都会使用下方的工作区和模型启动新会话"
+"The first run starts a thread with the workspace and model below. Later runs continue that conversation.":
+  en: "The first run starts a thread with the workspace and model below. Later runs continue that conversation."
+  zh: "第一次运行会使用下方的工作区和模型启动会话。后续运行会继续该对话"
+"The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.":
+  en: "The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context."
+  zh: "第一次运行会使用下方的工作区和模型启动会话。后续运行会发到那里，每次都是没有先前运行上下文的新会话"
+"Each run continues this conversation, in its workspace and with its current model.":
+  en: "Each run continues this conversation, in its workspace and with its current model."
+  zh: "每次运行都会在该会话的工作区和当前模型下继续对话"
+"Each run starts a fresh session in this thread, without earlier runs' context.":
+  en: "Each run starts a fresh session in this thread, without earlier runs' context."
+  zh: "每次运行都会在此会话中启动新会话，不带先前运行的上下文"
+"Deleting the thread also deletes this task.":
+  en: "Deleting the thread also deletes this task."
+  zh: "删除该会话也会删除此任务"
+"Use the project checkout":
+  en: "Use the project checkout"
+  zh: "使用项目检出"
+"Create a new worktree":
+  en: "Create a new worktree"
+  zh: "新建工作树"
+"What should the agent do each time this runs?":
+  en: "What should the agent do each time this runs?"
+  zh: "每次运行时智能体应该做什么？"
+"At a time":
+  en: "At a time"
+  zh: "定时"
+"Every interval":
+  en: "Every interval"
+  zh: "每隔一段间隔"
+"Disabled tasks stay saved but do not run.":
+  en: "Disabled tasks stay saved but do not run."
+  zh: "禁用的任务会保存但不会运行"
+"Delete \"%{title}\"?":
+  en: "Delete \"%{title}\"?"
+  zh: "删除“%{title}”？"
+"This cannot be undone.":
+  en: "This cannot be undone."
+  zh: "此操作无法撤销"
+"Schedule":
+  en: "Schedule"
+  zh: "计划"
+"%{label} is not authenticated on this server. Sign in or configure credentials using the %{bin} tool on the server host to enable change request features.":
+  en: "%{label} is not authenticated on this server. Sign in or configure credentials using the %{bin} tool on the server host to enable change request features."
+  zh: "%{label} 在此服务器上未认证。请在服务器主机上使用 %{bin} 工具登录或配置凭据，以启用变更请求功能。"
+"Amber":
+  en: "Amber"
+  zh: "琥珀色"
+"Any archived threads are deleted from T3 Code. Provider sessions are kept.":
+  en: "Any archived threads are deleted from T3 Code. Provider sessions are kept."
+  zh: "任何已归档线程都会从 T3 Code 中删除。提供方会话会保留。"
+"Checkouts":
+  en: "Checkouts"
+  zh: "检出"
+"Choose a project icon":
+  en: "Choose a project icon"
+  zh: "选择项目图标"
+"Choose an icon or monogram.":
+  en: "Choose an icon or monogram."
+  zh: "选择图标或字母徽记。"
+"Choose icon":
+  en: "Choose icon"
+  zh: "选择图标"
+"Choose project icon":
+  en: "Choose project icon"
+  zh: "选择项目图标"
+"Color":
+  en: "Color"
+  zh: "颜色"
+"Could not verify %{label}. %{detail}":
+  en: "Could not verify %{label}. %{detail}"
+  zh: "无法验证 %{label}。%{detail}"
+"Custom commit and pull request instructions":
+  en: "Custom commit and pull request instructions"
+  zh: "自定义提交与拉取请求说明"
+"Cyan":
+  en: "Cyan"
+  zh: "青色"
+"Danger":
+  en: "Danger"
+  zh: "危险操作"
+"Default automatic pull":
+  en: "Default automatic pull"
+  zh: "默认自动拉取"
+"Deletes the project entry and its threads. Files on disk are not touched.":
+  en: "Deletes the project entry and its threads. Files on disk are not touched."
+  zh: "删除项目条目及其线程。不触及磁盘上的文件。"
+"Emerald":
+  en: "Emerald"
+  zh: "翡翠色"
+"Fuchsia":
+  en: "Fuchsia"
+  zh: "品红色"
+"Git":
+  en: "Git"
+  zh: "Git"
+"Git availability":
+  en: "Git availability"
+  zh: "Git 可用性"
+"Gray":
+  en: "Gray"
+  zh: "灰色"
+"Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project.":
+  en: "Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project."
+  zh: "分组规则决定每个检出如何加入侧边栏的项目组。更改它可能会将检出移动到其他项目。"
+"Hidden from project pickers. Threads and files are kept.":
+  en: "Hidden from project pickers. Threads and files are kept."
+  zh: "已从项目选择器中隐藏。线程和文件会保留。"
+"Hides the project from project pickers. Threads and files are kept.":
+  en: "Hides the project from project pickers. Threads and files are kept."
+  zh: "将项目从项目选择器中隐藏。线程和文件会保留。"
+"Icons":
+  en: "Icons"
+  zh: "图标"
+"Install Git from https://git-scm.com/downloads or with your package manager.":
+  en: "Install Git from https://git-scm.com/downloads or with your package manager."
+  zh: "从 https://git-scm.com/downloads 或通过包管理器安装 Git。"
+"Install the GitHub command-line tool (`gh`) via https://cli.github.com/ or your package manager (for example `brew install gh`).":
+  en: "Install the GitHub command-line tool (`gh`) via https://cli.github.com/ or your package manager (for example `brew install gh`)."
+  zh: "通过 https://cli.github.com/ 或包管理器（如 `brew install gh`）安装 GitHub 命令行工具（`gh`）。"
+"Install the GitLab command-line tool (`glab`) from https://gitlab.com/gitlab-org/cli or your package manager (for example `brew install glab`).":
+  en: "Install the GitLab command-line tool (`glab`) from https://gitlab.com/gitlab-org/cli or your package manager (for example `brew install glab`)."
+  zh: "从 https://gitlab.com/gitlab-org/cli 或通过包管理器（如 `brew install glab`）安装 GitLab 命令行工具（`glab`）。"
+"Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.":
+  en: "Keep commit subjects under 60 characters. Keep pull request descriptions short and plain."
+  zh: "保持提交主题在 60 个字符以内。拉取请求描述简短朴实。"
+"Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.":
+  en: "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it."
+  zh: "在检出没有本地更改或提交时，保持默认分支最新。项目可以覆盖此设置。"
+"Letters":
+  en: "Letters"
+  zh: "字母"
+"Lime":
+  en: "Lime"
+  zh: "青柠色"
+"Monogram":
+  en: "Monogram"
+  zh: "字母徽记"
+"No icons found.":
+  en: "No icons found."
+  zh: "未找到图标。"
+"Not available on this server: %{hint}":
+  en: "Not available on this server: %{hint}"
+  zh: "此服务器上不可用：%{hint}"
+"Offer %{label} when adding or publishing a project":
+  en: "Offer %{label} when adding or publishing a project"
+  zh: "添加或发布项目时提供 %{label}"
+"One or two letters or numbers.":
+  en: "One or two letters or numbers."
+  zh: "一到两个字母或数字。"
+"Path: %{path}":
+  en: "Path: %{path}"
+  zh: "路径：%{path}"
+"Pin project":
+  en: "Pin project"
+  zh: "置顶项目"
+"Pinned projects come first in project pickers.":
+  en: "Pinned projects come first in project pickers."
+  zh: "置顶的项目会排在项目选择器的最前面。"
+"Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.":
+  en: "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device."
+  zh: "拉取请求默认使用此方式。上次的选择会复用你最近在此设备上的选择。"
+"Purple":
+  en: "Purple"
+  zh: "紫色"
+"Red":
+  en: "Red"
+  zh: "红色"
+"Remove project":
+  en: "Remove project"
+  zh: "删除项目"
+"Remove project \"%{label}\" and delete its %{count} thread?":
+  en: "Remove project \"%{label}\" and delete its %{count} thread?"
+  zh: "删除项目“%{label}”并删除其 %{count} 个线程？"
+"Remove project \"%{label}\" and delete its %{count} threads?":
+  en: "Remove project \"%{label}\" and delete its %{count} threads?"
+  zh: "删除项目“%{label}”并删除其 %{count} 个线程？"
+"Remove project \"%{label}\"?":
+  en: "Remove project \"%{label}\"?"
+  zh: "删除项目“%{label}”？"
+"Rescan Git and hosting integrations":
+  en: "Rescan Git and hosting integrations"
+  zh: "重新扫描 Git 与托管集成"
+"Rescan server environment":
+  en: "Rescan server environment"
+  zh: "重新扫描服务器环境"
+"Reset agent credit removal to default":
+  en: "Reset agent credit removal to default"
+  zh: "将代理署名移除重置为默认值"
+"Reset branch naming instructions to default":
+  en: "Reset branch naming instructions to default"
+  zh: "将分支命名说明重置为默认值"
+"Reset branch naming to default":
+  en: "Reset branch naming to default"
+  zh: "将分支命名重置为默认值"
+"Reset branch prefix to default":
+  en: "Reset branch prefix to default"
+  zh: "将分支前缀重置为默认值"
+"Reset commit and pull request writing to default":
+  en: "Reset commit and pull request writing to default"
+  zh: "将提交与拉取请求写作重置为默认值"
+"Reset default automatic pull to default":
+  en: "Reset default automatic pull to default"
+  zh: "将默认自动拉取重置为默认值"
+"Reset default merge method to default":
+  en: "Reset default merge method to default"
+  zh: "将默认合并方式重置为默认值"
+"Reset new worktrees start from remote to default":
+  en: "Reset new worktrees start from remote to default"
+  zh: "将新建工作树默认从远程启动重置为默认值"
+"Reset project icon to default":
+  en: "Reset project icon to default"
+  zh: "将项目图标重置为默认值"
+"Reset project name to default":
+  en: "Reset project name to default"
+  zh: "将项目名称重置为默认值"
+"Reset pull request templates to default":
+  en: "Reset pull request templates to default"
+  zh: "将拉取请求模板重置为默认值"
+"Reset review guide instructions to default":
+  en: "Reset review guide instructions to default"
+  zh: "将审查指南说明重置为默认值"
+"Reset worktree submodules to default":
+  en: "Reset worktree submodules to default"
+  zh: "将工作树子模块重置为默认值"
+"Save icon":
+  en: "Save icon"
+  zh: "保存图标"
+"Search Lucide icons":
+  en: "Search Lucide icons"
+  zh: "搜索 Lucide 图标"
+"Search all Lucide icons":
+  en: "Search all Lucide icons"
+  zh: "搜索全部 Lucide 图标"
+"Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences.":
+  en: "Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences."
+  zh: "服务接口优先于实现展示。除非测试文件改变了行为，否则跳过。摘要保持在两句以内。"
+"Sky":
+  en: "Sky"
+  zh: "天蓝色"
+"Source control providers":
+  en: "Source control providers"
+  zh: "源代码管理提供方"
+"This action cannot be undone.":
+  en: "This action cannot be undone."
+  zh: "此操作无法撤销。"
+"This removes only the project entries, not the files on disk.":
+  en: "This removes only the project entries, not the files on disk."
+  zh: "这只会删除项目条目，不会删除磁盘上的文件。"
+"Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept.":
+  en: "Those threads and any archived threads are deleted from T3 Code. Provider sessions are kept."
+  zh: "其线程与任何已归档线程都会从 T3 Code 中删除。提供方会话会保留。"
+"Tracked folders and worktree layout commands are not available in NSH yet — there is no server project record to store them on.":
+  en: "Tracked folders and worktree layout commands are not available in NSH yet — there is no server project record to store them on."
+  zh: "NSH 尚未提供已追踪文件夹和工作树布局命令——没有服务器项目记录来存储它们。"
+"Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.":
+  en: "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
+  zh: "使用基准分支的已跟踪远程分支的最新提交，即使其名称不同。否则使用 origin 上的同名分支。如果该远程分支不存在，则使用本地分支。"
+"Yellow":
+  en: "Yellow"
+  zh: "黄色"
+"preview · desktop only":
+  en: "preview · desktop only"
+  zh: "预览 · 仅桌面版"
+"Reset worktree location to default":
+  en: "Reset worktree location to default"
+  zh: "将工作树位置重置为默认值"
+"Commands that run in this project's checkout or its worktree, with optional shortcuts.":
+  en: "Commands that run in this project's checkout or its worktree, with optional shortcuts."
+  zh: "在该项目的检出或其工作树中运行的命令，可选择快捷键。"
+"0 clients":
+  en: "0 clients"
+  zh: "0 个客户端"
+"A lease ends after the lease minutes even while in use.":
+  en: "A lease ends after the lease minutes even while in use."
+  zh: "租约在租约时长到达后结束，即使仍在使用中。"
+"A lease ends after the lease minutes even while in use. Saving restarts this host, which releases its devices.":
+  en: "A lease ends after the lease minutes even while in use. Saving restarts this host, which releases its devices."
+  zh: "租约在租约时长到达后结束，即使仍在使用中。保存将重启此主机并释放其设备。"
+"Add Environment":
+  en: "Add Environment"
+  zh: "添加环境"
+"Add a 1Password provider":
+  en: "Add a 1Password provider"
+  zh: "添加 1Password 提供方"
+"Add device host":
+  en: "Add device host"
+  zh: "添加设备主机"
+"Add source":
+  en: "Add source"
+  zh: "添加来源"
+"Agent access":
+  en: "Agent access"
+  zh: "智能体访问"
+"Agent access, link target, floating preview, viewport, appearance, and recording preferences are stored for now — NSH has no agent browser-drive or recording surface yet. Zoom, homepage, tab restore, and search apply in the browser panel.":
+  en: "Agent access, link target, floating preview, viewport, appearance, and recording preferences are stored for now — NSH has no agent browser-drive or recording surface yet. Zoom, homepage, tab restore, and search apply in the browser panel."
+  zh: "智能体访问、链接打开位置、浮动预览、视口、外观和录制偏好目前仅存储——NSH 尚无智能体浏览器驱动或录制界面。缩放、主页、标签恢复和搜索会在浏览器面板中生效。"
+"Agent browser access":
+  en: "Agent browser access"
+  zh: "智能体浏览器访问"
+"Agent device access":
+  en: "Agent device access"
+  zh: "智能体设备访问"
+"Agents can use devices":
+  en: "Agents can use devices"
+  zh: "智能体可以使用设备"
+"Allow agents in this project to use the shared browser. Applies when the agent session next starts.":
+  en: "Allow agents in this project to use the shared browser. Applies when the agent session next starts."
+  zh: "允许此项目中的智能体使用共享浏览器。下次智能体会话启动时生效。"
+"Allow agents to use the shared browser. Projects can override it.":
+  en: "Allow agents to use the shared browser. Projects can override it."
+  zh: "允许智能体使用共享浏览器。项目可以覆盖此设置。"
+"Auto-show floating preview":
+  en: "Auto-show floating preview"
+  zh: "自动显示浮动预览"
+"Brave Search":
+  en: "Brave Search"
+  zh: "Brave 搜索"
+"Browser recording frame rate":
+  en: "Browser recording frame rate"
+  zh: "浏览器录制帧率"
+"Browsing":
+  en: "Browsing"
+  zh: "浏览"
+"Click to hide account":
+  en: "Click to hide account"
+  zh: "点击隐藏账户"
+"Click to reveal account":
+  en: "Click to reveal account"
+  zh: "点击显示账户"
+"Click “Add environment” to pair another environment.":
+  en: "Click “Add environment” to pair another environment."
+  zh: "点击“添加环境”来配对另一个环境。"
+"Connect from %{environment}.":
+  en: "Connect from %{environment}."
+  zh: "从 %{environment} 连接。"
+"Default browser appearance":
+  en: "Default browser appearance"
+  zh: "默认浏览器外观"
+"Default browser viewport":
+  en: "Default browser viewport"
+  zh: "默认浏览器视口"
+"Default browser zoom":
+  en: "Default browser zoom"
+  zh: "默认浏览器缩放"
+"Default viewport height":
+  en: "Default viewport height"
+  zh: "默认视口高度"
+"Default viewport width":
+  en: "Default viewport width"
+  zh: "默认视口宽度"
+"Device hub":
+  en: "Device hub"
+  zh: "设备中心"
+"Devices at once":
+  en: "Devices at once"
+  zh: "同时租用设备数"
+"Ecosia":
+  en: "Ecosia"
+  zh: "Ecosia"
+"Edit %{label}":
+  en: "Edit %{label}"
+  zh: "编辑 %{label}"
+"Edit Expo host":
+  en: "Edit Expo host"
+  zh: "编辑 Expo 主机"
+"Edit Simlock host":
+  en: "Edit Simlock host"
+  zh: "编辑 Simlock 主机"
+"Edit device host":
+  en: "Edit device host"
+  zh: "编辑设备主机"
+"Enter an http or https URL containing %s. Searches use DuckDuckGo until then.":
+  en: "Enter an http or https URL containing %s. Searches use DuckDuckGo until then."
+  zh: "输入包含 %s 的 http 或 https URL。在此之前搜索使用 DuckDuckGo。"
+"Environment-wide setting. Select an environment to change it.":
+  en: "Environment-wide setting. Select an environment to change it."
+  zh: "环境级设置。选择一个环境来更改它。"
+"Expo Simulators":
+  en: "Expo Simulators"
+  zh: "Expo 模拟器"
+"Expo Simulators needs a paid Expo account. A session runs for up to 115 minutes and stops early when it is idle for the idle minutes, so idle minutes must be less than session minutes.":
+  en: "Expo Simulators needs a paid Expo account. A session runs for up to 115 minutes and stops early when it is idle for the idle minutes, so idle minutes must be less than session minutes."
+  zh: "Expo 模拟器需要付费 Expo 账户。一次会话最长运行 115 分钟，闲置达到闲置分钟数时提前停止，因此闲置分钟数必须小于会话时长。"
+"Expo access token":
+  en: "Expo access token"
+  zh: "Expo 访问令牌"
+"Fill panel":
+  en: "Fill panel"
+  zh: "填充面板"
+"Highlight mouse presses and held buttons in new recordings.":
+  en: "Highlight mouse presses and held buttons in new recordings."
+  zh: "在新录制中高亮显示鼠标按键和按住的按钮。"
+"Hosts on the same machine are skipped.":
+  en: "Hosts on the same machine are skipped."
+  zh: "同一机器上的主机将被跳过。"
+"Kagi":
+  en: "Kagi"
+  zh: "Kagi"
+"Lease minutes":
+  en: "Lease minutes"
+  zh: "租约时长（分钟）"
+"Leases, drives, and streams devices. Create one with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway.":
+  en: "Leases, drives, and streams devices. Create one with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway."
+  zh: "租用、驱动和串流设备。用 `simlock --gateway token create --role agent` 创建一个，或留空稍后添加。令牌留空时，若机器的 `AGENT_DEVICE_DAEMON_BASE_URL` 是这个网关，则使用 `AGENT_DEVICE_DAEMON_AUTH_TOKEN`。"
+"Machine over SSH":
+  en: "Machine over SSH"
+  zh: "通过 SSH 的机器"
+"Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.":
+  en: "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother."
+  zh: "最大录制帧率。30 fps 更省 CPU 和存储；60 fps 更流畅。"
+"New agent sessions can open and drive these devices.":
+  en: "New agent sessions can open and drive these devices."
+  zh: "新的智能体会话可以打开和驱动这些设备。"
+"No saved remote environments":
+  en: "No saved remote environments"
+  zh: "没有保存的远程环境"
+"Only this machine can connect. Restart with a non-loopback host for remote pairing.":
+  en: "Only this machine can connect. Restart with a non-loopback host for remote pairing."
+  zh: "只有本机可以连接。改用非回环主机重启以进行远程配对。"
+"Open links in":
+  en: "Open links in"
+  zh: "在以下位置打开链接"
+"Open simulators and emulators in the Device panel.":
+  en: "Open simulators and emulators in the Device panel."
+  zh: "在设备面板中打开模拟器和仿真器。"
+"Optional. Resolved separately on each environment.":
+  en: "Optional. Resolved separately on each environment."
+  zh: "可选。在每个环境中分别解析。"
+"Page zoom applied to new browser tabs.":
+  en: "Page zoom applied to new browser tabs."
+  zh: "应用于新浏览器标签页的页面缩放。"
+"Personal":
+  en: "Personal"
+  zh: "个人"
+"Provider variables on %{environment} can read values from it by name. Values are read with the op CLI on that server when a provider starts.":
+  en: "Provider variables on %{environment} can read values from it by name. Values are read with the op CLI on that server when a provider starts."
+  zh: "%{environment} 上的提供方变量可以按名称从中读取值。提供方启动时，会在该服务器上通过 op CLI 读取值。"
+"Recordings":
+  en: "Recordings"
+  zh: "录制"
+"Reset auto-show floating preview to default":
+  en: "Reset auto-show floating preview to default"
+  zh: "将自动显示浮动预览重置为默认值"
+"Reset browser recording frame rate to default":
+  en: "Reset browser recording frame rate to default"
+  zh: "将浏览器录制帧率重置为默认值"
+"Reset default browser access to default":
+  en: "Reset default browser access to default"
+  zh: "将默认浏览器访问重置为默认值"
+"Reset default browser appearance to default":
+  en: "Reset default browser appearance to default"
+  zh: "将默认浏览器外观重置为默认值"
+"Reset default browser viewport to default":
+  en: "Reset default browser viewport to default"
+  zh: "将默认浏览器视口重置为默认值"
+"Reset default browser zoom to default":
+  en: "Reset default browser zoom to default"
+  zh: "将默认浏览器缩放重置为默认值"
+"Reset link target to default":
+  en: "Reset link target to default"
+  zh: "将链接打开位置重置为默认值"
+"Reset search engine to default":
+  en: "Reset search engine to default"
+  zh: "将搜索引擎重置为默认值"
+"Rotate to landscape":
+  en: "Rotate to landscape"
+  zh: "旋转为横屏"
+"Rotate to portrait":
+  en: "Rotate to portrait"
+  zh: "旋转为竖屏"
+"SSH options":
+  en: "SSH options"
+  zh: "SSH 选项"
+"SSH target":
+  en: "SSH target"
+  zh: "SSH 目标"
+"Save changes":
+  en: "Save changes"
+  zh: "保存更改"
+"Save host":
+  en: "Save host"
+  zh: "保存主机"
+"Saving restarts this host and stops its running sessions.":
+  en: "Saving restarts this host and stops its running sessions."
+  zh: "保存将重启此主机并停止其正在运行的会话。"
+"Session minutes":
+  en: "Session minutes"
+  zh: "会话时长（分钟）"
+"Sessions at once":
+  en: "Sessions at once"
+  zh: "同时会话数"
+"Show key presses in recordings":
+  en: "Show key presses in recordings"
+  zh: "在录制中显示按键"
+"Show mouse presses in recordings":
+  en: "Show mouse presses in recordings"
+  zh: "在录制中显示鼠标按键"
+"Show pressed keys and shortcuts in new recordings. Password fields are excluded.":
+  en: "Show pressed keys and shortcuts in new recordings. Password fields are excluded."
+  zh: "在新录制中显示按下的按键和快捷键。密码字段除外。"
+"Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel.":
+  en: "Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel."
+  zh: "当智能体打开浏览器或设备（除非智能体另有说明）以及关闭右侧面板时，显示浮动预览。"
+"Showing access for":
+  en: "Showing access for"
+  zh: "显示以下环境的访问权限"
+"Simlock pool (alpha)":
+  en: "Simlock pool (alpha)"
+  zh: "Simlock 设备池（Alpha）"
+"Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar.":
+  en: "Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar."
+  zh: "你和智能体的标签页大小。填充适合面板；其他尺寸会显示设备工具栏。"
+"The account shorthand, sign-in address without https://, or ID that op account list shows.":
+  en: "The account shorthand, sign-in address without https://, or ID that op account list shows."
+  zh: "op account list 显示的账户简写、不带 https:// 的登录地址或 ID。"
+"The color scheme pages are told to prefer. System follows your OS setting.":
+  en: "The color scheme pages are told to prefer. System follows your OS setting."
+  zh: "页面被告知优先使用的配色方案。系统跟随你的操作系统设置。"
+"The environment's server leases devices from your Simlock gateway and releases them when they close.":
+  en: "The environment's server leases devices from your Simlock gateway and releases them when they close."
+  zh: "环境服务器从你的 Simlock 网关租用设备，并在关闭时释放。"
+"The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login.":
+  en: "The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login."
+  zh: "环境服务器登录 Expo 并启动会话。此处不填令牌时，它会使用 EXPO_TOKEN，然后是其 eas 登录。"
+"These read from %{label} and will be unset. The secrets themselves are untouched.":
+  en: "These read from %{label} and will be unset. The secrets themselves are untouched."
+  zh: "以下内容从 %{label} 读取，删除后将被取消设置。密钥本身不受影响。"
+"Use %s where the search terms go.":
+  en: "Use %s where the search terms go."
+  zh: "在搜索词位置使用 %s。"
+"Use devices":
+  en: "Use devices"
+  zh: "使用设备"
+"What the address bar searches when you type something that isn't a URL.":
+  en: "What the address bar searches when you type something that isn't a URL."
+  zh: "地址栏在你输入的不是 URL 时用来搜索的引擎。"
+"Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way.":
+  en: "Where links in the chat and terminal open. Hold ⌘ or Ctrl while clicking a link to open it in your default browser either way."
+  zh: "聊天和终端中的链接打开位置。按住 ⌘ 或 Ctrl 点击链接时，无论如何都会在默认浏览器中打开。"
+"Your default browser":
+  en: "Your default browser"
+  zh: "你的默认浏览器"
+"Allows scoped background probes while any subscribed client remains connected.":
+  en: "Allows scoped background probes while any subscribed client remains connected."
+  zh: "只要有订阅客户端保持连接，就允许作用域内的后台探测。"
+"Also pauses background probes when the host or client is on battery.":
+  en: "Also pauses background probes when the host or client is on battery."
+  zh: "主机或客户端使用电池时也暂停后台探测。"
+"Artifacts and logs":
+  en: "Artifacts and logs"
+  zh: "工件与日志"
+"Background activity profile":
+  en: "Background activity profile"
+  zh: "后台活动配置文件"
+"Balanced":
+  en: "Balanced"
+  zh: "平衡"
+"Battery saver":
+  en: "Battery saver"
+  zh: "节电"
+"Boring sidebar (group by project)":
+  en: "Boring sidebar (group by project)"
+  zh: "朴素侧边栏（按项目分组）"
+"CPU":
+  en: "CPU"
+  zh: "CPU"
+"Child Processes":
+  en: "Child Processes"
+  zh: "子进程"
+"Current version of the application.":
+  en: "Current version of the application."
+  zh: "当前应用版本。"
+"Delete inactive rotated log files after this many days. Current logs are kept.":
+  en: "Delete inactive rotated log files after this many days. Current logs are kept."
+  zh: "删除超过指定天数未活动的轮转日志文件。当前日志会保留。"
+"Delete old browser artifacts":
+  en: "Delete old browser artifacts"
+  zh: "删除旧浏览器工件"
+"Delete old rotated logs":
+  en: "Delete old rotated logs"
+  zh: "删除旧轮转日志"
+"Delete saved browser captures after this many days. Older capture links will no longer open.":
+  en: "Delete saved browser captures after this many days. Older capture links will no longer open."
+  zh: "删除保存超过指定天数的浏览器捕获。更早的捕获链接将无法打开。"
+"Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.":
+  en: "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders."
+  zh: "将侧边栏线程分组到项目文件夹中。置顶线程保持在最上方，延后和已安顿的线程位于文件夹下方。"
+"Guest links":
+  en: "Guest links"
+  zh: "访客链接"
+"How we handle your data, including the pseudonymous product usage data T3 Code collects.":
+  en: "How we handle your data, including the pseudonymous product usage data T3 Code collects."
+  zh: "我们如何处理你的数据，包括 T3 Code 收集的匿名产品使用数据。"
+"Inspect processes, resource use, and logs on one environment at a time.":
+  en: "Inspect processes, resource use, and logs on one environment at a time."
+  zh: "一次查看一个环境的进程、资源使用和日志。"
+"Inspect processes, resource use, and logs on this environment.":
+  en: "Inspect processes, resource use, and logs on this environment."
+  zh: "查看此环境的进程、资源使用和日志。"
+"Let the Device panel lease simulators and emulators from your own Simlock pool, added in Devices. An alpha that may change or break. T3 Code never installs Simlock.":
+  en: "Let the Device panel lease simulators and emulators from your own Simlock pool, added in Devices. An alpha that may change or break. T3 Code never installs Simlock."
+  zh: "允许设备面板从你在设备中添加的自有 Simlock 池租用模拟器和仿真器。这是一个可能变化或失效的 Alpha。T3 Code 从不安装 Simlock。"
+"Live Processes":
+  en: "Live Processes"
+  zh: "实时进程"
+"Loading live processes...":
+  en: "Loading live processes..."
+  zh: "正在加载实时进程..."
+"Memory":
+  en: "Memory"
+  zh: "内存"
+"No live descendant processes found.":
+  en: "No live descendant processes found."
+  zh: "未找到实时子进程。"
+"On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.":
+  en: "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache."
+  zh: "在 Mac 上，从缓存到 T3 主文件夹的检出克隆新工作树，而不是写入每个文件。无法时使用 Git 的常规检出。关闭后会删除缓存。"
+"Pauses probes for idle clients, locked hosts, or low power mode.":
+  en: "Pauses probes for idle clients, locked hosts, or low power mode."
+  zh: "在客户端闲置、主机锁定或低功耗模式时暂停探测。"
+"Performance":
+  en: "Performance"
+  zh: "性能"
+"Privacy policy":
+  en: "Privacy policy"
+  zh: "隐私政策"
+"Refresh process diagnostics":
+  en: "Refresh process diagnostics"
+  zh: "刷新进程诊断"
+"Reset background activity to default":
+  en: "Reset background activity to default"
+  zh: "将后台活动重置为默认值"
+"Reset continue threads after restarts to default":
+  en: "Reset continue threads after restarts to default"
+  zh: "将重启后继续线程重置为默认值"
+"Reset keep awake while agents work to default":
+  en: "Reset keep awake while agents work to default"
+  zh: "将智能体工作时保持唤醒重置为默认值"
+"Reset provider update checks to default":
+  en: "Reset provider update checks to default"
+  zh: "将提供方更新检查重置为默认值"
+"Reset skipped runs kept to default":
+  en: "Reset skipped runs kept to default"
+  zh: "将保留的跳过运行次数重置为默认值"
+"Resource history and trace diagnostics need the T3 server process sampler and trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.":
+  en: "Resource history and trace diagnostics need the T3 server process sampler and trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine."
+  zh: "资源历史和追踪诊断需要 T3 服务器进程采样器和追踪存储，NSH 没有运行这些。实时进程读取本机上这个应用的 opencode serve 进程树。"
+"Right-click a thread to open it in its own window.":
+  en: "Right-click a thread to open it in its own window."
+  zh: "右键点击线程在它自己的窗口中打开。"
+"Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.":
+  en: "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again."
+  zh: "运行服务器 T3 主目录 workflows 文件夹中的多步工作流。从命令面板打开。关闭时该文件夹中的任何内容都不会运行；运行将等待重新开启。"
+"Server PID":
+  en: "Server PID"
+  zh: "服务器 PID"
+"Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in Sharing & access. Turning it off stops every guest link.":
+  en: "Share a thread with a guest who watches it live in a browser and sends messages you approve. Needs T3 Connect: sign in and link this machine in Sharing & access. Turning it off stops every guest link."
+  zh: "与访客共享线程，访客可以在浏览器中实时观看并发送需你批准的消息。需要 T3 Connect：在“共享与访问”中登录并关联本机。关闭后所有访客链接停止。"
+"Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.":
+  en: "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance."
+  zh: "文件夹线程显示为两行：标题，然后是你在外观中放到侧边栏线程卡片上的项目。"
+"Simlock device hosts":
+  en: "Simlock device hosts"
+  zh: "Simlock 设备主机"
+"Simlock device hosts (alpha)":
+  en: "Simlock device hosts (alpha)"
+  zh: "Simlock 设备主机（Alpha）"
+"The background activity profile and the artifact/log retention days are stored for now — NSH has no server-side sweep or probe gating yet.":
+  en: "The background activity profile and the artifact/log retention days are stored for now — NSH has no server-side sweep or probe gating yet."
+  zh: "后台活动配置文件和工件/日志保留天数目前仅存储——NSH 尚无服务器端清理或探测门控。"
+"The selected machines use different agent feedback modes.":
+  en: "The selected machines use different agent feedback modes."
+  zh: "所选机器使用不同的智能体反馈模式。"
+"Thread pop-out windows":
+  en: "Thread pop-out windows"
+  zh: "线程弹出窗口"
+"Two-line folder rows":
+  en: "Two-line folder rows"
+  zh: "双行文件夹行"
+"Workflows":
+  en: "Workflows"
+  zh: "工作流"
+"%{count} providers still need updates":
+  en: "%{count} providers still need updates"
+  zh: "%{count} 个提供方仍需要更新"
+"%{providers} still appear outdated. Review provider settings for details.":
+  en: "%{providers} still appear outdated. Review provider settings for details."
+  zh: "%{providers} 仍显示已过期。请查看提供方设置了解详情。"
+"%{providers} still appears outdated. Review provider settings for details.":
+  en: "%{providers} still appears outdated. Review provider settings for details."
+  zh: "%{providers} 仍显示已过期。请查看提供方设置了解详情。"
+"%{provider} still needs an update":
+  en: "%{provider} still needs an update"
+  zh: "%{provider} 仍需要更新"
+"Dismiss provider update notice":
+  en: "Dismiss provider update notice"
+  zh: "关闭提供方更新提示"
+"Dismiss until provider status changes":
+  en: "Dismiss until provider status changes"
+  zh: "提供方状态变化前不再显示"
+"No matching projects.":
+  en: "No matching projects."
+  zh: "没有匹配的项目。"
+"Pin %{name}":
+  en: "Pin %{name}"
+  zh: "置顶 %{name}"
+"Project settings for %{project}":
+  en: "Project settings for %{project}"
+  zh: "%{project} 的项目设置"
+"Projects: %{projects}":
+  en: "Projects: %{projects}"
+  zh: "项目：%{projects}"
+"Search projects":
+  en: "Search projects"
+  zh: "搜索项目"
+"Search projects...":
+  en: "Search projects..."
+  zh: "搜索项目..."
+"Search threads":
+  en: "Search threads"
+  zh: "搜索线程"
+"T3 Code home":
+  en: "T3 Code home"
+  zh: "T3 Code 主页"
+"Unpin %{name}":
+  en: "Unpin %{name}"
+  zh: "取消置顶 %{name}"
+"You're currently checked out on another branch.":
+  en: "You're currently checked out on another branch."
+  zh: "你当前签出的分支不同。"
+"Command approval":
+  en: "Command approval"
+  zh: "命令审批"
+"File change approval":
+  en: "File change approval"
+  zh: "文件更改审批"
+"File read approval":
+  en: "File read approval"
+  zh: "文件读取审批"
+"App permission approval":
+  en: "App permission approval"
+  zh: "应用权限审批"
+"More approval options":
+  en: "More approval options"
+  zh: "更多审批选项"
+"Show full message":
+  en: "Show full message"
+  zh: "显示完整消息"
+"Edit from here":
+  en: "Edit from here"
+  zh: "从这里编辑"
+"Fork from this response":
+  en: "Fork from this response"
+  zh: "从此回复分叉"
+"Close image preview":
+  en: "Close image preview"
+  zh: "关闭图片预览"
+"Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.":
+  en: "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once."
+  zh: "每条消息或问题回复的图片总量最多 80 MiB。请使用更小的图片或一次发送更少。"
+"Next media":
+  en: "Next media"
+  zh: "下一个媒体"
+"No matching command.":
+  en: "No matching command."
+  zh: "没有匹配的命令。"
+"No matching files or folders.":
+  en: "No matching files or folders."
+  zh: "没有匹配的文件或文件夹。"
+"No skills found. Try / to browse provider commands.":
+  en: "No skills found. Try / to browse provider commands."
+  zh: "未找到技能。试试用 / 浏览提供方命令。"
+"Previous media":
+  en: "Previous media"
+  zh: "上一个媒体"
+"Prompt is %{excess} character over the %{limit}-character limit. Shorten or split it before sending.":
+  en: "Prompt is %{excess} character over the %{limit}-character limit. Shorten or split it before sending."
+  zh: "提示词超出 %{limit} 字符上限 %{excess} 个字符。请缩短或拆分后再发送。"
+"Prompt is %{excess} characters over the %{limit}-character limit. Shorten or split it before sending.":
+  en: "Prompt is %{excess} characters over the %{limit}-character limit. Shorten or split it before sending."
+  zh: "提示词超出 %{limit} 字符上限 %{excess} 个字符。请缩短或拆分后再发送。"
+"You can attach up to %{count} files per message.":
+  en: "You can attach up to %{count} files per message."
+  zh: "每条消息最多可附加 %{count} 个文件。"
+"%{label} On":
+  en: "%{label} On"
+  zh: "%{label} 开"
+"%{label} Off":
+  en: "%{label} Off"
+  zh: "%{label} 关"
+"Add to favorites":
+  en: "Add to favorites"
+  zh: "加入收藏"
+"Remove from favorites":
+  en: "Remove from favorites"
+  zh: "从收藏中移除"
+"Current worktree":
+  en: "Current worktree"
+  zh: "当前工作树"
+"Run context: %{context}":
+  en: "Run context: %{context}"
+  zh: "运行上下文：%{context}"
+"Choose editor":
+  en: "Choose editor"
+  zh: "选择编辑器"
+"No installed editors found":
+  en: "No installed editors found"
+  zh: "未找到已安装的编辑器"
+"Uncommitted":
+  en: "Uncommitted"
+  zh: "未提交"
+"%{additions} additions, %{deletions} deletions":
+  en: "%{additions} additions, %{deletions} deletions"
+  zh: "新增 %{additions} 行，删除 %{deletions} 行"
+"Manage scheduled tasks":
+  en: "Manage scheduled tasks"
+  zh: "管理定时任务"
+"Pause %{title}":
+  en: "Pause %{title}"
+  zh: "暂停 %{title}"
+"Resume %{title}":
+  en: "Resume %{title}"
+  zh: "恢复 %{title}"
+"Run %{title} now":
+  en: "Run %{title} now"
+  zh: "立即运行 %{title}"
+"%{schedule} · paused":
+  en: "%{schedule} · paused"
+  zh: "%{schedule} · 已暂停"
+"%{schedule} · next %{relative}":
+  en: "%{schedule} · next %{relative}"
+  zh: "%{schedule} · 下次 %{relative}"
+"Choose what to show":
+  en: "Choose what to show"
+  zh: "选择要显示的内容"
+"Context: %{used}% used":
+  en: "Context: %{used}% used"
+  zh: "上下文：已使用 %{used}%"
+"%{usedTokens} tokens used":
+  en: "%{usedTokens} tokens used"
+  zh: "已使用 %{usedTokens} token"
+"Input: %{tokens} tokens, %{cached} cached":
+  en: "Input: %{tokens} tokens, %{cached} cached"
+  zh: "输入：%{tokens} token，%{cached} 已缓存"
+"Input: %{tokens} tokens":
+  en: "Input: %{tokens} tokens"
+  zh: "输入：%{tokens} token"
+"Output: %{tokens} tokens":
+  en: "Output: %{tokens} tokens"
+  zh: "输出：%{tokens} token"
+"%{used} of %{max} tokens":
+  en: "%{used} of %{max} tokens"
+  zh: "共 %{max} 个 token，已用 %{used}"
+"Unavailable":
+  en: "Unavailable"
+  zh: "不可用"
+"1 CPU":
+  en: "1 CPU"
+  zh: "1 个 CPU"
+"%{count} CPUs":
+  en: "%{count} CPUs"
+  zh: "%{count} 个 CPU"
+"%{available} available":
+  en: "%{available} available"
+  zh: "可用 %{available}"
+"(detached HEAD)":
+  en: "(detached HEAD)"
+  zh: "（游离 HEAD）"
+"%{used} of %{total} used, %{free} free":
+  en: "%{used} of %{total} used, %{free} free"
+  zh: "已用 %{used} / %{total}，剩余 %{free}"
+"Edit automation":
+  en: "Edit automation"
+  zh: "编辑自动化"
+"Disk":
+  en: "Disk"
+  zh: "磁盘"
+"Run %{name}":
+  en: "Run %{name}"
+  zh: "运行 %{name}"
+"Context":
+  en: "Context"
+  zh: "上下文"
+"Diff scope: %{scope}":
+  en: "Diff scope: %{scope}"
+  zh: "差异范围：%{scope}"
+"Stacked diff view":
+  en: "Stacked diff view"
+  zh: "堆叠差异视图"
+"Split diff view":
+  en: "Split diff view"
+  zh: "并排差异视图"
+"Refresh diff":
+  en: "Refresh diff"
+  zh: "刷新差异"
+"Refreshing diff":
+  en: "Refreshing diff"
+  zh: "正在刷新差异"
+"Refreshing diff…":
+  en: "Refreshing diff…"
+  zh: "正在刷新差异…"
+"Expand all files":
+  en: "Expand all files"
+  zh: "展开全部文件"
+"Collapse all files":
+  en: "Collapse all files"
+  zh: "折叠全部文件"
+"Show file tree":
+  en: "Show file tree"
+  zh: "显示文件树"
+"Hide file tree":
+  en: "Hide file tree"
+  zh: "隐藏文件树"
+"Enable diff line wrapping":
+  en: "Enable diff line wrapping"
+  zh: "启用差异换行"
+"Disable diff line wrapping":
+  en: "Disable diff line wrapping"
+  zh: "禁用差异换行"
+"Enable line wrapping":
+  en: "Enable line wrapping"
+  zh: "启用换行"
+"Disable line wrapping":
+  en: "Disable line wrapping"
+  zh: "禁用换行"
+"Show whitespace changes":
+  en: "Show whitespace changes"
+  zh: "显示空白变化"
+"Hide test files":
+  en: "Hide test files"
+  zh: "隐藏测试文件"
+"Show test files":
+  en: "Show test files"
+  zh: "显示测试文件"
+"Show %{count} hidden test file":
+  en: "Show %{count} hidden test file"
+  zh: "显示 %{count} 个隐藏的测试文件"
+"Show %{count} hidden test files":
+  en: "Show %{count} hidden test files"
+  zh: "显示 %{count} 个隐藏的测试文件"
+"%{count} test file hidden":
+  en: "%{count} test file hidden"
+  zh: "%{count} 个测试文件已隐藏"
+"%{count} test files hidden":
+  en: "%{count} test files hidden"
+  zh: "%{count} 个测试文件已隐藏"
+"Expand %{path}":
+  en: "Expand %{path}"
+  zh: "展开 %{path}"
+"Collapse %{path}":
+  en: "Collapse %{path}"
+  zh: "折叠 %{path}"
+"Expand diff":
+  en: "Expand diff"
+  zh: "展开差异"
+"Collapse diff":
+  en: "Collapse diff"
+  zh: "折叠差异"
+"Copy file path":
+  en: "Copy file path"
+  zh: "复制文件路径"
+"Loading changes...":
+  en: "Loading changes..."
+  zh: "正在加载变更..."
+"No net changes in this selection.":
+  en: "No net changes in this selection."
+  zh: "此选择没有净变更。"
+"No patch available for this selection.":
+  en: "No patch available for this selection."
+  zh: "此选择没有可用补丁。"
+"This preview exceeds the size limit. Changes shown are incomplete. Totals include all changes.":
+  en: "This preview exceeds the size limit. Changes shown are incomplete. Totals include all changes."
+  zh: "此预览超过大小限制。显示的变更不完整。总数包含全部变更。"
+"Copy contents":
+  en: "Copy contents"
+  zh: "复制内容"
+"Latest turn":
+  en: "Latest turn"
+  zh: "最新一轮"
+"Terminal %{number}":
+  en: "Terminal %{number}"
+  zh: "终端 %{number}"
+"Close %{terminal}":
+  en: "Close %{terminal}"
+  zh: "关闭 %{terminal}"
+"Open in system browser":
+  en: "Open in system browser"
+  zh: "在系统浏览器中打开"
+"Cancel annotation":
+  en: "Cancel annotation"
+  zh: "取消标注"
+"Annotate preview":
+  en: "Annotate preview"
+  zh: "标注预览"
+"Cancel annotation (Esc)":
+  en: "Cancel annotation (Esc)"
+  zh: "取消标注 (Esc)"
+"Annotate elements, regions, and drawings":
+  en: "Annotate elements, regions, and drawings"
+  zh: "标注元素、区域和绘图"
+"Dimensions":
+  en: "Dimensions"
+  zh: "尺寸"
+"Browser device preset":
+  en: "Browser device preset"
+  zh: "浏览器设备预设"
+"Viewport width":
+  en: "Viewport width"
+  zh: "视口宽度"
+"Viewport height":
+  en: "Viewport height"
+  zh: "视口高度"
+"Lock viewport aspect ratio":
+  en: "Lock viewport aspect ratio"
+  zh: "锁定视口宽高比"
+"Unlock viewport aspect ratio":
+  en: "Unlock viewport aspect ratio"
+  zh: "解锁视口宽高比"
+"Lock aspect ratio":
+  en: "Lock aspect ratio"
+  zh: "锁定宽高比"
+"Unlock aspect ratio":
+  en: "Unlock aspect ratio"
+  zh: "解锁宽高比"
+"Rotate viewport":
+  en: "Rotate viewport"
+  zh: "旋转视口"
+"Close device toolbar":
+  en: "Close device toolbar"
+  zh: "关闭设备工具栏"
+"Clear cookies":
+  en: "Clear cookies"
+  zh: "清除 Cookie"
+"Clear cache":
+  en: "Clear cache"
+  zh: "清除缓存"
+"Listening":
+  en: "Listening"
+  zh: "正在监听"
+"Open preview in right panel":
+  en: "Open preview in right panel"
+  zh: "在右侧面板中打开预览"
+"Close floating preview":
+  en: "Close floating preview"
+  zh: "关闭浮动预览"
+"Signed in.":
+  en: "Signed in."
+  zh: "已登录。"
+"Signed in as":
+  en: "Signed in as"
+  zh: "已登录为"
+"Toggle account email visibility":
+  en: "Toggle account email visibility"
+  zh: "切换账号邮箱可见性"
+"Click to reveal email":
+  en: "Click to reveal email"
+  zh: "点击显示邮箱"
+"Click to hide email":
+  en: "Click to hide email"
+  zh: "点击隐藏邮箱"
+"Connect on %{environment} to load models.":
+  en: "Connect on %{environment} to load models."
+  zh: "在 %{environment} 上连接以加载模型。"
+"Sign in on %{environment}.":
+  en: "Sign in on %{environment}."
+  zh: "在 %{environment} 上登录。"
+"Sign out":
+  en: "Sign out"
+  zh: "登出"
+"Change account":
+  en: "Change account"
+  zh: "切换账号"
+"Cancel sign-in":
+  en: "Cancel sign-in"
+  zh: "取消登录"
+"Provider sign-in failed. Try again.":
+  en: "Provider sign-in failed. Try again."
+  zh: "提供商登录失败。请重试。"
+"Sign out of %{provider} on %{environment}? This stops running threads that share this sign-in. Thread history is kept.":
+  en: "Sign out of %{provider} on %{environment}? This stops running threads that share this sign-in. Thread history is kept."
+  zh: "要从 %{environment} 上的 %{provider} 登出吗？这会停止共享此登录的运行中线程。线程历史将保留。"
+"No in-app sign-in advertised. Follow the provider's docs to finish setup.":
+  en: "No in-app sign-in advertised. Follow the provider's docs to finish setup."
+  zh: "此提供商未提供应用内登录。请按其文档完成设置。"
+"Limited support":
+  en: "Limited support"
+  zh: "有限支持"
+"Unsupported version":
+  en: "Unsupported version"
+  zh: "不支持的版本"
+"Known broken version":
+  en: "Known broken version"
+  zh: "已知损坏版本"
+"Use %{version} for full support.":
+  en: "Use %{version} for full support."
+  zh: "使用 %{version} 以获得完整支持。"
+"Update for full support.":
+  en: "Update for full support."
+  zh: "更新以获得完整支持。"
+"via %{via}":
+  en: "via %{via}"
+  zh: "经由 %{via}"
+"%{via} links to %{target} at full access, so it gets the pairing code. No code to paste.":
+  en: "%{via} links to %{target} at full access, so it gets the pairing code. No code to paste."
+  zh: "%{via} 以完全访问权限链接到 %{target}，因此由它获取配对码。无需粘贴代码。"
+"Already linked. Linking again renews it with the access you pick.":
+  en: "Already linked. Linking again renews it with the access you pick."
+  zh: "已链接。再次链接将按所选权限续期。"
+"%{target} cannot link back: Linked environments is off there.":
+  en: "%{target} cannot link back: Linked environments is off there."
+  zh: "%{target} 无法反向链接：那里的已链接环境已关闭。"
+"%{target} cannot link back: your session there cannot create links.":
+  en: "%{target} cannot link back: your session there cannot create links."
+  zh: "%{target} 无法反向链接：你在那里的会话无权创建链接。"
+"%{target} cannot link back: your session on %{source} cannot create pairing codes.":
+  en: "%{target} cannot link back: your session on %{source} cannot create pairing codes."
+  zh: "%{target} 无法反向链接：你在 %{source} 上的会话无法创建配对码。"
+"%{target} cannot link back: this app has no address for %{source} it can reach.":
+  en: "%{target} cannot link back: this app has no address for %{source} it can reach."
+  zh: "%{target} 无法反向链接：此应用没有可达 %{source} 的地址。"
+"%{name} is connected and lists %{count} model. Switch any of these to it, or keep what they use now.":
+  en: "%{name} is connected and lists %{count} model. Switch any of these to it, or keep what they use now."
+  zh: "%{name} 已连接并列出 %{count} 个模型。切换任意项到它，或保持现状。"
+"%{name} is connected and lists %{count} models. Switch any of these to it, or keep what they use now.":
+  en: "%{name} is connected and lists %{count} models. Switch any of these to it, or keep what they use now."
+  zh: "%{name} 已连接并列出 %{count} 个模型。切换任意项到它，或保持现状。"
+"Thread titles and other generated text":
+  en: "Thread titles and other generated text"
+  zh: "线程标题与其他生成文本"
+"Commit messages, pull requests, and branch names":
+  en: "Commit messages, pull requests, and branch names"
+  zh: "提交消息、拉取请求与分支名"
+"Voice transcript cleanup":
+  en: "Voice transcript cleanup"
+  zh: "语音转写清理"
+"Follows the text generation model":
+  en: "Follows the text generation model"
+  zh: "跟随文本生成模型"
+"%{model} answered. It works.":
+  en: "%{model} answered. It works."
+  zh: "%{model} 已回复。可用。"
+"Add hub":
+  en: "Add hub"
+  zh: "添加中心"
+"CLI Proxy":
+  en: "CLI Proxy"
+  zh: "CLI Proxy"
+"HTTP quota source":
+  en: "HTTP quota source"
+  zh: "HTTP 配额源"
+"Hub URL":
+  en: "Hub URL"
+  zh: "中心 URL"
+"Endpoint URL":
+  en: "Endpoint URL"
+  zh: "端点 URL"
+"Management key":
+  en: "Management key"
+  zh: "管理密钥"
+"Bearer token (optional)":
+  en: "Bearer token (optional)"
+  zh: "Bearer 令牌（可选）"
+"Label (optional)":
+  en: "Label (optional)"
+  zh: "标签（可选）"
+"Defaults to the hub's host name":
+  en: "Defaults to the hub's host name"
+  zh: "默认为中心主机名"
+"The saved connection and its credentials are removed from this environment.":
+  en: "The saved connection and its credentials are removed from this environment."
+  zh: "已保存的连接及其凭据将从此环境中移除。"
+"Could not read usage from this source.":
+  en: "Could not read usage from this source."
+  zh: "无法读取此源的用量。"
+"reset credits available":
+  en: "reset credits available"
+  zh: "重置额度可用"
+"Recent Threads":
+  en: "Recent Threads"
+  zh: "最近线程"
+"In messages":
+  en: "In messages"
+  zh: "消息中"
+"Search commands, projects, and threads...":
+  en: "Search commands, projects, and threads..."
+  zh: "搜索命令、项目和线程..."
+"No matching commands, projects, or threads.":
+  en: "No matching commands, projects, or threads."
+  zh: "没有匹配的命令、项目或线程。"
+"Right Panel: Toggle":
+  en: "Right Panel: Toggle"
+  zh: "右侧面板：切换"
+"Right Panel: New":
+  en: "Right Panel: New"
+  zh: "右侧面板：新建"
+"Thread Panel: Toggle":
+  en: "Thread Panel: Toggle"
+  zh: "线程面板：切换"
+"Editor: Open Favorite":
+  en: "Editor: Open Favorite"
+  zh: "编辑器：打开收藏"
+"Appearance: Cycle":
+  en: "Appearance: Cycle"
+  zh: "外观：循环切换"
+"Chat: New":
+  en: "Chat: New"
+  zh: "聊天：新建"
+"Thread: Previous":
+  en: "Thread: Previous"
+  zh: "线程：上一个"
+"Thread: Next":
+  en: "Thread: Next"
+  zh: "线程：下一个"
+"Thread: Settle":
+  en: "Thread: Settle"
+  zh: "线程：安顿"
+"Thread: Pin":
+  en: "Thread: Pin"
+  zh: "线程：置顶"
+"Thread: Undo":
+  en: "Thread: Undo"
+  zh: "线程：撤销"
+"Model Picker: Previous Provider":
+  en: "Model Picker: Previous Provider"
+  zh: "模型选择器：上一个提供方"
+"Model Picker: Next Provider":
+  en: "Model Picker: Next Provider"
+  zh: "模型选择器：下一个提供方"
+"Close terminal \"%{label}\"?":
+  en: "Close terminal \"%{label}\"?"
+  zh: "关闭终端“%{label}”？"
+"Delete thread \"%{title}\"?":
+  en: "Delete thread \"%{title}\"?"
+  zh: "删除线程“%{title}”？"
+"Unpin thread \"%{title}\"?":
+  en: "Unpin thread \"%{title}\"?"
+  zh: "取消置顶线程“%{title}”？"
+"Archive thread \"%{title}\"?":
+  en: "Archive thread \"%{title}\"?"
+  zh: "归档线程“%{title}”？"

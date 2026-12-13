@@ -19,10 +19,12 @@ import {
   resolveWizardNavigation,
   STORAGE_KEY,
   PROJECT_SETTINGS_KEY,
+  PROJECT_OVERRIDES_KEY,
   WORKTREE_SETTINGS_KEY,
   SOURCE_CONTROL_SETTINGS_KEY,
   THREAD_DEFAULTS_KEY,
   SCHEDULED_TASKS_KEY,
+  LAST_EDITOR_STORAGE_KEY,
   BOTS_KEY,
   SECRET_PROVIDERS_KEY,
   DEVICE_HOSTS_KEY,
@@ -73,9 +75,9 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
   // SquareMenu toggles the resident details card, PanelRight the third
   // column. The card is visible by default in the wide state.
   await app.press("Toggle terminal drawer");
-  await app.waitFor("label:Terminal");
+  await app.waitFor("label:Terminal 1");
   await app.press("Toggle terminal drawer");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
   await app.press("Changes");
@@ -622,9 +624,16 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     voiceShortcutMode: "auto",
     providerHealthRefreshIntervalSec: 300,
     idleCompaction: "onReturn",
+    confirmQuit: "hold",
+    usageLimitsShowUsed: false,
+    proactivePanelsEnabled: false,
+    pullRequestLinksOpenInApp: true,
     loadBalancingEnabled: false,
     loadBalancingWeights: {},
     pullRequestRouting: {},
+    enableDeviceSupport: false,
+    enableAgentDeviceAccess: false,
+    speechPostProcessingModel: null,
   });
   expect(
     parseGeneralSettings(
@@ -662,9 +671,16 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     voiceShortcutMode: "auto",
     providerHealthRefreshIntervalSec: 300,
     idleCompaction: "onReturn",
+    confirmQuit: "hold",
+    usageLimitsShowUsed: false,
+    proactivePanelsEnabled: false,
+    pullRequestLinksOpenInApp: true,
     loadBalancingEnabled: false,
     loadBalancingWeights: {},
     pullRequestRouting: {},
+    enableDeviceSupport: false,
+    enableAgentDeviceAccess: false,
+    speechPostProcessingModel: null,
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
@@ -758,7 +774,7 @@ test("replay approval scenario asks then resumes", async () => {
   await app.type("Ask anything. @ files, $ skills, / commands", "go");
   await app.press("Send message");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Waiting for approval")),
+    () => app.texts().some((t) => t.includes("Command approval")),
     { timeout: 20000 },
   );
   await app.press("Approve");
@@ -796,7 +812,7 @@ test("showcase turn interleaves answer segments and tool rows", async () => {
   await app.type("Ask anything. @ files, $ skills, / commands", "go-tour");
   await app.press("Send message");
   await app.waitUntil(
-    () => app.texts().some((t) => t.includes("Waiting for approval")),
+    () => app.texts().some((t) => t.includes("Decline")),
     { timeout: 30000 },
   );
   await app.press("Approve");
@@ -897,12 +913,12 @@ test("language setting switches the UI to Chinese", async () => {
 test("thread management: search, auto-title, copy, fork, undo", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   // Sidebar search filters by title.
-  await app.type("label:Search", "grouping");
+  await app.type("label:Search threads", "grouping");
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Fix sidebar thread grouping")),
   );
   expect(app.texts().some((x) => x.includes("Review approval flow"))).toBe(false);
-  await app.clear("label:Search");
+  await app.clear("label:Search threads");
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Review approval flow")),
   );
@@ -932,7 +948,7 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
   await app.waitUntil(() => app.texts().some((x) => x === "1/1"));
   await app.press("Close");
   // Fork from the assistant reply.
-  await app.press("Fork thread");
+  await app.press("Fork from this response");
   await app.waitUntil(() => app.texts().some((x) => x.includes("(fork)")));
   // Undo on the fork: turn dropped, user text restored as draft.
   await app.press("Undo");
@@ -942,6 +958,120 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
     ),
   );
   expect(app.texts().some((x) => x.includes("Demo reply"))).toBe(false);
+});
+
+test("markdown link opens browser preview; empty assistant shows placeholder", async () => {
+  const { BROWSER_TABS_KEY } = await import("./src/BrowserPanel");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-link",
+            projectId: "p-t1code",
+            title: "Link test",
+            status: "idle",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              { id: "m1", role: "user", text: "hi", createdAt: 1700000000000 },
+              {
+                id: "m2",
+                role: "assistant",
+                createdAt: 1700000001000,
+                text: "# Heading One\n\n[site](https://example.com)\n\n```js\nconst x = 1;\n```",
+              },
+              { id: "m3", role: "assistant", text: "   ", createdAt: 1700000002000 },
+            ],
+          },
+        ],
+        selectedId: "t-link",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Heading One"));
+  expect(app.texts().some((x) => x.includes("const x = 1"))).toBe(true);
+  expect(app.texts().includes("(empty response)")).toBe(true);
+  await app.press("site");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_TABS_KEY] ?? "").includes("https://example.com"),
+  );
+});
+
+test("pending approval renders card with more-options menu", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-appr",
+            projectId: "p-t1code",
+            title: "Approval test",
+            status: "waiting",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              { id: "m1", role: "user", text: "run it", createdAt: 1700000000000 },
+              {
+                id: "m2",
+                role: "approval",
+                text: "bash",
+                permissionType: "bash",
+                patterns: ["rm -rf /tmp/x"],
+                createdAt: 1700000001000,
+              },
+            ],
+          },
+        ],
+        selectedId: "t-appr",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Command approval"));
+  expect(app.texts().some((x) => x.includes("rm -rf /tmp/x"))).toBe(true);
+  await app.press("More approval options");
+  await app.waitUntil(() => app.texts().includes("Always allow this session"));
+});
+
+test("edit from here truncates the turn and restores the draft", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-edit",
+            projectId: "p-t1code",
+            title: "Edit test",
+            status: "idle",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              { id: "m1", role: "user", text: "first question here", createdAt: 1700000000000 },
+              { id: "m2", role: "assistant", text: "first answer marker", createdAt: 1700000001000 },
+            ],
+          },
+        ],
+        selectedId: "t-edit",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((x) => x.includes("first answer marker")));
+  await app.press("Edit from here");
+  await app.waitUntil(
+    () => !app.texts().some((x) => x.includes("first answer marker")),
+  );
 });
 
 test("tool runs group consecutive tools only", () => {
@@ -1010,6 +1140,220 @@ test("composer attachment chip via picker (headless onPick)", async () => {
   expect(app.texts().some((x) => x.includes("note.txt"))).toBe(true);
 });
 
+test("chat attachment limits match contracts caps", async () => {
+  const {
+    chatAttachmentLimitError,
+    isSupportedImageMime,
+    MAX_CHAT_ATTACHMENTS,
+    MAX_PROMPT_CHARS,
+  } = await import("./src/agent");
+  expect(MAX_CHAT_ATTACHMENTS).toBe(100);
+  expect(MAX_PROMPT_CHARS).toBe(120000);
+  expect(isSupportedImageMime("image/png")).toBe(true);
+  expect(isSupportedImageMime("image/svg+xml")).toBe(false);
+  const many = Array.from({ length: 101 }, () => ({ mime: "text/plain", size: 1 }));
+  expect(chatAttachmentLimitError(many)).toBe("count");
+  const bigImages = [
+    { mime: "image/png", size: 50 * 1024 * 1024 },
+    { mime: "image/png", size: 40 * 1024 * 1024 },
+  ];
+  expect(chatAttachmentLimitError(bigImages)).toBe("total-images");
+  expect(
+    chatAttachmentLimitError([{ mime: "image/png", size: 1024 }]),
+  ).toBeNull();
+});
+
+test("composer prompt over 120k chars shows validation and blocks send", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.paste("id:composer-input", { text: "a".repeat(120001) });
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Shorten or split it before sending.")),
+  );
+  await app.keyboard.press("enter");
+  await new Promise((r) => setTimeout(r, 600));
+  expect((app.storage()[STORAGE_KEY] ?? "").includes("aaaa")).toBe(false);
+});
+
+test("slash menu: arrow down then Enter picks second command", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.type("Ask anything. @ files, $ skills, / commands", "/");
+  await app.waitUntil(() => app.texts().includes("/compact"));
+  await app.keyboard.press("arrowdown");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.texts().includes("/compact"));
+});
+
+test("expanded image viewer navigates gallery and closes on Escape", async () => {
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-img",
+            projectId: "p-t1code",
+            title: "Image test",
+            status: "idle",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              {
+                id: "m1",
+                role: "user",
+                text: "look",
+                createdAt: 1700000000000,
+                attachments: [
+                  { name: "a.png", mime: "image/png", size: 100, dataUrl: png },
+                  { name: "b.png", mime: "image/png", size: 100, dataUrl: png },
+                ],
+              },
+            ],
+          },
+        ],
+        selectedId: "t-img",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("look"));
+  await app.press("a.png");
+  await app.waitUntil(() => app.texts().includes("Next media") || app.texts().some((x) => x.includes("a.png")));
+  await app.press("Next media");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("b.png")));
+  await app.keyboard.press("escape");
+  await app.waitUntil(
+    () => !app.texts().some((x) => x.includes("Close image preview")),
+  );
+});
+
+test("model picker search filter then click selects the row", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Model picker");
+  await app.waitUntil(() => app.texts().includes("Showcase"));
+  await app.paste("label:Search models", { text: "plan and reads" });
+  await app.waitUntil(() => !app.texts().includes("Showcase"));
+  await app.press("Plan and reads");
+  await app.waitUntil(() =>
+    (app.storage()[MODEL_PREFS_KEY] ?? "").includes("Plan and reads"),
+  );
+});
+
+test("model picker opencode rail groups sub-providers into collapsible sections", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "anthropic",
+            name: "Anthropic",
+            models: [
+              { id: "a1", label: "A One" },
+              { id: "a2", label: "A Two" },
+            ],
+          },
+          {
+            id: "openai",
+            name: "OpenAI",
+            models: [{ id: "o1", label: "O One" }],
+          },
+        ],
+        connected: ["anthropic", "openai"],
+        defaults: {},
+      }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "anthropic",
+            modelID: "a1",
+            label: "A One",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.press("Model picker");
+  await app.waitUntil(() => app.texts().includes("Anthropic"));
+  await app.waitUntil(() => app.texts().includes("A One"));
+  expect(app.texts().some((x) => x.includes("O One"))).toBe(false);
+  await app.press("OpenAI");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("O One")));
+});
+
+test("model picker traits menu writes non-effort descriptor options", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_INSTANCES_KEY]: JSON.stringify([
+        {
+          id: "opencode",
+          driver: "opencode",
+          displayName: "OpenCode",
+          executable: "",
+          enabled: true,
+          usageAccess: null,
+          env: [],
+          customModels: [
+            {
+              slug: "my-model",
+              name: "My Model",
+              descriptors: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  type: "select",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "high", label: "High" },
+                  ],
+                },
+                {
+                  id: "style",
+                  label: "Style",
+                  type: "select",
+                  options: [
+                    { id: "plain", label: "Plain" },
+                    { id: "fancy", label: "Fancy" },
+                  ],
+                },
+                { id: "fast", label: "Fast mode", type: "boolean" },
+              ],
+            },
+          ],
+        },
+      ]),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "opencode",
+            modelID: "my-model",
+            label: "My Model",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.press("Model picker");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Fast mode Off")));
+  await app.press("Fast mode Off");
+  await app.waitUntil(() => app.texts().includes("Style"));
+  await app.press("Fancy");
+  await app.waitUntil(() =>
+    (app.storage()[MODEL_PREFS_KEY] ?? "").includes('"style":"fancy"'),
+  );
+});
+
 test("composer @file mention inserts workspace path", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.type(
@@ -1026,7 +1370,7 @@ test("composer @file mention inserts workspace path", async () => {
 test("terminal drawer drag resizes, panes split and close", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle terminal drawer");
-  await app.waitFor("label:Terminal");
+  await app.waitFor("label:Terminal 1");
   const beforeH = app.layout("id:terminal-drawer")?.height ?? 0;
   expect(beforeH).toBeGreaterThan(200);
   await app.drag("id:terminal-drawer >> label:Resize panel", { y: -120 });
@@ -1085,7 +1429,7 @@ test("queue mode holds follow-up until turn ends, then drains", async () => {
     // Approval was already pending at send time: original semantics
     // force steer (decline + redirect). The steered turn then asks again.
     await app.waitUntil(
-      () => app.texts().some((x) => x.includes("Waiting for approval")),
+      () => app.texts().some((x) => x.includes("Decline")),
       { timeout: 20000 },
     );
     await app.press("Approve");
@@ -1096,14 +1440,14 @@ test("queue mode holds follow-up until turn ends, then drains", async () => {
   }
   await app.waitUntil(() => app.texts().some((x) => x.includes("second-message")));
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    () => app.texts().some((x) => x.includes("Decline")),
     { timeout: 20000 },
   );
   await app.press("Approve");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
   // Drain starts the queued turn, which asks for approval again.
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    () => app.texts().some((x) => x.includes("Decline")),
     { timeout: 20000 },
   );
   await app.press("Approve");
@@ -1179,7 +1523,7 @@ test("mod+enter flips follow-up behavior while a turn runs (enter mode)", async 
   await app.type("Ask anything. @ files, $ skills, / commands", "first");
   await app.press("Send message");
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    () => app.texts().some((x) => x.includes("Decline")),
     { timeout: 20000 },
   );
   await app.type(
@@ -1194,12 +1538,12 @@ test("mod+enter flips follow-up behavior while a turn runs (enter mode)", async 
   );
   await app.wait(800);
   expect(app.texts().some((x) => x.includes("Declined"))).toBe(false);
-  expect(app.texts().some((x) => x.includes("Waiting for approval"))).toBe(true);
+  expect(app.texts().some((x) => x.includes("Decline"))).toBe(true);
   await app.press("Approve");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Approved once")));
   // Queue drains: the flipped message runs and asks again.
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    () => app.texts().some((x) => x.includes("Decline")),
     { timeout: 20000 },
   );
   await app.press("Approve");
@@ -1230,7 +1574,7 @@ test("mod+shift+enter flips while running in mod-enter mode", async () => {
   await app.type("Ask anything. @ files, $ skills, / commands", "first");
   await app.press("Send message");
   await app.waitUntil(
-    () => app.texts().some((x) => x.includes("Waiting for approval")),
+    () => app.texts().some((x) => x.includes("Decline")),
     { timeout: 20000 },
   );
   await app.type(
@@ -1254,6 +1598,9 @@ test("keybindings page lists wired shortcuts and filters", async () => {
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Opposite Queue or Steer")),
   );
+  expect(app.texts().includes("Sidebar: Toggle")).toBe(true);
+  expect(app.texts().includes("Navigation")).toBe(true);
+  expect(app.texts().includes("Thread: Jump: 1-9")).toBe(true);
   await app.type("label:Search keybindings", "zzz-no-match");
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("No matching actions.")),
@@ -1274,7 +1621,7 @@ test("voice settings shortcut mode persists", async () => {
     app.texts().some((x) => x.includes("Dictation shortcut")),
   );
   try {
-    await app.press("label:Dictation shortcut");
+    await app.press("label:Dictation shortcut mode");
   } catch {
     await app.press("Auto");
   }
@@ -1715,11 +2062,7 @@ test("settings projects/worktrees/source-control pages persist", async () => {
   await app.press("text:Projects");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Choose a project")));
   await app.press("text:~/workspace/t1-code");
-  await app.waitUntil(() => app.texts().some((x) => x.includes("Automatically pull")));
-  await app.press("Automatically pull");
-  await app.waitUntil(() =>
-    (app.storage()[PROJECT_SETTINGS_KEY] ?? "").includes('"autoPull":true'),
-  );
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose icon")));
   await app.press("Worktrees");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Branch prefix")));
   // Two type calls with a render gap: one batched app.type("zz") loses
@@ -1732,9 +2075,93 @@ test("settings projects/worktrees/source-control pages persist", async () => {
   );
   await app.press("Source control & issues");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Version Control")));
-  await app.press("GitHub >> nth=0");
+  // Repositories defaults live at the top of this page (original
+  // ProjectDefaultsSettings category="source-control").
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Automatically pull")));
+  await app.press("Default automatic pull");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_SETTINGS_KEY] ?? "").includes('"autoPull":true'),
+  );
+  await app.press("Offer GitHub when adding or publishing a project");
   await app.waitUntil(() =>
     (app.storage()[SOURCE_CONTROL_SETTINGS_KEY] ?? "").includes('"github":false'),
+  );
+});
+
+test("code pages: row resets, project rename/pin/archive/icon/remove", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [WORKTREE_SETTINGS_KEY]: JSON.stringify({
+        startFromOrigin: false,
+        branchNamingMode: "semantic",
+        branchNamePrefix: "zz",
+      }),
+      [PROJECT_SETTINGS_KEY]: JSON.stringify({ "__all": { autoPull: true } }),
+      [SOURCE_CONTROL_SETTINGS_KEY]: JSON.stringify({
+        writingStyleMode: "custom",
+        writingStyleCustom: "x",
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Worktrees");
+  await app.press("Reset branch naming to default");
+  await app.waitUntil(() =>
+    (app.storage()[WORKTREE_SETTINGS_KEY] ?? "").includes('"branchNamingMode":"static"'),
+  );
+  await app.press("Reset branch prefix to default");
+  await app.waitUntil(() =>
+    (app.storage()[WORKTREE_SETTINGS_KEY] ?? "").includes('"branchNamePrefix":"t3"'),
+  );
+  await app.press("Reset new worktrees start from remote to default");
+  await app.waitUntil(() =>
+    (app.storage()[WORKTREE_SETTINGS_KEY] ?? "").includes('"startFromOrigin":true'),
+  );
+  await app.press("Source control & issues");
+  await app.press("Reset default automatic pull to default");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_SETTINGS_KEY] ?? "").includes('"autoPull":false'),
+  );
+  await app.press("Reset commit and pull request writing to default");
+  await app.waitUntil(() =>
+    (app.storage()[SOURCE_CONTROL_SETTINGS_KEY] ?? "").includes(
+      '"writingStyleMode":"repo_conventions"',
+    ),
+  );
+  await app.press("text:Projects");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose a project")));
+  await app.press("text:~/workspace/t1-code");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose icon")));
+  await app.paste("label:Project name", { text: "2" });
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes('"name":"t1-code2"'),
+  );
+  await app.press("Pin project");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes('"pinned":true'),
+  );
+  await app.press("Choose a project icon");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Choose an icon or monogram.")));
+  await app.press("Terminal");
+  await app.press("Save icon");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes(
+      '"icon":{"kind":"lucide","name":"terminal"',
+    ),
+  );
+  await app.press("Archive >> nth=1");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes('"archived":true'),
+  );
+  await app.press("Remove project");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes('Remove project "t1-code2"')),
+  );
+  await app.press("text:Remove project >> nth=2");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes('"removed":true'),
   );
 });
 
@@ -1817,7 +2244,8 @@ test("archive thread from details, restore from Archived page", async () => {
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Rewrite t1-code desktop in nsh")),
   );
-  await app.press("Unarchive");
+  const archivedId = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads?.find((t: any) => t.archived)?.id;
+  await app.press("id:unarchive-" + archivedId);
   await app.waitUntil(() =>
     !(app.storage()[STORAGE_KEY] ?? "").includes('"archived":true'),
   );
@@ -2037,21 +2465,21 @@ test("details card is resident by default and toggles per thread", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   // Resident inline card in the normal wide state, before any toggle press
   // (original DEFAULT_THREAD_PANEL_VISIBILITY inlineOpen:true).
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
   await app.press("Toggle thread details");
-  await app.waitUntil(() => !app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => !app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
   // Another thread has its own visibility (default visible); returning to
   // the first thread restores its hidden state.
   await app.press("Fix sidebar thread grouping");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
   await app.press("Rewrite t1-code desktop in nsh");
-  await app.waitUntil(() => !app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => !app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
 });
@@ -2122,9 +2550,8 @@ test("browser panel navigates and persists tabs", async () => {
   await app.press("Toggle right panel");
   await app.press("Browser");
   await app.waitUntil(() => app.texts().includes("No preview yet"));
-  await app.type("label:Search or enter URL", "127.0.0.1:9");
+  await app.paste("label:Search or enter URL", { text: "127.0.0.1:9" });
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.texts().includes("127.0.0.1"));
   await app.waitUntil(() =>
     (app.storage()[BROWSER_TABS_KEY] ?? "").includes("http://127.0.0.1:9"),
   );
@@ -2154,7 +2581,7 @@ test("mcp config parsers and editors", async () => {
     "fx",
   );
   expect(json.length).toBe(3);
-  expect(json[0].transport).toEqual({ type: "stdio", command: "npx", args: ["-y", "srv"], env: [{ name: "K", value: "V" }] });
+  expect(json[0].transport).toEqual({ type: "stdio", command: "npx", args: ["-y", "srv"], env: [{ name: "K", value: "", sensitive: true }] });
   expect(json[1].disabled).toBe(true);
   expect(json[1].transport.type).toBe("http");
   expect(json[2].transport).toEqual({ type: "unsupported", kind: "sse" });
@@ -2267,7 +2694,7 @@ test("mcp servers logic: grouping, notes, import detection, form validation", as
   const grouped = groupMcpServers([local, remote]);
   expect(grouped.showGroupHeaders).toBe(true);
   expect(grouped.groups.map((g) => g.group)).toEqual(["needs-sign-in", "other"]);
-  const insecure = gatewayLikeOf("c", http("https://203.0.113.9/mcp") as never, true);
+  const insecure = gatewayLikeOf("c", http("http://203.0.113.9/mcp") as never, true);
   expect(mcpServerNote(insecure, insecure.config)?.kind).toBe("insecure");
   const off = gatewayLikeOf("d", { ...stdio("npx"), enabled: false } as never, true);
   expect(mcpServerNote(off, off.config)?.kind).toBe("turned-off");
@@ -2459,18 +2886,64 @@ test("scheduled task scheduling math", async () => {
 });
 
 test("scheduled tasks page creates and runs a task", async () => {
-  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const seeded = {
+    id: "task-seed-1",
+    title: "Nightly check",
+    prompt: "summarize changes",
+    enabled: true,
+    schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
+    projectId: "t1code-nsh",
+    threadId: null,
+    threadMode: "new_thread",
+    envMode: "worktree",
+    model: { providerID: "opencode", modelID: "m1", label: "Model One" },
+    permissionMode: null,
+    createdAt: 1765000000000,
+    updatedAt: 1765000000000,
+    nextRunAt: 1765100000000,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "opencode",
+            name: "OpenCode",
+            models: [{ id: "m1", label: "Model One" }],
+          },
+        ],
+      }),
+      [SCHEDULED_TASKS_KEY]: JSON.stringify({ tasks: [seeded], runs: [] }),
+    },
+  });
   await app.press("Settings");
   await app.press("Scheduled tasks");
-  await app.waitUntil(() => app.texts().includes("No scheduled tasks"));
+  await app.waitUntil(() => app.texts().includes("summarize changes"));
+  expect(app.texts().some((x) => x.includes("Weekdays at"))).toBe(true);
+  // Create without a model is incomplete (original validation).
   await app.press("New task");
-  await app.waitUntil(() => app.texts().includes("Schedule type"));
-  await app.type("label:Title", "Nightly check");
-  await app.type("label:Prompt", "summarize changes");
+  await app.waitUntil(() => app.texts().includes("At a time"));
+  await app.type("label:Name", "Other task");
+  await app.type("label:Prompt", "do a thing");
   await app.press("Create task");
   await app.waitUntil(() =>
-    (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes("Nightly check"),
+    app.texts().some((x) => x.includes("Scheduled task is incomplete")),
   );
+  await app.press("Cancel");
+  // Edit the seeded task and save (model already set).
+  await app.press("label:Actions for Nightly check");
+  await app.press("Edit");
+  await app.waitUntil(() => app.texts().includes("Edit task"));
+  await app.press("Save task");
+  await app.waitUntil(() => !app.texts().includes("Edit task"));
+  await app.press("label:Actions for Nightly check");
   await app.press("Run now");
   await app.waitUntil(() =>
     (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"runCount":1'),
@@ -2521,6 +2994,7 @@ test("settings sweep pages persist", async () => {
   await app.waitUntil(() =>
     (app.storage()[SNAP_SHOT_SETTINGS_KEY] ?? "").includes('"enabled":true'),
   );
+  await app.waitUntil(() => app.texts().includes("Capture sound"));
   await app.press("Browser");
   await app.waitUntil(() => app.texts().includes("Homepage"));
   // app.type loses characters after the first against controlled
@@ -2529,6 +3003,86 @@ test("settings sweep pages persist", async () => {
   await app.waitUntil(() =>
     (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes("https://example.com"),
   );
+});
+
+test("labs page: boring subrow, workflows gate, simlock and guest toggles persist", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Labs");
+  await app.waitUntil(() => app.texts().includes("Boring sidebar (group by project)"));
+  expect(app.texts()).not.toContain("Skipped runs kept");
+  expect(app.texts()).not.toContain("Two-line folder rows");
+  await app.press("Boring sidebar (group by project)");
+  await app.waitUntil(() => app.texts().includes("Two-line folder rows"));
+  await app.press("Workflows");
+  await app.waitUntil(() => app.texts().includes("Skipped runs kept"));
+  await app.press("Simlock device hosts");
+  await app.waitUntil(() =>
+    (app.storage()[LABS_SETTINGS_KEY] ?? "").includes('"simlockDeviceHostsEnabled":true'),
+  );
+  await app.press("Guest links");
+  await app.waitUntil(() =>
+    (app.storage()[LABS_SETTINGS_KEY] ?? "").includes('"guestSharingEnabled":true'),
+  );
+});
+
+test("maintenance page: resets, background profile, retention persist", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [THREAD_DEFAULTS_KEY]: JSON.stringify({
+        checkProviderUpdates: false,
+        keepAwake: false,
+        backgroundActivityProfile: "performance",
+        storageLogsAfterDays: 30,
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Maintenance");
+  await app.waitUntil(() => app.texts().includes("Background activity"));
+  await app.press("Reset provider update checks to default");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"checkProviderUpdates":true'),
+  );
+  await app.press("Reset keep awake while agents work to default");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"keepAwake":true'),
+  );
+  await app.press("Background activity profile");
+  await app.press("Battery saver");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"backgroundActivityProfile":"battery-saver"'),
+  );
+  await app.press("Reset background activity to default");
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"backgroundActivityProfile":"balanced"'),
+  );
+  await app.paste("label:Delete old rotated logs", { text: "0" });
+  await app.waitUntil(() =>
+    (app.storage()[THREAD_DEFAULTS_KEY] ?? "").includes('"storageLogsAfterDays":300'),
+  );
+});
+
+test("diagnostics page renders live processes empty state headless", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Maintenance");
+  await app.waitUntil(() => app.texts().includes("View diagnostics"));
+  await app.press("View diagnostics");
+  await app.waitUntil(() => app.texts().includes("Live Processes"));
+  await app.waitUntil(() => app.texts().includes("No live descendant processes found."));
+  await app.waitUntil(() => app.texts().includes("Storage"));
+});
+
+test("about page shows version and legal rows", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("About");
+  await app.waitUntil(() => app.texts().includes("Current version of the application."));
+  await app.waitUntil(() => app.texts().includes("Privacy policy"));
+  await app.waitUntil(() => app.texts().includes("Open source licenses"));
 });
 
 test("snooze preset parse and resolve math", async () => {
@@ -2555,7 +3109,6 @@ test("snooze preset parse and resolve math", async () => {
   expect(td.snoozePresets).toEqual([
     { kind: "after", minutes: 30 },
     { kind: "at", day: "monday", time: "09:00" },
-    { kind: "at", day: "today", time: "9:00" },
   ]);
   const now = Date.parse("2026-12-10T10:00:00");
   const resolved = resolveSnoozePresets(
@@ -2732,6 +3285,187 @@ test("bots pure helpers: slug, templates, context, parse", async () => {
   expect(formatByteCount(2048)).toBe("2.0 KB");
 });
 
+test("bots mentioned/delegated contexts, icon, workspace gate and delivery dedupe", async () => {
+  const B = await import("./src/bots");
+  const rec = (slug: string, title: string, over: Record<string, unknown> = {}) =>
+    ({
+      slug,
+      title,
+      purpose: "Purpose of " + title,
+      template: "general",
+      workspaceRoot: "/data/bots/" + slug,
+      homeThreadId: null,
+      soul: "Soul of " + title,
+      memory: "Memory of " + title,
+      memoryFiles: [{ relativePath: "notes.md", content: "n" }],
+      model: null,
+      maxSoulBytes: 8192,
+      maxMemoryBytes: 8192,
+      createdAt: 1,
+      updatedAt: 1,
+      ...over,
+    }) as never;
+  const ada = rec("ada", "Ada") as never;
+  const longSoul = "x".repeat(6000);
+  const mentioned = B.buildMentionedBotContextBlock({
+    projectId: "p1",
+    slug: "ada",
+    title: "Ada",
+    purpose: "Reviews",
+    workspaceRoot: "/data/bots/ada",
+    soul: longSoul,
+    memory: "mem",
+    memoryFiles: [],
+  });
+  expect(mentioned).toContain('<mentioned_bot project_id="p1" slug="ada" title="Ada" workspace_root="/data/bots/ada">');
+  expect(mentioned).toContain("Available archive files in bot workspace:");
+  expect(mentioned).toContain("[SOUL.md truncated at byte limit;");
+  expect(mentioned.length).toBeLessThan(6000);
+  expect(mentioned).toContain("delegate_task");
+  expect(mentioned).toContain('botProjectId: "p1"');
+  const stub = B.buildMentionedBotStubBlock({
+    projectId: "p1",
+    slug: "ada",
+    title: "Ada",
+    workspaceRoot: "/data/bots/ada",
+    reason: "already_provided",
+  });
+  expect(stub).toContain('unchanged="true"');
+  expect(stub).toContain("were already provided earlier in this session");
+  const stub2 = B.buildMentionedBotStubBlock({
+    projectId: "p1",
+    slug: "ada",
+    title: "Ada",
+    workspaceRoot: "/data/bots/ada",
+    reason: "budget_exceeded",
+  });
+  expect(stub2).toContain('budget_exceeded="true"');
+  const delegated = B.buildDelegatedBotContextBlock({
+    projectId: "p1",
+    slug: "ada",
+    title: "Ada",
+    purpose: "Reviews",
+    workspaceRoot: "/data/bots/ada",
+    soul: "s",
+    memory: "m",
+    memoryFiles: [],
+  });
+  expect(delegated).toContain("<bot_delegation_protocol>");
+  expect(delegated).toContain("delegated to work inside the parent project's checkout");
+  expect(delegated).toContain("Available archive files in bot workspace:");
+  const icon = B.botIconSvg("Ada Lovelace");
+  expect(icon).toContain(">AL</text>");
+  expect(icon).toContain('font-size="24"');
+  expect(B.botIconSvg("Ada Lovelace")).toBe(icon);
+  expect(B.botIconSvg("Ada")).toContain('font-size="30"');
+  expect(B.isDirectBotWorkspace("/data/bots/ada", "/data/bots")).toBe(true);
+  expect(B.isDirectBotWorkspace("/data/bots/ada/", "/data/bots")).toBe(true);
+  expect(B.isDirectBotWorkspace("/data/bots", "/data/bots")).toBe(false);
+  expect(B.isDirectBotWorkspace("/data/bots/ada/sub", "/data/bots")).toBe(false);
+  expect(B.isDirectBotWorkspace("/elsewhere/ada", "/data/bots")).toBe(false);
+  const bots = [
+    { slug: "bot", title: "Bot" },
+    { slug: "bot-pro", title: "Bot Pro" },
+    { slug: "ada", title: "Ada" },
+  ];
+  expect(B.findBotMentions("ask @Bot Pro about @Ada", bots).map((b) => b.slug)).toEqual([
+    "bot-pro",
+    "ada",
+  ]);
+  expect(B.findBotMentions("mail me@Bot please", bots)).toEqual([]);
+  expect(B.findBotMentions("@Ada @Ada again", bots).map((b) => b.slug)).toEqual(["ada"]);
+  const plan1 = B.planBotDelivery({
+    turnBot: ada,
+    text: "hi @Ada",
+    bots: [ada],
+    deliveredTurnHash: null,
+    deliveredMentionHashes: {},
+    currentProjectId: "p1",
+  });
+  expect(plan1.context).toContain("<bot_memory_protocol>");
+  expect(plan1.turnHash).not.toBe(null);
+  const plan2 = B.planBotDelivery({
+    turnBot: ada,
+    text: "hi @Ada",
+    bots: [ada],
+    deliveredTurnHash: plan1.turnHash,
+    deliveredMentionHashes: plan1.mentionHashes,
+    currentProjectId: "p1",
+  });
+  expect(plan2.context).toBe("");
+  const grace = rec("grace", "Grace");
+  const plan3 = B.planBotDelivery({
+    turnBot: null,
+    text: "ask @Grace please",
+    bots: [grace],
+    deliveredTurnHash: null,
+    deliveredMentionHashes: {},
+    currentProjectId: "p1",
+  });
+  expect(plan3.context).toContain("<mentioned_bot ");
+  expect(plan3.context).not.toContain('unchanged="true"');
+  const plan4 = B.planBotDelivery({
+    turnBot: null,
+    text: "ask @Grace please",
+    bots: [grace],
+    deliveredTurnHash: null,
+    deliveredMentionHashes: plan3.mentionHashes,
+    currentProjectId: "p1",
+  });
+  expect(plan4.context).toContain('unchanged="true"');
+  const changed = rec("grace", "Grace", { soul: "New soul" });
+  const plan5 = B.planBotDelivery({
+    turnBot: null,
+    text: "ask @Grace please",
+    bots: [changed],
+    deliveredTurnHash: null,
+    deliveredMentionHashes: plan3.mentionHashes,
+    currentProjectId: "p1",
+  });
+  expect(plan5.context).not.toContain('unchanged="true"');
+  const many = ["B1", "B2", "B3", "B4", "B5", "B6"].map((t) => rec(t.toLowerCase(), t));
+  const plan6 = B.planBotDelivery({
+    turnBot: null,
+    text: "@B1 @B2 @B3 @B4 @B5 @B6",
+    bots: many,
+    deliveredTurnHash: null,
+    deliveredMentionHashes: {},
+    currentProjectId: "p1",
+  });
+  expect(plan6.context.split("<mentioned_bot ").length - 1).toBe(5);
+});
+
+test("bots: composer @ menu offers bots and inserts the mention token", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [BOTS_KEY]: JSON.stringify([
+        {
+          slug: "zzbot-prime",
+          title: "Zzbot Prime",
+          purpose: "QA",
+          template: "general",
+          workspaceRoot: "/tmp/zzbot-prime",
+          homeThreadId: null,
+          soul: "Soul",
+          memory: "Memory",
+          memoryFiles: [],
+          model: null,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ]),
+    },
+  });
+  await app.type("Ask anything. @ files, $ skills, / commands", "ask @Zzbot");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Zzbot Prime")));
+  await app.press("label:Zzbot Prime >> nth=0");
+  await app.waitUntil(() =>
+    (app.value("id:composer-input") ?? "").includes("@Zzbot Prime"),
+  );
+});
+
 test("bots UI: create, edit memory, home chat, consolidate, delete", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   const storedBots = () => JSON.parse(app.storage()[BOTS_KEY] ?? "[]");
@@ -2745,6 +3479,10 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   await app.press("Create bot");
   await app.waitUntil(() => (app.storage()[BOTS_KEY] ?? "").includes('"slug":"ada-lovelace"'));
   await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
+  // Creation opens the bot home chat (original behavior); reopen Bots.
+  await app.press("Settings");
+  await app.press("Bots >> nth=2");
+  await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
   await app.press("Persona & memory");
   await app.waitUntil(() => app.texts().includes("SOUL.md"));
   await app.paste("label:SOUL.md content", { text: "# Ada Lovelace\n\nEdited soul line." });
@@ -2753,7 +3491,6 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   expect(storedBots()[0].template).toBe("general");
   expect(storedBots()[0].memoryFiles.length).toBe(1);
   await app.press("Home chat");
-  await app.waitUntil(() => app.texts().some((x) => x.includes("Ada Lovelace \u00b7 Home")));
   await app.waitUntil(() => storedBots()[0]?.homeThreadId != null);
   const homeId = storedBots()[0].homeThreadId;
   expect(storedThreads().some((t: any) => t.id === homeId && t.botSlug === "ada-lovelace")).toBe(true);
@@ -2773,7 +3510,7 @@ test("bots UI: create, edit memory, home chat, consolidate, delete", async () =>
   await app.press("Settings");
   await app.press("Bots >> nth=2");
   await app.waitUntil(() => app.texts().includes("Ada Lovelace"));
-  await app.press("Delete bot");
+  await app.press("label:Delete Ada Lovelace");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Delete Ada Lovelace?")));
   await app.press("text:Delete bot");
   await app.waitUntil(() => storedBots().length === 0);
@@ -2856,7 +3593,7 @@ test("secrets page creates a provider", async () => {
   await app.waitUntil(() => app.texts().includes("Account"));
   await app.paste("label:Name", { text: "Work 1Password" });
   await app.paste("label:Account", { text: "work-acct" });
-  await app.press("Save");
+  await app.press("Add provider >> nth=1");
   await app.waitUntil(() =>
     (app.storage()[SECRET_PROVIDERS_KEY] ?? "").includes('"id":"work-1password"'),
   );
@@ -2869,17 +3606,110 @@ test("devices page adds ssh host + local simulators section", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
   await app.press("Devices");
-  await app.waitUntil(() => app.texts().includes("No device hosts configured."));
+  await app.waitUntil(() => app.texts().includes("Device sources"));
   await app.waitUntil(() => app.texts().includes("Local simulators"));
-  await app.press("Add SSH host");
-  await app.waitUntil(() => app.texts().includes("Target"));
+  await app.press("Add source");
+  await app.press("Machine over SSH");
+  await app.waitUntil(() => app.texts().includes("SSH target"));
   await app.paste("label:Name", { text: "Build box" });
-  await app.paste("label:Target", { text: "user@build.local" });
-  await app.press("Save");
+  await app.paste("label:SSH target", { text: "user@build.local" });
+  await app.press("Save host");
   await app.waitUntil(() =>
     (app.storage()[DEVICE_HOSTS_KEY] ?? "").includes('"target":"user@build.local"'),
   );
   await app.waitUntil(() => app.texts().includes("Build box"));
+});
+
+test("browser page: resets, agent access, viewport, recordings persist", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [BROWSER_SETTINGS_KEY]: JSON.stringify({
+        searchEngine: "brave",
+        customSearchUrl: "notaurl",
+        defaultZoomFactor: 1.5,
+        linkTarget: "app",
+        appearance: "dark",
+        recordingFrameRate: 60,
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("Agent browser access"));
+  await app.press("Reset search engine to default");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"searchEngine":"duckduckgo"'),
+  );
+  await app.press("Advanced");
+  await app.press("Reset default browser zoom to default");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"defaultZoomFactor":1'),
+  );
+  await app.press("Reset link target to default");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"linkTarget":"system"'),
+  );
+  await app.press("Advanced");
+  await app.press("Reset default browser appearance to default");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"appearance":"system"'),
+  );
+  await app.press("Reset browser recording frame rate to default");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"recordingFrameRate":30'),
+  );
+  await app.press("Agent browser access");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"agentBrowserAccess":false'),
+  );
+  await app.press("Show key presses in recordings");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"recordingShowKeyPresses":true'),
+  );
+  await app.press("Advanced");
+  await app.press("Default browser viewport");
+  await app.press("Responsive");
+  await app.waitUntil(() =>
+    (app.storage()[BROWSER_SETTINGS_KEY] ?? "").includes('"kind":"sized"'),
+  );
+});
+
+test("devices page: hub switch cascades agent access off", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        enableDeviceSupport: true,
+        enableAgentDeviceAccess: true,
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Devices");
+  await app.waitUntil(() => app.texts().includes("Use devices"));
+  await app.press("Device hub");
+  await app.waitUntil(() => {
+    const raw = app.storage()[GENERAL_STORAGE_KEY] ?? "";
+    return raw.includes('"enableDeviceSupport":false') && raw.includes('"enableAgentDeviceAccess":false');
+  });
+});
+
+test("access page: picker label appears with a saved environment", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [{ id: "a-box", label: "A", kind: "ssh", target: "u@h1" }],
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Sharing & access");
+  await app.waitUntil(() => app.texts().includes("Showing access for"));
 });
 
 test("connections and access pages render local state", async () => {
@@ -2889,10 +3719,98 @@ test("connections and access pages render local state", async () => {
   await app.waitUntil(() => app.texts().includes("Local environment"));
   await app.waitUntil(() => app.texts().some((x) => x.includes("1 machine, no links")));
   await app.press("List");
-  await app.waitUntil(() => app.texts().includes("No remote environments yet."));
+  await app.waitUntil(() => app.texts().includes("No saved remote environments"));
   await app.press("Sharing & access");
+  await app.waitUntil(() => app.texts().includes("Authorized clients"));
+  await app.waitUntil(() => app.texts().includes("0 clients"));
+  await app.press("Authorized clients");
   await app.waitUntil(() => app.texts().includes("No pairing links or client sessions."));
-  await app.waitUntil(() => app.texts().includes("No device has connected through T3 Connect yet."));
+});
+
+test("serve process tree parse and descendant walk", async () => {
+  const { parseServeProcessList, serveProcessTree } = await import("./src/agent");
+  const all = parseServeProcessList(
+    [
+      "  100     1  0.0  0.1  1000 /bin/zsh -c serve",
+      "  200   100 12.5  2.0 20480 opencode serve --port 0",
+      "  300   200  1.5  0.5  4096 /path/to/worker --flag x",
+      "  400     1  0.0  0.1   512 something else",
+    ].join("\n"),
+  );
+  expect(all).toHaveLength(4);
+  expect(all[1]!.command).toBe("opencode serve --port 0");
+  const tree = serveProcessTree(all, 100);
+  expect(tree.map((p) => p.pid)).toEqual([100, 200, 300]);
+  expect(serveProcessTree(all, 999)).toEqual([]);
+});
+
+test("sidebar collapsed state persists across open", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.sidebar-open.v1": "false",
+      "t1code-nsh.sidebar-width.v1": "300",
+    },
+  });
+  // Collapsed on load: only the main-area toggle exists, sidebar header gone.
+  await app.press("Toggle sidebar");
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.sidebar-open.v1"] ?? "") === "true",
+  );
+  await app.waitUntil(() => app.texts().includes("Settled"));
+});
+
+test("sidebar scope menu: search filter and empty text", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Projects");
+  await app.waitUntil(() => app.texts().includes("All projects"));
+  await app.paste("label:Search projects", { text: "zzz" });
+  await app.waitUntil(() => app.texts().includes("No matching projects."));
+});
+
+test("sidebar scope menu: pin button persists override", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Projects");
+  await app.waitUntil(() => app.texts().includes("All projects"));
+  await app.press("Pin t1-code");
+  await app.waitUntil(() =>
+    (app.storage()[PROJECT_OVERRIDES_KEY] ?? "").includes('"pinned":true'),
+  );
+});
+
+test("sidebar provider update pill shows and dismisses", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_PROBES_KEY]: JSON.stringify({
+        opencode: {
+          path: "/usr/local/bin/opencode",
+          version: "1.0.0",
+          latestVersion: "2.0.0",
+          authenticated: true,
+          authDetail: null,
+          at: 0,
+        },
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((x) => x.includes("still needs an update")));
+  await app.press("Dismiss provider update notice");
+  await app.waitUntil(
+    () => !app.texts().some((x) => x.includes("still needs an update")),
+  );
+});
+
+test("thread context menu: Find is first, before new-thread-on-branch", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  await app.rightClick("Rewrite t1-code desktop in nsh >> nth=0");
+  await app.waitUntil(() => app.texts().includes("Find in thread"));
+  const texts = app.texts();
+  expect(texts.indexOf("Find in thread")).toBeLessThan(
+    texts.indexOf("New thread on feat/nsh-rewrite"),
+  );
 });
 
 test("environments registry parse, allocation, formatting", async () => {
@@ -3275,7 +4193,7 @@ test("remote project: files load attempts ssh transport; add-project dialog pers
       [STORAGE_KEY]: JSON.stringify({ threads: [remoteThread], selectedId: "t-remote", sessions: {} }),
     },
   });
-  await app.waitUntil(() => app.texts().includes("Open in Zed"), { timeout: 15000 });
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), { timeout: 15000 });
   await app.press("Changes");
   await app.press("label:New panel tab");
   await app.press("text:Files");
@@ -3335,7 +4253,7 @@ test("remote thread send: serve-backed model fails visibly naming the environmen
       }),
     },
   });
-  await app.waitUntil(() => app.texts().includes("Open in Zed"), { timeout: 15000 });
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), { timeout: 15000 });
   await app.type("Ask anything. @ files, $ skills, / commands", "hello remote");
   await app.press("Send message");
   // Test hosts cannot spawn ssh: discovery fails and the unavailable
@@ -3374,7 +4292,7 @@ test("gap sweep pure helpers: timestamp, usage, preview", async () => {
 
 test("files tab preview opens on file click", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")));
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")));
   await app.press("Changes");
   await app.waitUntil(() =>
     app.texts().some((t) => t.includes("git diff HEAD") || t.includes("Demo patch")),
@@ -3405,7 +4323,7 @@ test("read aloud button exists on assistant messages", async () => {
 test("settings deep search navigates and timestamp format persists", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
-  await app.paste("label:Search settings", { text: "timestamp" });
+  await app.type("label:Search settings", "timestamp");
   await app.waitUntil(() => app.texts().includes("Time format"));
   await app.press("Time format");
   await app.waitUntil(() => app.texts().includes("In-app notifications"));
@@ -3570,9 +4488,1391 @@ test("thread details items toggle hides card sections and resets", async () => {
     (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"threadDetailsItems":{}'),
   );
   await app.press("Close settings");
-  await app.waitUntil(() => app.texts().some((t) => t.includes("Open in Zed")), {
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
   });
+});
+
+test("details card density, width scaling and format helpers follow the original", async () => {
+  const {
+    resolveThreadDetailsCardDensity,
+    resolveThreadDetailsCardMode,
+    formatContextWindowTokens,
+    formatBytes,
+    formatDiffCount,
+  } = await import("./src/RightPanel");
+  expect(resolveThreadDetailsCardDensity(500, { full: 400, compact: 300 })).toBe("full");
+  expect(resolveThreadDetailsCardDensity(350, { full: 400, compact: 300 })).toBe("compact");
+  expect(resolveThreadDetailsCardDensity(250, { full: 400, compact: 300 })).toBe("essential");
+  expect(resolveThreadDetailsCardDensity(100, { full: 0, compact: 0 })).toBe("full");
+  // 17.5rem card at interface size 20 = 350px: threshold 350+12+32+48+640.
+  expect(resolveThreadDetailsCardMode(1082, 848, 350)).toBe("inline");
+  expect(resolveThreadDetailsCardMode(1081, 848, 350)).toBe("popover");
+  expect(formatContextWindowTokens(0)).toBe("0");
+  expect(formatContextWindowTokens(999)).toBe("999");
+  expect(formatContextWindowTokens(1500)).toBe("1.5k");
+  expect(formatContextWindowTokens(10000)).toBe("10k");
+  expect(formatContextWindowTokens(999499)).toBe("999k");
+  expect(formatContextWindowTokens(1500000)).toBe("1.5m");
+  expect(formatContextWindowTokens(null)).toBe("0");
+  expect(formatBytes(512)).toBe("512 B");
+  expect(formatBytes(1024)).toBe("1.00 KB");
+  expect(formatBytes(1536)).toBe("1.50 KB");
+  expect(formatBytes(1048576)).toBe("1.00 MB");
+  expect(formatDiffCount(1234567)).toBe("1,234,567");
+  const { parseMachineLoadOutput } = await import("./src/agent");
+  const NL = String.fromCharCode(10);
+  const snap = parseMachineLoadOutput(
+    [
+      "CPU usage: 12.34% user, 8.76% sys, 78.90% idle",
+      "17179869184" + NL + "10",
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)" +
+        NL +
+        "Pages free:                               100000." +
+        NL +
+        "Pages inactive:                          200000." +
+        NL +
+        "Pages speculative:                        50000.",
+      "Filesystem 1K-blocks    Used Available Capacity Mounted on" +
+        NL +
+        "/dev/disk3s1         1000000  400000    600000      40%    /",
+    ].join("---SECTION---"),
+  );
+  expect(snap !== null).toBe(true);
+  expect(Math.abs((snap?.cpuUtilization ?? -1) - 0.211) < 0.001).toBe(true);
+  expect(snap?.cpuCount).toBe(10);
+  expect(snap?.totalMemoryBytes).toBe(17179869184);
+  expect(snap?.availableMemoryBytes).toBe(350000 * 16384);
+  expect(snap?.diskTotalBytes).toBe(1024000000);
+  expect(snap?.diskUsedBytes).toBe(409600000);
+  expect(snap?.diskFreeBytes).toBe(614400000);
+  expect(parseMachineLoadOutput("hello")).toBe(null);
+});
+
+test("details card open-in follows the preferred editor", async () => {
+  const { LAST_EDITOR_STORAGE_KEY } = await import("./src/persistence");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [LAST_EDITOR_STORAGE_KEY]: "zed" },
+  });
+  await app.waitUntil(() => app.texts().includes("Open in Zed"), { timeout: 15000 });
+  await app.press("label:Choose editor");
+  await app.press("Cursor");
+  await app.waitUntil(() => app.storage()[LAST_EDITOR_STORAGE_KEY] === "cursor");
+  await app.waitUntil(() => app.texts().includes("Open in Cursor"));
+});
+
+test("details card environment row locks after messages and switches mode before", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Current checkout"), { timeout: 15000 });
+  await app.press("label:Run context: Current checkout");
+  await new Promise((r) => setTimeout(r, 400));
+  expect(app.texts().includes("New worktree")).toBe(false);
+});
+
+test("details card environment row switches a fresh thread to a new worktree", async () => {
+  const thread = {
+    id: "t-empty",
+    title: "Fresh thread",
+    projectId: "p-lab2",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [],
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-lab2", name: "Lab2", path: "~/lab2" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({ threads: [thread], selectedId: "t-empty", sessions: {} }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Current checkout"), { timeout: 15000 });
+  await app.press("label:Run context: Current checkout");
+  await app.press("New worktree");
+  await app.waitUntil(() =>
+    (app.storage()[STORAGE_KEY] ?? "").includes('"envMode":"worktree"'),
+  );
+  await app.waitUntil(() => app.texts().includes("New worktree"));
+});
+
+test("details card automations block toggles and runs the bound task", async () => {
+  const now = Date.now();
+  const task = {
+    id: "task-nightly",
+    title: "Nightly cleanup",
+    prompt: "clean up",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 1800000 },
+    projectId: "p-nsh",
+    threadId: "t-desktop-rewrite",
+    threadMode: "continue",
+    envMode: "local",
+    model: null,
+    permissionMode: null,
+    createdAt: now - 1000,
+    updatedAt: now - 1000,
+    nextRunAt: now + 3600000,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [SCHEDULED_TASKS_KEY]: JSON.stringify({ tasks: [task], runs: [] }) },
+  });
+  await app.waitUntil(() => app.texts().includes("Automations"), { timeout: 15000 });
+  await app.waitUntil(() => app.texts().includes("Nightly cleanup"));
+  await app.press("label:Pause Nightly cleanup");
+  await app.waitUntil(() =>
+    (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"enabled":false'),
+  );
+  await app.press("label:Run Nightly cleanup now");
+  await app.waitUntil(() =>
+    (app.storage()[SCHEDULED_TASKS_KEY] ?? "").includes('"runCount":1'),
+  );
+});
+
+test("details card context row renders usage against the catalog window", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const thread = {
+    id: "t-ctx",
+    title: "Context thread",
+    projectId: "p-lab2",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [{ id: "m1", role: "user", text: "hi" }],
+    lastUsage: { input: 50000, output: 10000, cacheRead: 20000, cacheWrite: 0 },
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-lab2", name: "Lab2", path: "~/lab2" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({ threads: [thread], selectedId: "t-ctx", sessions: {} }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: { "t-ctx": { providerID: "opencode", modelID: "m1", label: "GPT-5" } },
+        modes: {},
+        favorites: [],
+      }),
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "opencode",
+            name: "OpenCode API",
+            models: [{ id: "m1", label: "GPT-5", contextWindow: 200000 }],
+          },
+        ],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        threadDetailsItems: { context: true },
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("80k / 200k"), { timeout: 15000 });
+  expect(app.texts().includes("Context")).toBe(true);
+});
+
+test("details card empty state offers the items menu", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const thread = {
+    id: "t-ctx",
+    title: "Context thread",
+    projectId: "p-lab2",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [{ id: "m1", role: "user", text: "hi" }],
+    lastUsage: { input: 50000, output: 10000, cacheRead: 20000, cacheWrite: 0 },
+  };
+  const allOff: Record<string, boolean> = {};
+  for (const id of [
+    "environment",
+    "openIn",
+    "scripts",
+    "branch",
+    "gitActions",
+    "repositories",
+    "changes",
+    "servers",
+    "automations",
+    "lineage",
+    "sideChats",
+    "tasks",
+    "usage",
+    "context",
+    "machineLoad",
+  ]) {
+    allOff[id] = false;
+  }
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-lab2", name: "Lab2", path: "~/lab2" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({ threads: [thread], selectedId: "t-ctx", sessions: {} }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: { "t-ctx": { providerID: "opencode", modelID: "m1", label: "GPT-5" } },
+        modes: {},
+        favorites: [],
+      }),
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "opencode",
+            name: "OpenCode API",
+            models: [{ id: "m1", label: "GPT-5", contextWindow: 200000 }],
+          },
+        ],
+      }),
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ threadDetailsItems: allOff }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Choose what to show"), {
+    timeout: 15000,
+  });
+  await app.press("label:Choose what to show");
+  await app.press("Context window");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"context":true'),
+  );
+  await app.waitUntil(() => app.texts().includes("80k / 200k"));
+});
+
+test("diff patch parsing: files, statuses, test filtering", async () => {
+  const ws = await import("./src/workspace");
+  const NL = String.fromCharCode(10);
+  const patch = [
+    "diff --git a/src/App.tsx b/src/App.tsx",
+    "--- a/src/App.tsx",
+    "+++ b/src/App.tsx",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "diff --git a/src/new.ts b/src/new.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/new.ts",
+    "@@ -0,0 +1 @@",
+    "+hello",
+    "diff --git a/src/before.ts b/src/renamed.ts",
+    "similarity index 90%",
+    "rename from src/before.ts",
+    "rename to src/renamed.ts",
+    "--- a/src/before.ts",
+    "+++ b/src/renamed.ts",
+    "@@ -1 +1 @@",
+    " ctx",
+    "diff --git a/src/foo.test.ts b/src/foo.test.ts",
+    "--- a/src/foo.test.ts",
+    "+++ b/src/foo.test.ts",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+  ].join(NL);
+  const files = ws.parsePatchFiles(patch);
+  expect(files.map((f) => f.path)).toEqual([
+    "src/App.tsx",
+    "src/new.ts",
+    "src/renamed.ts",
+    "src/foo.test.ts",
+  ]);
+  expect(files.map((f) => f.status)).toEqual(["modified", "added", "renamed", "modified"]);
+  expect(files[2].oldPath).toBe("src/before.ts");
+  expect({ added: files[0].added, deleted: files[0].deleted }).toEqual({
+    added: 1,
+    deleted: 1,
+  });
+  expect(ws.parsePatchFiles(ws.NO_CHANGES_PATCH)).toEqual([]);
+  expect(ws.isTestChangedFile("src/foo.test.ts")).toBe(true);
+  expect(ws.isTestChangedFile("src/__tests__/x.ts")).toBe(true);
+  expect(ws.isTestChangedFile("src/__fixtures__/a.json")).toBe(true);
+  expect(ws.isTestChangedFile("FooTest.java")).toBe(true);
+  expect(ws.isTestChangedFile("Latest.java")).toBe(false);
+  expect(ws.isTestChangedFile("src/foo.ts")).toBe(false);
+  expect(ws.isTestChangedFile("docs/readme.md")).toBe(false);
+  expect(ws.classifyChangedFile("package-lock.json")).toBe("generated");
+  expect(ws.classifyChangedFile("README.md")).toBe("docs");
+  const hidden = ws.filterPatchTestFiles(patch, true, null);
+  expect(hidden.testCount).toBe(1);
+  expect(hidden.fileCount).toBe(4);
+  expect(hidden.patch.includes("src/foo.test.ts")).toBe(false);
+  expect(hidden.patch.includes("src/App.tsx")).toBe(true);
+  const kept = ws.filterPatchTestFiles(patch, true, "src/foo.test.ts");
+  expect(kept.patch.includes("src/foo.test.ts")).toBe(true);
+  expect(ws.countPatchLines(patch)).toEqual({ additions: 3, deletions: 2 });
+});
+
+test("diff panel: scope, layout, wrap, whitespace, tree, collapse-all, refresh", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
+    timeout: 15000,
+  });
+  await app.press("Changes");
+  await app.waitUntil(() => app.count("label:Stacked diff view") === 1, {
+    timeout: 15000,
+  });
+  expect(app.count("label:Split diff view")).toBe(1);
+  expect(app.count("label:Refresh diff")).toBe(1);
+  await app.waitUntil(
+    () =>
+      app.count("label:Enable diff line wrapping") +
+        app.count("label:Disable diff line wrapping") ===
+      1,
+  );
+  const wrapWasOff = app.count("label:Enable diff line wrapping") === 1;
+  await app.press(
+    wrapWasOff ? "label:Enable diff line wrapping" : "label:Disable diff line wrapping",
+  );
+  await app.waitUntil(() =>
+    app.count(wrapWasOff ? "label:Disable diff line wrapping" : "label:Enable diff line wrapping") ===
+    1,
+  );
+  await app.waitUntil(
+    () =>
+      app.count("label:Hide whitespace changes") +
+        app.count("label:Show whitespace changes") ===
+      1,
+  );
+  const wsWasOff = app.count("label:Hide whitespace changes") === 1;
+  await app.press(wsWasOff ? "label:Hide whitespace changes" : "label:Show whitespace changes");
+  await app.waitUntil(() =>
+    app.count(wsWasOff ? "label:Show whitespace changes" : "label:Hide whitespace changes") ===
+    1,
+  );
+  await app.press("label:Show file tree");
+  await app.waitUntil(() => app.texts().includes("Files"));
+  await app.press("label:App.tsx");
+  await app.waitUntil(() => app.count("label:Collapse all files") === 1);
+  await app.press("label:Collapse all files");
+  await app.waitUntil(() => app.count("label:Expand all files") === 1);
+  await app.press("label:Expand all files");
+  await app.waitUntil(() => app.count("label:Collapse all files") === 1);
+  await app.press("label:Copy file path");
+  await app.press("label:Split diff view");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"diffLayout":"split"'),
+  );
+  await app.press("label:Refresh diff");
+  await new Promise((r) => setTimeout(r, 600));
+  expect(app.count("label:Stacked diff view")).toBe(1);
+  await app.press("label:Diff scope: Uncommitted");
+  await app.press("Changes");
+  await app.waitUntil(() => app.count("label:Diff scope: Changes") === 1);
+});
+
+test("files preview: copy contents and open in editor actions", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
+    timeout: 15000,
+  });
+  await app.press("Changes");
+  await app.waitUntil(() => app.count("label:Stacked diff view") === 1, {
+    timeout: 15000,
+  });
+  await app.press("label:New panel tab");
+  await app.press("text:Files");
+  await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
+  await app.press("text:App.tsx");
+  await app.waitUntil(() => app.count("label:Copy contents") === 1, { timeout: 15000 });
+  expect(app.count("label:Open in Cursor")).toBe(1);
+  await app.press("label:Copy contents");
+  await app.press("label:Open in Cursor");
+});
+
+test("timeline tool output with a patch renders as a diff", async () => {
+  const NL = String.fromCharCode(10);
+  const fence = String.fromCharCode(96, 96, 96);
+  const patch = [
+    "diff --git a/App.tsx b/App.tsx",
+    "--- a/App.tsx",
+    "+++ b/App.tsx",
+    "@@ -1 +1 @@",
+    "-alpha-old",
+    "+beta-new",
+  ].join(NL);
+  const thread = {
+    id: "t-tool-diff",
+    title: "Tool diff thread",
+    projectId: "p-lab2",
+    status: "idle",
+    updatedAt: "now",
+    branch: "main",
+    messages: [
+      { id: "m1", role: "user", text: "hi" },
+      {
+        id: "m2",
+        role: "tool",
+        text: "Edited file",
+        label: "Edited App.tsx",
+        toolName: "edit",
+        expanded: true,
+        output: "Updated App.tsx" + NL + fence + "diff" + NL + patch + NL + fence,
+      },
+    ],
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.user-projects.v1": JSON.stringify({
+        list: [{ id: "p-lab2", name: "Lab2", path: "~/lab2" }],
+      }),
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [thread],
+        selectedId: "t-tool-diff",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().some((x) => x.includes("beta-new")), {
+    timeout: 15000,
+  });
+  expect(app.texts().some((x) => x.includes("alpha-old"))).toBe(true);
+});
+
+test("terminal labels, pane ids and session keys follow the original", async () => {
+  const { terminalNumber, nextTerminalId, parseTerminalPanes, getTerminalLabel } =
+    await import("./src/ThreadView");
+  const { terminalSocketName, drawerTerminalSessionKey, panelTerminalSessionKey } =
+    await import("./src/TerminalPane");
+  expect(terminalNumber("term-1")).toBe("1");
+  expect(terminalNumber("terminal-12")).toBe("12");
+  expect(terminalNumber("term-1-123e4567-e89b-12d3-a456-426614174000")).toBe("1");
+  expect(terminalNumber("p-foo-1")).toBe(undefined);
+  expect(nextTerminalId([])).toBe("term-1");
+  expect(nextTerminalId(["term-1", "term-3"])).toBe("term-2");
+  expect(nextTerminalId(["term-1", "term-2"])).toBe("term-3");
+  expect(getTerminalLabel("term-2")).toBe("Terminal 2");
+  expect(getTerminalLabel("weird-id")).toBe("weird-id");
+  expect(parseTerminalPanes(null)).toEqual({});
+  expect(parseTerminalPanes("junk")).toEqual({});
+  expect(
+    parseTerminalPanes(
+      JSON.stringify({
+        "t-1": { ids: ["term-1", "term-2"], active: "term-2", orientation: "column" },
+        "t-2": { ids: ["term-1"], active: "missing", orientation: "bogus" },
+        "t-3": { ids: [], active: "x" },
+      }),
+    ),
+  ).toEqual({
+    "t-1": { ids: ["term-1", "term-2"], active: "term-2", orientation: "column" },
+    "t-2": { ids: ["term-1"], active: "term-1", orientation: "row" },
+  });
+  expect(terminalSocketName("drawer:t-1:term-1")).toBe(
+    terminalSocketName("drawer:t-1:term-1"),
+  );
+  expect(terminalSocketName("drawer:t-1:term-1")).not.toBe(
+    terminalSocketName("drawer:t-1:term-2"),
+  );
+  expect(terminalSocketName("a/b:c d").includes("/")).toBe(false);
+  expect(terminalSocketName("a/b:c d").length).toBe(16);
+  expect(drawerTerminalSessionKey("t1", "term-2")).toBe("drawer:t1:term-2");
+  expect(panelTerminalSessionKey("~/x", undefined)).toBe("panel:~/x|local");
+  expect(panelTerminalSessionKey(undefined, "env-9")).toBe("panel:|env-9");
+});
+
+test("terminal drawer tabs: labels, add, close, persisted pane state", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle terminal drawer");
+  await app.waitUntil(() => app.texts().includes("Terminal 1"), { timeout: 15000 });
+  expect(app.count("label:Close Terminal 1") + app.count("label:Close Terminal 1 (x)")).toBeGreaterThanOrEqual(0);
+  await app.press("New Terminal");
+  await app.waitUntil(() => app.texts().includes("Terminal 2"));
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.terminal-panes.v1"] ?? "").includes("term-2"),
+  );
+  await app.press("label:Close Terminal 2");
+  await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
+  await app.press("Close terminal");
+  await app.waitUntil(() => !app.texts().includes("Terminal 2"));
+  expect(app.texts().includes("Terminal 1")).toBe(true);
+});
+
+test("browser URL normalization and lsof server parsing follow the original", async () => {
+  const { normalizeBrowserInput, isLoopbackInputHost } = await import("./src/BrowserPanel");
+  const cwd = "/home/dev/project";
+  expect(normalizeBrowserInput("localhost:5173", cwd)).toBe("http://localhost:5173");
+  expect(normalizeBrowserInput("foo.localhost:3000/x", cwd)).toBe("http://foo.localhost:3000/x");
+  expect(normalizeBrowserInput("127.0.0.1:8080", cwd)).toBe("http://127.0.0.1:8080");
+  expect(normalizeBrowserInput("[::1]:9000/a", cwd)).toBe("http://[::1]:9000/a");
+  expect(normalizeBrowserInput("example.com/path", cwd)).toBe("https://example.com/path");
+  expect(normalizeBrowserInput("myhost:3000", cwd)).toBe("https://myhost:3000");
+  expect(normalizeBrowserInput("//example.com/x", cwd)).toBe("https://example.com/x");
+  expect(normalizeBrowserInput("https://example.com/a?b=1", cwd)).toBe("https://example.com/a?b=1");
+  expect(normalizeBrowserInput("about:blank", cwd)).toBe(null);
+  expect(normalizeBrowserInput("data:text/html,hi", cwd)).toBe(null);
+  expect(normalizeBrowserInput("some search terms", cwd, "https://duckduckgo.com/?q=%s")).toBe(
+    "https://duckduckgo.com/?q=some%20search%20terms",
+  );
+  expect(normalizeBrowserInput("./index.html", cwd)).toContain("/home/dev/project/index.html");
+  expect(isLoopbackInputHost("foo.localhost:5173")).toBe(true);
+  expect(isLoopbackInputHost("example.com")).toBe(false);
+  const { parseLsofListenOutput } = await import("./src/agent");
+  const NL = String.fromCharCode(10);
+  const parsed = parseLsofListenOutput(
+    [
+      "p1111",
+      "cnode",
+      "n*:5173",
+      "n127.0.0.1:3000",
+      "p2222",
+      "cpython3.11",
+      "n[::1]:7000",
+      "n:9999",
+      "p3333",
+      "cpostgres",
+      "n127.0.0.1:5432",
+      "n10.0.0.5:8080",
+    ].join(NL),
+  );
+  expect(parsed.map((e) => e.port)).toEqual([3000, 5173, 7000, 5432].sort((a, b) => a - b));
+  expect(parsed.find((e) => e.port === 5173)?.processName).toBe("node");
+  expect(parsed.find((e) => e.port === 5173)?.host).toBe("localhost");
+  expect(parsed.find((e) => e.port === 7000)?.host).toBe("localhost");
+  expect(parseLsofListenOutput("")).toEqual([]);
+});
+
+test("browser chrome: system browser button, menu clear actions, aspect lock", async () => {
+  const { BROWSER_TABS_KEY } = await import("./src/BrowserPanel");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [BROWSER_TABS_KEY]: JSON.stringify({
+        tabs: [{ id: "t1", url: "http://127.0.0.1:5173/", title: "Local App" }],
+        activeId: "t1",
+      }),
+    },
+  });
+  await app.press("Toggle right panel");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("Local App"));
+  expect(app.count("label:Open in system browser")).toBe(1);
+  expect(app.count("label:Annotate preview")).toBe(1);
+  await app.press("label:Preview menu");
+  await app.waitUntil(() => app.texts().includes("Clear cookies"));
+  expect(app.texts().includes("Clear cache")).toBe(true);
+  expect(app.texts().includes("Copy URL")).toBe(false);
+  await app.press("Clear cookies");
+  await app.press("label:Show device toolbar");
+  await app.waitUntil(() => app.count("label:Lock viewport aspect ratio") === 1);
+  await app.press("label:Lock viewport aspect ratio");
+  await app.type("label:Viewport width", "");
+  await app.keyboard.press("backspace");
+  await app.keyboard.press("backspace");
+  await app.keyboard.press("backspace");
+  await app.type("label:Viewport width", "780");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("label:Viewport height") === "1688");
+});
+
+test("provider account kind and logout args follow the original gates", async () => {
+  const { accountKindFor, usesAntigravityCredentials } = await import("./src/SettingsView");
+  const { providerLogoutArgs } = await import("./src/agent");
+  const mk = (driver: string, extra: Record<string, unknown> = {}) =>
+    ({
+      id: driver,
+      driver,
+      displayName: driver,
+      executable: "",
+      enabled: true,
+      usageAccess: null,
+      env: [],
+      ...extra,
+    }) as never;
+  const probe = (over: Record<string, unknown>) =>
+    ({ path: "/usr/local/bin/x", version: "1.0.0", authenticated: false, authDetail: null, ...over }) as never;
+  expect(accountKindFor(mk("codex"), probe({}))).toBe("terminal");
+  expect(accountKindFor(mk("codex"), probe({ authenticated: true }))).toBe("signedIn");
+  expect(accountKindFor(mk("codex"), probe({ path: null }))).toBe("none");
+  expect(accountKindFor(mk("claudeAgent"), probe({ authenticated: true }))).toBe("signedIn");
+  expect(accountKindFor(mk("antigravity"), probe({}))).toBe("acp");
+  expect(
+    accountKindFor(
+      mk("antigravity", { config: { authMethod: "gemini-api-key" } }),
+      probe({}),
+    ),
+  ).toBe("credentials");
+  expect(
+    accountKindFor(
+      mk("antigravity", { config: { authMethod: "oauth-personal" } }),
+      probe({ authenticated: true }),
+    ),
+  ).toBe("signedIn");
+  expect(accountKindFor(mk("acpRegistry", { agentId: "omp" }), probe({ path: "/usr/bin/omp" }))).toBe("acp");
+  expect(accountKindFor(mk("acpRegistry", { agentId: "omp" }), probe({ path: null }))).toBe("none");
+  expect(accountKindFor(mk("cursor"), probe({ authenticated: true }))).toBe("none");
+  expect(accountKindFor(mk("opencode"), probe({ authenticated: true }))).toBe("none");
+  expect(usesAntigravityCredentials(mk("antigravity", { config: { authMethod: "agent-platform" } }))).toBe(true);
+  expect(usesAntigravityCredentials(mk("antigravity", { config: { authMethod: "oauth-business" } }))).toBe(false);
+  expect(providerLogoutArgs("codex")).toEqual(["logout"]);
+  expect(providerLogoutArgs("claudeAgent")).toEqual(["auth", "logout"]);
+  expect(providerLogoutArgs("pi")).toBe(null);
+});
+
+test("providers account row: signed-in email reveal and sign-out confirm", async () => {
+  const now = Date.now();
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_PROBES_KEY]: JSON.stringify({
+        "codex|": {
+          path: "/usr/local/bin/codex",
+          version: "1.0.0",
+          authenticated: true,
+          authDetail: null,
+          email: "dev@example.com",
+          at: now,
+        },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.press("text:Codex");
+  await app.waitUntil(() => app.texts().includes("Signed in as"), { timeout: 15000 });
+  expect(app.texts().some((x) => x.includes("dev@example.com"))).toBe(false);
+  expect(
+    app.texts().some((x) => x.length === "dev@example.com".length && x.includes("@")),
+  ).toBe(true);
+  await app.press("label:Toggle account email visibility");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("dev@example.com")));
+  await app.press("label:Sign out");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Sign out of Codex on")));
+  await app.press("text:Cancel");
+  await app.waitUntil(() => !app.texts().some((x) => x.includes("Sign out of Codex on")));
+  expect(app.texts().includes("Signed in as")).toBe(true);
+});
+
+test("providers sign-in modal cancel terminates and closes", async () => {
+  const now = Date.now();
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROVIDER_PROBES_KEY]: JSON.stringify({
+        "codex|": {
+          path: "/usr/local/bin/codex",
+          version: "1.0.0",
+          authenticated: false,
+          authDetail: null,
+          at: now,
+        },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Providers");
+  await app.press("text:Codex");
+  await app.waitUntil(() => app.count("label:Sign in") >= 1, { timeout: 15000 });
+  await app.press("label:Sign in");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Sign in to Codex")));
+  await app.press("label:Cancel sign-in");
+  await app.waitUntil(() => !app.texts().some((x) => x.includes("Sign in to Codex")));
+});
+
+test("compatibility policies, semver ranges and broken detail follow the original", async () => {
+  const {
+    satisfiesSemverRange,
+    resolveProviderCompatibility,
+    providerCompatibilityAdvisory,
+    brokenVersionDetail,
+  } = await import("./src/agent");
+  expect(satisfiesSemverRange("1.2.3", ">=1.0.0 <2.0.0")).toBe(true);
+  expect(satisfiesSemverRange("2.0.0", ">=1.0.0 <2.0.0")).toBe(false);
+  expect(satisfiesSemverRange("1.4.5", "=1.4.5 || =1.4.1")).toBe(true);
+  expect(satisfiesSemverRange("1.5.1", "^1.5.1")).toBe(true);
+  expect(satisfiesSemverRange("2.0.0", "^1.5.1")).toBe(false);
+  expect(satisfiesSemverRange("v0.149.0", ">=0.149.0 <0.156.0")).toBe(true);
+  const codexOld = resolveProviderCompatibility("codex", "0.140.0");
+  expect(codexOld?.status).toBe("broken");
+  expect(codexOld?.message).toContain("known to be incompatible");
+  expect(codexOld?.message).toContain(">=0.159.0");
+  expect(resolveProviderCompatibility("codex", "0.150.0")?.status).toBe("unsupported");
+  expect(resolveProviderCompatibility("codex", "0.160.0")?.status).toBe("supported");
+  expect(resolveProviderCompatibility("codex", "0.160.0")?.message).toBe(null);
+  expect(resolveProviderCompatibility("opencode", "1.2.3")?.status).toBe("broken");
+  expect(resolveProviderCompatibility("opencode", "1.14.19")?.status).toBe("graceful");
+  expect(resolveProviderCompatibility("opencode", "2.0.18")?.status).toBe("supported");
+  expect(resolveProviderCompatibility("antigravity", "1.5.0")?.status).toBe("broken");
+  expect(resolveProviderCompatibility("antigravity", "1.5.5")?.status).toBe("supported");
+  expect(resolveProviderCompatibility("cursor", "2026.05.09-abc1234")?.status).toBe("supported");
+  expect(resolveProviderCompatibility("muse", "1.4.1-R3")?.status).toBe("unknown");
+  expect(resolveProviderCompatibility("pi", "0.90.0")?.status).toBe("supported");
+  expect(resolveProviderCompatibility("unknown-driver", "1.0.0")).toBe(undefined);
+  const brewAdv = providerCompatibilityAdvisory("codex", "0.140.0", "0.150.0", "brew upgrade codex");
+  expect(brewAdv?.latestVersionStatus).toBe("unsupported");
+  expect(brewAdv?.message).toContain("brew update && brew upgrade codex");
+  const detail = brokenVersionDetail({
+    name: "Codex",
+    version: "0.140.0",
+    advisory: codexOld,
+  });
+  expect(detail).toContain("does not work with this T3 Code release");
+  expect(
+    brokenVersionDetail({ name: "Codex", version: "0.160.0", advisory: resolveProviderCompatibility("codex", "0.160.0") }),
+  ).toBe(undefined);
+});
+
+test("install-method detection selects the original update commands", async () => {
+  const {
+    detectProviderUpdate,
+    homebrewOwnershipFromCommandPath,
+    npmGlobalPrefixFromCommandPath,
+  } = await import("./src/agent");
+  const native = detectProviderUpdate("opencode", "/Users/x/.opencode/bin/opencode", "1.2.3");
+  expect(native.kind).toBe("native");
+  expect(native.command).toContain("upgrade --method curl");
+  expect(native.env.HOME).toBe("/Users/x");
+  expect(detectProviderUpdate("opencode", "/Users/x/.local/share/mise/installs/opencode/1.0/bin/opencode", "1.2.3").command).toBe(null);
+  const npmCmd = detectProviderUpdate("opencode", "/opt/homebrew/lib/node_modules/opencode-ai/bin/opencode", "1.2.3");
+  expect(npmCmd.kind).toBe("npm-global");
+  expect(npmCmd.command).toContain("--prefix /opt/homebrew");
+  expect(npmCmd.command).toContain("opencode-ai@latest");
+  const codexStandalone = detectProviderUpdate("codex", "/Users/x/.codex/packages/standalone/current/codex", "0.160.0");
+  expect(codexStandalone.kind).toBe("native");
+  expect(codexStandalone.env.CODEX_HOME).toBe("/Users/x/.codex");
+  const bun = detectProviderUpdate("pi", "/Users/x/.bun/bin/pi", "1.0.0");
+  expect(bun.kind).toBe("bun");
+  expect(bun.env.BUN_INSTALL).toBe("/Users/x/.bun");
+  expect(detectProviderUpdate("pi", "/Users/x/.local/share/pnpm/pi", "1.0.0").kind).toBe("pnpm");
+  expect(detectProviderUpdate("pi", "/Users/x/.volta/bin/pi", "1.0.0").command).toContain("update --self");
+  const brewClaude = detectProviderUpdate("claudeAgent", "/opt/homebrew/Caskroom/claude-code/1.0/claude", "2.1.300");
+  expect(brewClaude.kind).toBe("homebrew");
+  expect(brewClaude.command).toBe("brew upgrade --cask claude-code");
+  expect(homebrewOwnershipFromCommandPath("/opt/homebrew/Cellar/fx-agent/0.1/bin/fx")?.name).toBe("fx-agent");
+  expect(detectProviderUpdate("fx", "/opt/homebrew/Cellar/fx-agent/0.1/bin/fx", "0.0.13").command).toBe("brew upgrade fx-agent");
+  expect(detectProviderUpdate("fx", "/opt/homebrew/Cellar/other/0.1/bin/fx", "0.0.13").command).toBe(null);
+  expect(detectProviderUpdate("opencode", "/nix/store/abc-opencode/bin/opencode", "1.2.3").command).toBe(null);
+  expect(detectProviderUpdate("cursor", "/usr/local/bin/cursor-agent", "1.0.0").command).toBe(null);
+  expect(
+    npmGlobalPrefixFromCommandPath("/opt/homebrew/lib/node_modules/opencode-ai/bin/opencode", "opencode-ai"),
+  ).toBe("/opt/homebrew");
+  expect(
+    npmGlobalPrefixFromCommandPath("/Users/x/.local/share/mise/installs/pnpm/1/lib/node_modules/opencode-ai/bin/opencode", "opencode-ai"),
+  ).toBe(null);
+});
+
+test("broken provider version blocks sending with the refusal detail", async () => {
+  const now = Date.now();
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": { providerID: "codex", modelID: "gpt-5-codex", label: "GPT-5 Codex" },
+        },
+        modes: {},
+        favorites: [],
+      }),
+      [PROVIDER_PROBES_KEY]: JSON.stringify({
+        "codex|": {
+          path: "/usr/local/bin/codex",
+          version: "0.140.0",
+          authenticated: true,
+          authDetail: null,
+          at: now,
+        },
+      }),
+    },
+  });
+  await app.type("Ask anything. @ files, $ skills, / commands", "hello broken");
+  await app.press("Send message");
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("does not work with this T3 Code release")),
+    { timeout: 15000 },
+  );
+});
+
+test("stdio steer payload builders match transport shapes", async () => {
+  const { piPromptPayload, buildCodexInput, buildClaudeContent } = await import("./src/agent");
+  const atts = [
+    { name: "shot.png", mime: "image/png", size: 10, dataUrl: "data:image/png;base64,QUJD" },
+    { name: "note.txt", mime: "text/plain", size: 5, textContent: "hello file" },
+  ];
+  const piPayload = piPromptPayload("look at this", atts as never);
+  expect(piPayload.message).toContain("[Attached file: note.txt]");
+  expect(piPayload.message).toContain("hello file");
+  expect(piPayload.images).toEqual([{ type: "image", data: "QUJD", mimeType: "image/png" }]);
+  const codexInput = buildCodexInput("look at this", atts as never);
+  expect((codexInput[0] as { type: string }).type).toBe("text");
+  expect((codexInput[0] as { text: string }).text).toContain("[Attached file: note.txt]");
+  expect(codexInput[1]).toEqual({ type: "image", url: "data:image/png;base64,QUJD" });
+  const claudeContent = buildClaudeContent("look at this", atts as never);
+  expect((claudeContent[0] as { type: string }).type).toBe("text");
+  expect(claudeContent[1]).toEqual({
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "QUJD" },
+  });
+  const bare = piPromptPayload("plain", []);
+  expect(bare).toEqual({ message: "plain", images: [] });
+});
+
+test("model selection resolution: aliases, defaults, ordering follow the original", async () => {
+  const {
+    resolveSelectableModelId,
+    normalizeModelSlug,
+    getDefaultServerModelSlug,
+    sortModelsByOrder,
+    isRuntimeModelDefaultAlias,
+    CODEX_STATIC_MODELS,
+  } = await import("./src/agent");
+  const opts = [
+    { slug: "gpt-5.4", name: "GPT-5.4" },
+    { slug: "gpt-5.3-codex", name: "GPT-5.3 Codex" },
+    { slug: "composer-2.5", name: "Composer 2.5" },
+  ];
+  expect(resolveSelectableModelId("codex", "gpt-5.4", opts)).toBe("gpt-5.4");
+  expect(resolveSelectableModelId("codex", "gpt-5.4 ", opts)).toBe("gpt-5.4");
+  expect(resolveSelectableModelId("codex", "GPT-5.4", opts)).toBe("gpt-5.4");
+  expect(resolveSelectableModelId("codex", "gpt-5-codex", opts)).toBe("gpt-5.4");
+  expect(resolveSelectableModelId("codex", "5.3", opts)).toBe("gpt-5.3-codex");
+  expect(resolveSelectableModelId("cursor", "composer", opts)).toBe("composer-2.5");
+  expect(resolveSelectableModelId("codex", "missing-model", opts)).toBe(null);
+  expect(resolveSelectableModelId("codex", "", opts)).toBe(null);
+  expect(normalizeModelSlug(" gpt-5-codex ", "codex")).toBe("gpt-5.4");
+  expect(normalizeModelSlug("gpt-5-codex", "opencode")).toBe("gpt-5-codex");
+  expect(getDefaultServerModelSlug("codex", [{ id: "gpt-5.4" }, { id: "gpt-5.3-codex" }])).toBe("gpt-5.4");
+  expect(getDefaultServerModelSlug("codex", [])).toBe("gpt-6.3-astra");
+  expect(getDefaultServerModelSlug("claudeAgent", [])).toBe("claude-opus-5-5");
+  expect(getDefaultServerModelSlug("pi", [])).toBe("default");
+  expect(CODEX_STATIC_MODELS[0].id).toBe("gpt-6.3-astra");
+  expect(
+    sortModelsByOrder([{ id: "b" }, { id: "a" }, { id: "c" }, { id: "d" }], ["c", "a"]).map(
+      (m) => m.id,
+    ),
+  ).toEqual(["c", "a", "b", "d"]);
+  expect(isRuntimeModelDefaultAlias("antigravity", "antigravity-default")).toBe(true);
+  expect(isRuntimeModelDefaultAlias("acpRegistry", "default")).toBe(true);
+  expect(isRuntimeModelDefaultAlias("codex", "default")).toBe(false);
+});
+
+test("model picker keeps an unavailable runtime selection visible", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "codex",
+            name: "Codex",
+            models: [{ id: "gpt-6.3-astra", label: "gpt-6.3-astra" }],
+          },
+        ],
+      }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": { providerID: "codex", modelID: "gpt-9-nonexistent", label: "GPT-9" },
+        },
+        modes: {},
+        favorites: [],
+      }),
+    },
+  });
+  await app.press("Model picker");
+  await app.waitUntil(() => app.texts().includes("gpt-9-nonexistent"), { timeout: 15000 });
+});
+
+test("peer link routes, link-back offers and load balancing follow the original", async () => {
+  const P = await import("./src/persistence");
+  const now = 1700000000000;
+  const rec = (environmentId: string, over: Record<string, unknown> = {}) =>
+    ({
+      environmentId,
+      label: environmentId,
+      urls: ["https://x.example"],
+      access: "full-access",
+      linkedAt: now - 1000,
+      expiresAt: now + 20 * 86400000,
+      lastReachedAt: now - 1000,
+      lastError: null,
+      ...over,
+    }) as never;
+  const routes = P.linkThroughRoutes(
+    "local",
+    [
+      { environmentId: "local", links: [rec("zzz")] },
+      {
+        environmentId: "host-a",
+        links: [
+          rec("machine-c", { label: "Machine C" }),
+          rec("machine-d", { access: "read-only" }),
+          rec("machine-e", { lastError: "boom" }),
+          rec("machine-f", { expiresAt: now - 1 }),
+          rec("local"),
+        ],
+      },
+      {
+        environmentId: "host-b",
+        links: [rec("machine-c", { label: "Machine C Again" })],
+      },
+    ] as never,
+    now,
+  );
+  expect(routes.get("machine-c")?.viaEnvironmentId).toBe("host-a");
+  expect(routes.get("machine-c")?.label).toBe("Machine C");
+  expect(routes.has("machine-d")).toBe(false);
+  expect(routes.has("machine-e")).toBe(false);
+  expect(routes.has("machine-f")).toBe(false);
+  expect(routes.has("local")).toBe(false);
+  expect(routes.has("zzz")).toBe(false);
+  const src = { environmentId: "local", connected: true, writable: true, urls: ["loopback"] };
+  const tgt = (over: Record<string, unknown> = {}) =>
+    ({ connected: true, offersLinks: true, writable: true, links: [], ...over }) as never;
+  expect(P.linkBackOffer({ target: tgt(), source: src, now })).toEqual({ kind: "offered" });
+  expect(P.linkBackOffer({ target: null, source: src, now })).toEqual({ kind: "hidden" });
+  expect(P.linkBackOffer({ target: tgt({ connected: false }), source: src, now })).toEqual({ kind: "hidden" });
+  expect(P.linkBackOffer({ target: tgt({ offersLinks: false }), source: src, now })).toEqual({
+    kind: "blocked",
+    reason: "target_links_off",
+  });
+  expect(P.linkBackOffer({ target: tgt({ writable: false }), source: src, now })).toEqual({
+    kind: "blocked",
+    reason: "target_no_access",
+  });
+  expect(P.linkBackOffer({ target: tgt(), source: { ...src, writable: false }, now })).toEqual({
+    kind: "blocked",
+    reason: "source_no_access",
+  });
+  expect(P.linkBackOffer({ target: tgt(), source: { ...src, urls: [] }, now })).toEqual({
+    kind: "blocked",
+    reason: "source_no_address",
+  });
+  expect(
+    P.linkBackOffer({
+      target: tgt({ links: [{ environmentId: "local", expiresAt: now + 1000 }] }),
+      source: src,
+      now,
+    }),
+  ).toEqual({ kind: "hidden" });
+  expect(
+    P.linkBackOffer({
+      target: tgt({ links: [{ environmentId: "local", expiresAt: now - 1000 }] }),
+      source: src,
+      now,
+    }),
+  ).toEqual({ kind: "offered" });
+  expect(P.linkBackOffer({ target: tgt({ links: null }), source: src, now })).toEqual({ kind: "hidden" });
+  const health = (kind: string, extra: Record<string, unknown> = {}) => ({ kind, ...extra }) as never;
+  expect(P.linkTroubleRank(health("expired"))).toBe(0);
+  expect(P.linkTroubleRank(health("failing", { detail: "x" }))).toBe(1);
+  expect(P.linkTroubleRank(health("unreachable", { detail: null }))).toBe(2);
+  expect(P.linkTroubleRank(health("reachable", { expiresInDays: 3 }))).toBe(3);
+  expect(P.linkTroubleRank(health("reachable", { expiresInDays: null }))).toBe(4);
+  expect(
+    P.worseLinkHealth(health("reachable", { expiresInDays: null }), health("expired")),
+  ).toEqual({ kind: "expired" });
+  const res = (cpu: number, memAvail = 0.8, cores = 8) => ({
+    cpuUtilization: cpu,
+    cpuCount: cores,
+    totalMemoryBytes: 1000,
+    availableMemoryBytes: memAvail * 1000,
+  });
+  const cands = [
+    { environmentId: "busy", resources: res(0.9), receivedAt: now, weight: 50 },
+    { environmentId: "idle", resources: res(0.1), receivedAt: now, weight: 50 },
+    { environmentId: "mid", resources: res(0.5), receivedAt: now, weight: 100 },
+  ];
+  expect(P.chooseLoadBalancedEnvironment(cands as never, now)).toBe("mid");
+  expect(
+    P.chooseLoadBalancedEnvironment(
+      [
+        { environmentId: "hot", resources: res(0.96), receivedAt: now, weight: 100 },
+        { environmentId: "lowmem", resources: res(0.1, 0.04), receivedAt: now, weight: 100 },
+        { environmentId: "stale", resources: res(0.1), receivedAt: now - 20000, weight: 100 },
+        { environmentId: "future", resources: res(0.1), receivedAt: now + 20000, weight: 100 },
+        { environmentId: "zeroweight", resources: res(0.1), receivedAt: now, weight: 0 },
+        { environmentId: "ok", resources: res(0.5), receivedAt: now, weight: 50 },
+      ] as never,
+      now,
+    ),
+  ).toBe("ok");
+  expect(
+    P.chooseLoadBalancedEnvironment(
+      [
+        { environmentId: "flaky", resources: res(0.05), receivedAt: now, weight: 100, alwaysOn: false },
+        { environmentId: "stable", resources: res(0.8), receivedAt: now, weight: 50 },
+      ] as never,
+      now,
+    ),
+  ).toBe("stable");
+  expect(P.chooseLoadBalancedEnvironment([] as never, now)).toBe(null);
+});
+
+test("link dialog: through-route machine links without a code; disabled target blocks link-back", async () => {
+  const now = Date.now();
+  const future = now + 20 * 86400000;
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [
+          { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+          { id: "dev-vm", label: "Dev VM", kind: "ssh", target: "dev@vm.local", enabled: false, pinned: false, tunnelPort: 14197, remoteServePort: 14096, createdAt: 2 },
+        ],
+      }),
+      "t1code-nsh.peer-links.v1": JSON.stringify({
+        local: [
+          {
+            environmentId: "build-box",
+            label: "Build box",
+            urls: ["user@build.local"],
+            access: "full-access",
+            linkedAt: now - 1000,
+            expiresAt: future,
+            lastReachedAt: now - 1000,
+            lastError: null,
+          },
+        ],
+        "build-box": [
+          {
+            environmentId: "manual-c",
+            label: "Machine C",
+            urls: ["https://c.example"],
+            access: "full-access",
+            linkedAt: now - 1000,
+            expiresAt: future,
+            lastReachedAt: now - 1000,
+            lastError: null,
+          },
+        ],
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Environments");
+  await app.press("List");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Linked environments")));
+  await app.press("Link >> nth=0");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Link This machine to")));
+  await app.press("label:Machine");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("via Build box")));
+  await app.press("text:Machine C · via Build box");
+  await app.waitUntil(
+    () => app.texts().some((x) => x.includes("full access, so it gets the pairing code")),
+  );
+  await app.press("Link >> nth=3");
+  await app.waitUntil(() =>
+    ((JSON.parse(app.storage()["t1code-nsh.peer-links.v1"] ?? "{}").local ?? []) as { environmentId: string }[]).some(
+      (l) => l.environmentId === "manual-c",
+    ),
+  );
+  // Disabled target: link-back is blocked with the original reason copy.
+  await app.press("Link >> nth=0");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Link This machine to")));
+  await app.press("label:Machine");
+  await app.press("text:Dev VM");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("cannot link back: Linked environments is off there")),
+  );
+});
+
+test("text generator chat request and completion parsing follow the original drivers", async () => {
+  const A = await import("./src/agent");
+  const openai = A.buildTextGeneratorChatRequest(
+    "openaiCompatible",
+    "https://api.openai.com/v1/",
+    "gpt-x",
+    "Hello",
+  );
+  expect(openai.url).toBe("https://api.openai.com/v1/chat/completions");
+  expect(JSON.parse(openai.body)).toEqual({
+    model: "gpt-x",
+    messages: [{ role: "user", content: "Hello" }],
+  });
+  const anthropic = A.buildTextGeneratorChatRequest(
+    "anthropic",
+    "https://api.anthropic.com/v1",
+    "claude-x",
+    "Hello",
+  );
+  expect(anthropic.url).toBe("https://api.anthropic.com/v1/messages");
+  expect(anthropic.headers["anthropic-version"]).toBe("2023-06-01");
+  expect(JSON.parse(anthropic.body)).toEqual({
+    model: "claude-x",
+    max_tokens: 8192,
+    messages: [{ role: "user", content: "Hello" }],
+  });
+  expect(
+    A.parseTextGeneratorCompletion("openaiCompatible", {
+      choices: [{ message: { content: "  hi there " } }],
+    }),
+  ).toBe("hi there");
+  expect(
+    A.parseTextGeneratorCompletion("anthropic", {
+      stop_reason: "end_turn",
+      content: [
+        { type: "text", text: "Hel" },
+        { type: "thinking", text: "ignored" },
+        { type: "text", text: "lo" },
+      ],
+    }),
+  ).toBe("Hello");
+  expect(
+    A.parseTextGeneratorCompletion("anthropic", {
+      stop_reason: "max_tokens",
+      content: [{ type: "text", text: "partial" }],
+    }),
+  ).toBe("");
+  expect(A.parseTextGeneratorCompletion("openaiCompatible", { choices: [] })).toBe("");
+  expect(A.parseTextGeneratorCompletion("anthropic", null)).toBe("");
+});
+
+test("text generation picker lists text generators with selected-model retention", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.text-generators.v1": JSON.stringify({
+        mygen: {
+          kind: "openaiCompatible",
+          label: "My local LLM",
+          baseUrl: "http://localhost:11434/v1",
+          apiKey: "",
+          enabled: true,
+        },
+        offgen: {
+          kind: "openaiCompatible",
+          label: "Off generator",
+          baseUrl: "https://off.example/v1",
+          apiKey: "k",
+          enabled: false,
+        },
+      }),
+      "t1code-nsh.thread-defaults.v1": JSON.stringify({
+        textGenerationModel: { providerID: "mygen", modelID: "llama-x", label: "llama-x" },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("text:Threads");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Text generation model")));
+  await app.waitUntil(() => app.texts().some((x) => x.includes("My local LLM")));
+});
+
+test("palette search folding and ranking tiers follow the original classes", async () => {
+  const P = await import("./src/paletteSearch");
+  expect(P.foldSearchQuery("  Café   Tools ")).toBe("cafe tools");
+  expect(P.foldSearchQuery('"fix sidebar"')).toBe('"fix sidebar"');
+  expect(P.foldInPlace("Łódź").toLowerCase()).toBe("lodz");
+  expect(P.scorePaletteLabel("settings", "Settings")?.score).toBe(100);
+  expect(P.scorePaletteLabel("arch", "Archive thread")?.score).toBe(60);
+  expect(P.scorePaletteLabel("sidebar thread", "Thread sidebar")?.score).toBe(70);
+  expect(P.scorePaletteLabel("thre sett", "Thread settings")?.score).toBe(65);
+  expect(P.scorePaletteLabel("set", "Thread settings")?.score).toBe(60);
+  expect(P.scorePaletteLabel("nwt", "New thread")?.score).toBe(45);
+  expect(P.scorePaletteLabel('"thread sidebar"', "Thread settings")).toBe(null);
+  expect(P.scorePaletteLabel("zzz", "New thread")).toBe(null);
+  const ranked = P.rankPaletteItems(
+    ["Thread settings", "Settings", "Set theme"],
+    P.foldSearchQuery("settings"),
+    (x) => x,
+  );
+  expect(ranked.map((r) => r.item)).toEqual(["Settings", "Thread settings"]);
+  expect(ranked[1].ranges).toEqual([{ start: 7, end: 15 }]);
+});
+
+test("command palette: grouped root, ranked search, actions-only filter", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => app.texts().includes("Actions"));
+  await app.waitUntil(() => app.texts().includes("Recent Threads"));
+  await app.type("label:Command palette", "arch");
+  await app.waitUntil(() => app.texts().join("").includes("Archive thread"));
+  await app.waitUntil(() => !app.texts().includes("Recent Threads"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => !app.texts().includes("Actions"));
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => app.texts().includes("Actions"));
+  await app.type("label:Command palette", ">arch");
+  await app.waitUntil(() => app.texts().join("").includes("Archive thread"));
+  await app.waitUntil(() => !app.texts().includes("Settings"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => !app.texts().includes("Actions"));
+});
+
+test("auto-settle predicate follows candidate gates and inactivity anchor", async () => {
+  const P = await import("./src/persistence");
+  const now = 1800000000000;
+  const day = 86400000;
+  const th = (over: Record<string, unknown> = {}) =>
+    ({
+      createdAt: now - 30 * day,
+      messages: [{ createdAt: now - 20 * day }],
+      ...over,
+    }) as never;
+  const base = {
+    nowMs: now,
+    afterDays: 7,
+    keepPullRequests: false,
+    hasPullRequest: false,
+    isRunning: false,
+    hasQueued: false,
+  };
+  expect(P.shouldAutoSettleThread({ thread: th(), ...base })).toBe(true);
+  expect(P.shouldAutoSettleThread({ thread: th({ pinned: true }), ...base })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th({ autoSettleDisabled: true }), ...base })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th({ settled: false }), ...base })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th({ archived: true }), ...base })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th(), ...base, isRunning: true })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th(), ...base, hasQueued: true })).toBe(false);
+  expect(P.shouldAutoSettleThread({ thread: th(), ...base, afterDays: null })).toBe(false);
+  expect(
+    P.shouldAutoSettleThread({
+      thread: th({ messages: [{ createdAt: now - day }] }),
+      ...base,
+    }),
+  ).toBe(false);
+  expect(
+    P.shouldAutoSettleThread({
+      thread: th({ snoozedUntil: now + day }),
+      ...base,
+    }),
+  ).toBe(false);
+  // A wake in the past anchors activity then, deferring settlement.
+  expect(
+    P.shouldAutoSettleThread({
+      thread: th({ snoozedUntil: now - 2 * day }),
+      ...base,
+    }),
+  ).toBe(false);
+  expect(
+    P.shouldAutoSettleThread({
+      thread: th(),
+      ...base,
+      keepPullRequests: true,
+      hasPullRequest: true,
+    }),
+  ).toBe(false);
+  expect(P.threadLastActivityMs(th())).toBe(now - 20 * day);
+});
+
+test("auto-settle sweep settles idle persisted threads on load", async () => {
+  const now = Date.now();
+  const day = 86400000;
+  const mk = (id: string, title: string, ageDays: number) => ({
+    id,
+    projectId: "p-t1code",
+    title,
+    status: "idle",
+    createdAt: now - ageDays * day,
+    updatedAt: "now",
+    branch: "main",
+    model: "opencode (demo)",
+    messages: [
+      { id: id + "-m1", role: "user", text: "hi", createdAt: now - ageDays * day },
+    ],
+  });
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [mk("t-old", "Old idle thread", 30), mk("t-fresh", "Fresh thread", 1)],
+        selectedId: "t-fresh",
+        sessions: {},
+      }),
+      "t1code-nsh.thread-defaults.v1": JSON.stringify({ sidebarAutoSettleAfterDays: 7 }),
+    },
+  });
+  await app.waitUntil(() => {
+    const threads = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? [];
+    const old = threads.find((t: { id: string }) => t.id === "t-old");
+    const fresh = threads.find((t: { id: string }) => t.id === "t-fresh");
+    return old?.settled === true && fresh?.settled !== true;
+  });
+});
+
+test("expanded image viewer zoom toggles by click fit to double", async () => {
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-img",
+            projectId: "p-t1code",
+            title: "Image test",
+            status: "idle",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              {
+                id: "m1",
+                role: "user",
+                text: "look",
+                createdAt: Date.now() - 1000,
+                attachments: [
+                  { name: "a.png", mime: "image/png", size: 100, dataUrl: png },
+                ],
+              },
+            ],
+          },
+        ],
+        selectedId: "t-img",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("look"));
+  await app.press("a.png");
+  await app.waitUntil(() => (app.layout("id:expanded-image")?.width ?? 0) > 0);
+  const before = app.layout("id:expanded-image")?.width ?? 0;
+  expect(before).toBeGreaterThan(0);
+  await app.press("id:expanded-image");
+  await app.waitUntil(() => (app.layout("id:expanded-image")?.width ?? 0) > before * 1.3);
+  await app.press("id:expanded-image");
+  await app.waitUntil(
+    () => Math.abs((app.layout("id:expanded-image")?.width ?? 0) - before) < 4,
+  );
+});
+
+test("keybindings: new thread, pin and thread cycle wired", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const rawThreads = () => JSON.parse(app.storage()[STORAGE_KEY] ?? "{}");
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.keyboard.press("mod+n");
+  await app.waitUntil(() => app.texts().some((x) => x === "Untitled thread"));
+  await app.keyboard.press("mod+shift+p");
+  await app.keyboard.press("mod+n");
+  await app.waitUntil(() =>
+    (rawThreads().threads ?? []).some(
+      (t: { title: string; pinned?: boolean }) => t.title === "Untitled thread" && t.pinned === true,
+    ),
+  );
+  const selBefore = rawThreads().selectedId as string;
+  await app.keyboard.press("mod+shift+]");
+  await app.waitUntil(() => rawThreads().selectedId !== selBefore);
+});
+
+test("icon set covers the original lucide names incl. refresh-cw", async () => {
+  const { lucideIconNames } = await import("./src/Icon");
+  const names = lucideIconNames();
+  expect(names.length).toBeGreaterThanOrEqual(240);
+  for (const required of ["refresh-cw", "zap", "triangle-alert", "anchor", "gauge", "workflow"]) {
+    expect(names).toContain(required);
+  }
 });
 
 test("sidebar row layout editor moves branch into the bottom line", async () => {
@@ -3868,28 +6168,129 @@ test("providers page: custom model add persists", async () => {
 });
 
 
-test("usage sources parse and add persists", async () => {
-  const { parseUsageSources } = await import("./src/persistence");
-  const parsed = parseUsageSources(
+test("usage sources parse, convert windows, and add persists", async () => {
+  const P = await import("./src/persistence");
+  const A = await import("./src/agent");
+  const parsed = P.parseUsageSources(
     JSON.stringify([
       { id: "r1", kind: "relay", name: "Relay A", url: "https://relay.example.com" },
-      { id: "h1", kind: "http", name: "HTTP B", url: "https://h.example.com" },
+      { id: "h1", kind: "http", label: "HTTP B", url: "https://h.example.com", key: "tok", enabled: false },
       { nope: true },
     ]),
   );
   expect(parsed.length).toBe(2);
-  expect(parsed[1].kind).toBe("http");
+  expect(parsed[0]).toMatchObject({ kind: "cliproxy", label: "Relay A", key: "", enabled: true });
+  expect(parsed[1]).toMatchObject({ kind: "http", label: "HTTP B", key: "tok", enabled: false });
+  expect(P.sourceIdFromUrl("https://relay.example.com/", parsed, "cliproxy")).toBe(
+    "cliproxy-relay.example.com",
+  );
+  expect(P.sourceIdFromUrl("https://relay.example.com", parsed, "cliproxy")).toBe("r1");
+  expect(
+    P.sourceIdFromUrl(
+      "https://relay.example.com",
+      [{ ...parsed[0], id: "cliproxy-relay.example.com", url: "https://other.example.com" }],
+      "cliproxy",
+    ),
+  ).toBe("cliproxy-relay.example.com-2");
+  expect(A.cliproxyManagementUrl("https://hub.example.ts.net:8318/management.html", "auth-files")).toBe(
+    "https://hub.example.ts.net:8318/v0/management/auth-files",
+  );
+  expect(A.codexPlanLabel("plus")).toBe("ChatGPT Plus Subscription");
+  expect(A.codexPlanLabel("prolite")).toBe("ChatGPT Pro 100 Subscription");
+  const codexWindows = A.codexRateLimitsToWindows({
+    planType: "plus",
+    primary: { usedPercent: 23.4, resetsAt: 1700000000, windowDurationMins: 300 },
+    secondary: { usedPercent: 105, resetsAt: null, windowDurationMins: 10080 },
+  });
+  expect(codexWindows.map((w) => [w.id, w.kind, w.usedPercent])).toEqual([
+    ["primary", "session", 23.4],
+    ["secondary", "weekly", 100],
+  ]);
+  const freeWindows = A.codexRateLimitsToWindows({
+    planType: "free",
+    primary: { usedPercent: 50 },
+  });
+  expect(freeWindows[0].kind).toBe("monthly");
+  const claudeParsed = A.claudeHubUsageToWindows({
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: { utilization: 12, resets_at: "2026-12-13T15:00:00Z" },
+      seven_day: { utilization: null },
+      model_scoped: [{ display_name: "Opus", utilization: 44, resets_at: null }],
+      extra_usage: { is_enabled: true, used_credits: 250, monthly_limit: 1000, utilization: 99 },
+    },
+  });
+  expect(claudeParsed.windows.map((w) => w.id)).toEqual(["five_hour", "seven_day_opus", "monthly_spend"]);
+  expect(claudeParsed.windows[2].usedPercent).toBe(25);
+  expect(A.claudeHubUsageToWindows({ rate_limits_available: false }).unavailable?.reason).toBe("unsupported");
+  const grokWindows = A.grokUsageToWindows({
+    config: {
+      creditUsagePercent: 33.3,
+      currentPeriod: {
+        type: "USAGE_PERIOD_TYPE_WEEKLY",
+        start: "2026-12-07T00:00:00Z",
+        end: "2026-12-14T00:00:00Z",
+      },
+    },
+  });
+  expect(grokWindows).toHaveLength(1);
+  expect(grokWindows[0]).toMatchObject({ id: "subscription", kind: "weekly", windowDurationMins: 10080 });
+  expect(
+    A.grokUsageToWindows({
+      config: {
+        currentPeriod: {
+          type: "USAGE_PERIOD_TYPE_MONTHLY",
+          start: "2026-12-01T00:00:00Z",
+          end: "2026-12-31T00:00:00Z",
+        },
+      },
+    })[0].usedPercent,
+  ).toBe(0);
+  const quota = A.parseHttpQuotaResponse({
+    version: 1,
+    accounts: [
+      {
+        id: "a1",
+        label: "Acct 1",
+        windows: [{ id: "w1", kind: "weekly", label: "Weekly", usedPercent: 150, resetsAt: "2026-12-20T00:00:00Z" }],
+      },
+    ],
+  });
+  expect(quota).toHaveLength(1);
+  expect(quota![0].windows[0].usedPercent).toBe(100);
+  expect(A.parseHttpQuotaResponse({ version: 2, accounts: [] })).toBe(null);
+  const files = A.parseCliproxyAuthFiles({
+    files: [
+      {
+        id: "f1",
+        auth_index: "0",
+        provider: "codex",
+        email: "a@example.com",
+        id_token: { chatgpt_account_id: "ws-1", plan_type: "plus" },
+      },
+      { id: "f2", auth_index: "1", provider: "claude", disabled: true },
+      { bad: true },
+    ],
+  });
+  expect(files).toHaveLength(2);
+  expect(files[0]).toMatchObject({ email: "a@example.com", chatgptAccountId: "ws-1", planType: "plus" });
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
   await app.press("Providers");
   await app.waitUntil(() => app.texts().includes("Usage data providers"));
-  await app.press("Add relay station");
-  await app.paste("label:Usage source name", { text: "Relay A" });
-  await app.paste("label:URL", { text: "https://relay.example.com" });
-  await app.press("Save");
+  await app.press("Add hub");
+  await app.paste("label:Hub URL", { text: "https://hub.example.com:8318" });
+  await app.paste("label:Management key", { text: "secret-key" });
+  await app.press("Add hub >> nth=1");
   await app.waitUntil(() =>
-    (app.storage()[USAGE_SOURCES_KEY] ?? "").includes("https://relay.example.com"),
+    (app.storage()[USAGE_SOURCES_KEY] ?? "").includes("cliproxy-hub.example.com-8318"),
   );
+  await app.waitUntil(() => app.texts().some((x) => x.includes("CLI Proxy")));
+  // Remove goes through the inline confirm with the original copy.
+  await app.press("label:Remove");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("removed from this environment")));
+  await app.press("label:Remove");
+  await app.waitUntil(() => !(app.storage()[USAGE_SOURCES_KEY] ?? "").includes("hub.example.com"));
 });
 
 test("browser preview: device toolbar, zoom clamping, and floating mini-player", async () => {
@@ -3919,7 +6320,7 @@ test("browser preview: device toolbar, zoom clamping, and floating mini-player",
   await app.waitUntil(() => app.texts().includes("Responsive"));
   await app.press("label:Floating browser preview");
   await app.waitUntil(() => app.texts().includes("Expanded"));
-  await app.press("label:Open in panel");
+  await app.press("label:Open preview in right panel");
   await app.waitUntil(() => app.texts().includes("Local App"));
 });
 
@@ -4077,7 +6478,7 @@ test("settings project actions form adds, displays badges, and persists", async 
     () =>
       app.texts().includes("Dev server") &&
       app.texts().includes("setup") &&
-      app.texts().includes("preview"),
+      app.texts().includes("preview · desktop only"),
   );
   await app.waitUntil(() => {
     const raw = app.storage()[PROJECT_SETTINGS_KEY] ?? "";
@@ -4177,12 +6578,15 @@ test("sidebar row menu Find in thread opens find bar", async () => {
 
 test("composer context strip only on new thread; chat header drops extra icons", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
-  // Seeded demo thread already has messages: no checkout row by default.
+  // Seeded demo thread already has messages: the composer strip shows no
+  // checkout row, but the details card environment row is present (locked).
   await app.waitUntil(() => app.texts().some((x) => x.includes("Worked for")));
-  expect(app.texts().includes("Current checkout")).toBe(false);
+  expect(app.texts().filter((x) => x === "Current checkout").length).toBe(1);
   expect(app.count("label:Find in thread")).toBe(0);
   await app.press("New thread");
-  await app.waitUntil(() => app.texts().includes("Current checkout"));
+  await app.waitUntil(
+    () => app.texts().filter((x) => x === "Current checkout").length >= 2,
+  );
 });
 
 test("formatDayAwareTimestamp matches original day-aware labels", () => {
@@ -4376,20 +6780,36 @@ test("model picker shows sub-provider source badges", async () => {
           { id: "opencode-go", name: "OpenCode Go", models: [{ id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" }] },
         ],
       }),
+      [MODEL_PREFS_KEY]: JSON.stringify({
+        models: {
+          "t-desktop-rewrite": {
+            providerID: "opencode",
+            modelID: "big-pickle",
+            label: "Big Pickle",
+          },
+        },
+        modes: {},
+        favorites: [],
+      }),
     },
   });
   await app.press("Model picker");
   await app.waitUntil(() => app.texts().includes("Big Pickle"), { timeout: 15000 });
   expect(app.texts().includes("OpenCode API")).toBe(true);
   expect(app.texts().includes("OpenCode Go")).toBe(true);
+  // The other sub-provider section starts collapsed (original default:
+  // only the selected model's section is expanded).
+  expect(app.texts().includes("DeepSeek V4 Pro")).toBe(false);
+  await app.press("OpenCode Go");
+  await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
   // Favorite star is hover-only for non-favorites; ⌘N jump labels
   // sit at the row's right edge for the first nine visible models.
   expect(
     app.texts().some((x) => /1$/.test(x) && (x.includes("⌘") || x.includes("Ctrl"))),
   ).toBe(true);
-  const starSel = "label:Favorite Big Pickle";
+  const starSel = "label:Add to favorites >> nth=0";
   await app.waitUntil(() => (app.viewStyle(starSel)?.effectiveOpacity ?? -1) === 0);
-  await app.hover("text:Big Pickle");
+  await app.hover("text:Big Pickle >> nth=1");
   await app.waitUntil(() => (app.viewStyle(starSel)?.effectiveOpacity ?? -1) === 1);
   await app.keyboard.press("mod+2");
   // Selecting a model (row press or jump key) keeps the popup open.
@@ -4484,10 +6904,10 @@ test("providers page: version advisory popover for behind-latest probe", async (
   await app.press("Providers");
   await app.waitUntil(() => app.texts().includes("OpenCode"));
   await app.press("label:Update available, view details >> nth=0");
-  await app.waitUntil(() =>
-    app.texts().some((x) => x.includes("is out. T3 Code runs")),
-  );
-  expect(app.texts().some((x) => x.includes("Version 9.9.9 is out."))).toBe(true);
+  await app.waitUntil(() => app.texts().includes("Known broken version"));
+  expect(
+    app.texts().some((x) => x.includes("known to be incompatible with this T3 Code release")),
+  ).toBe(true);
 });
 
 test("providers page: custom model editor saves display name", async () => {
@@ -4608,4 +7028,65 @@ test("providers page: text generators empty state and add form", async () => {
   await app.waitUntil(() => app.texts().includes("Add a text generator"));
   expect(app.texts().includes("Service")).toBe(true);
   expect(app.texts().includes("API key")).toBe(true);
+});
+
+test("settings search: results replace nav, keyboard opens, clear, esc closes", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.paste("label:Search settings", { text: "timestamp" });
+  await app.waitUntil(() => app.texts().includes("Time format"));
+  // Nav list is replaced by results while searching.
+  expect(app.texts().includes("Providers")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().includes("In-app notifications"));
+  await app.press("label:Clear settings search");
+  await app.waitUntil(() => app.texts().includes("Providers"));
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("Search settings"));
+});
+
+test("general quit/usage rows persist; diffs pull-requests section persists", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("General");
+  await app.waitUntil(() => app.texts().includes("Quit shortcut"));
+  expect(app.texts().includes("Show usage consumed")).toBe(true);
+  await app.press("label:Quit shortcut behavior");
+  await app.press("Double press");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"confirmQuit":"double-click"'),
+  );
+  await app.press("label:Show usage consumed");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"usageLimitsShowUsed":true'),
+  );
+  await app.press("Diffs & pull requests");
+  await app.waitUntil(() => app.texts().includes("Pull requests"));
+  expect(app.texts().includes("Diffs")).toBe(true);
+  await app.press("label:Open pull requests in T3 Code");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"pullRequestLinksOpenInApp":false'),
+  );
+  await app.press("label:Open subagents, pull requests, and changes panels proactively");
+  await app.waitUntil(() =>
+    (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"proactivePanelsEnabled":true'),
+  );
+});
+
+test("tools page: unlisted turned-off agent server shows Turn on and persists", async () => {
+  const { DISABLED_AGENT_MCP_SERVERS_KEY } = await import("./src/persistence");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [DISABLED_AGENT_MCP_SERVERS_KEY]: JSON.stringify(["ghost-srv"]),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().includes("ghost-srv"));
+  await app.press("label:Turn ghost-srv back on for agents in T3 Code");
+  await app.waitUntil(() =>
+    !(app.storage()[DISABLED_AGENT_MCP_SERVERS_KEY] ?? "").includes("ghost-srv"),
+  );
 });

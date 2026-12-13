@@ -1,5 +1,6 @@
-import { Clipboard, colorScheme, keymap, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { Clipboard, colorScheme, effect, keymap, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { homedir } from "os";
+import { platform } from "process";
 import {
   resolveSidebarRowLayout,
   resolveSidebarRowLines,
@@ -11,7 +12,7 @@ import { canSnoozeThread, isThreadSnoozed, machineName, orderThreadsForJump, res
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { projectMonogramStyle, type Project, type Thread } from "./data";
+import { projectIconColorHex, projectMonogramStyle, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { formatWorkingDuration, t } from "./i18n";
 
@@ -35,6 +36,31 @@ function IconButton(props: {
 // Plain functions (not JSX components) so list rows re-execute when the
 // parent re-renders — nested component instances are reused by position.
 function renderProjectBadge(project: Project, scheme: "light" | "dark") {
+  const icon = project.icon;
+  if (icon?.kind === "lucide" && icon.name) {
+    const hex = projectIconColorHex(icon.color);
+    return (
+      <View
+        class="size-4 items-center justify-center rounded-[4px] shrink-0"
+        style={{ backgroundColor: hex + "24" }}
+      >
+        <Icon name={icon.name} size={11} color={hex} scheme={scheme} />
+      </View>
+    );
+  }
+  if (icon?.kind === "monogram" && icon.text) {
+    const hex = projectIconColorHex(icon.color);
+    return (
+      <View
+        class="size-4 items-center justify-center rounded-[4px] shrink-0"
+        style={{ backgroundColor: hex + "24" }}
+      >
+        <Text class="font-mono text-[9px] font-bold leading-none" style={{ color: hex }}>
+          {icon.text}
+        </Text>
+      </View>
+    );
+  }
   const mono = projectMonogramStyle(project.name, scheme);
   return (
     <View
@@ -373,6 +399,9 @@ export function Sidebar(props: {
   onRegenerateTitle: (id: string) => void;
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
+  onToggleProjectPin: (project: Project) => void;
+  onOpenProviders: () => void;
+  providerUpdates: { name: string; latestVersion: string }[];
   groupsEnabled: boolean;
   snoozePresetsForProject: (projectId: string) => SnoozePresetSetting[];
   onSnoozeThread: (id: string, untilMs: number) => void;
@@ -404,13 +433,34 @@ export function Sidebar(props: {
   rowLayout?: StoredSidebarRowLayout;
   envIsDev: boolean;
   envVersion?: string;
+  onProbeCurrentBranch?: (project: Project) => Promise<string | null>;
+  environmentLabel?: (envId: string) => string | undefined;
   scheme?: "light" | "dark";
 }) {
   const query = signal("");
   const searchHistory = signal<string[]>([]);
   const scopedProjectId = signal<string | null>(null);
+  const scopeQuery = signal("");
+  const pillDismissedKey = signal<string | null>(null);
+  const providerPillKey = () =>
+    props.providerUpdates.map((u) => u.name + "@" + u.latestVersion).join("|");
+  const providerPillVisible = () =>
+    props.providerUpdates.length > 0 && pillDismissedKey() !== providerPillKey();
   const projectOf = (id: string) =>
     props.projects.find((p) => p.id === id) ?? props.projects[0];
+  const currentBranchByProject = signal<Record<string, string | null>>({});
+  effect(() => {
+    for (const p of props.projects) {
+      if (!p.path || p.id in currentBranchByProject()) continue;
+      void props.onProbeCurrentBranch?.(p)
+        .then((b) =>
+          currentBranchByProject.set({ ...currentBranchByProject(), [p.id]: b }),
+        )
+        .catch(() =>
+          currentBranchByProject.set({ ...currentBranchByProject(), [p.id]: null }),
+        );
+    }
+  });
   const recordSearch = (raw: string) => {
     const q = raw.trim();
     if (!q) return;
@@ -493,7 +543,7 @@ export function Sidebar(props: {
         label: t("New thread in group"),
         icon: "square-pen",
         onSelect: () => {},
-        submenu: props.projects.map((p) => ({
+        submenu: props.projects.filter((p) => !p.archived).map((p) => ({
           label: p.name,
           onSelect: () => props.onNewThreadInGroup(group, p.id),
         })),
@@ -805,9 +855,14 @@ export function Sidebar(props: {
             </Text>
           </View>
           <View class="flex-row items-center gap-2">
-            <Icon name="laptop" size={12} color={token("muted-foreground")} />
+            <Icon
+              name={project.envId ? "server" : "laptop"}
+              size={12}
+              color={token("muted-foreground")}
+            />
             <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
-              {machineNameText()}
+              {(project.envId ? props.environmentLabel?.(project.envId) : undefined) ??
+                machineNameText()}
             </Text>
           </View>
           {thread.branch ? (
@@ -823,6 +878,17 @@ export function Sidebar(props: {
               <Icon name="folder-git-2" size={12} color={token("muted-foreground")} />
               <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
                 {worktreeLeaf}
+              </Text>
+            </View>
+          ) : null}
+          {!thread.workspacePath &&
+          thread.branch &&
+          currentBranchByProject()[project.id] &&
+          currentBranchByProject()[project.id] !== thread.branch ? (
+            <View class="flex-row items-start gap-2">
+              <Icon name="info" size={12} color={token("warning")} />
+              <Text class="flex-1 text-xs text-warning-foreground">
+                {t("You're currently checked out on another branch.")}
               </Text>
             </View>
           ) : null}
@@ -918,6 +984,12 @@ export function Sidebar(props: {
           trigger={rowView}
           popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
         >
+        {props.onFindInThread ? (
+          <MenuItem class={itemClass} onSelect={() => props.onFindInThread?.(thread.id)}>
+            <Icon name="text-search" size={14} />
+            <Text>{t("Find in thread")}</Text>
+          </MenuItem>
+        ) : null}
         {thread.branch ? (
           <MenuItem class={itemClass} onSelect={() => props.onNewThreadOnBranch(thread.id)}>
             <Icon name="message-square-plus" size={14} />
@@ -927,10 +999,6 @@ export function Sidebar(props: {
         <MenuItem class={itemClass} onSelect={() => props.onTogglePinThread(thread.id)}>
           <Icon name={thread.pinned ? "pin-off" : "pin"} size={14} />
           <Text>{thread.pinned ? t("Unpin thread") : t("Pin thread")}</Text>
-        </MenuItem>
-        <MenuItem class={itemClass} onSelect={() => props.onFindInThread?.(thread.id)}>
-          <Icon name="text-search" size={14} />
-          <Text>{t("Find in thread")}</Text>
         </MenuItem>
         <MenuItem
           class={itemClass}
@@ -964,7 +1032,10 @@ export function Sidebar(props: {
                 ) : null}
               </MenuItem>
             ))}
-            <MenuSeparator class="my-1 h-px bg-border" />
+            {resolveSnoozePresets(props.snoozePresetsForProject(thread.projectId), Date.now())
+              .length > 0 ? (
+                <MenuSeparator class="my-1 h-px bg-border" />
+              ) : null}
             <MenuItem class={itemClass} onSelect={() => props.onCustomSnooze(thread.id)}>
               <Text>{t("Custom…")}</Text>
             </MenuItem>
@@ -1098,10 +1169,12 @@ export function Sidebar(props: {
         <MenuSeparator class="my-1 h-px bg-border" />
         <Submenu trigger={submenuTrigger(t("Copy"), "copy")} back={backRow}>
           <MenuItem class={itemClass} onSelect={() => copy(project.path)}>
+            <Icon name="folder" size={14} />
             <Text>{t("Path")}</Text>
           </MenuItem>
           {thread.branch ? (
             <MenuItem class={itemClass} onSelect={() => copy(thread.branch)}>
+              <Icon name="git-branch" size={14} />
               <Text>{t("Branch")}</Text>
             </MenuItem>
           ) : null}
@@ -1111,6 +1184,7 @@ export function Sidebar(props: {
               copy([thread.title, ...thread.messages.map((m) => m.text)].join("\n\n"))
             }
           >
+            <Icon name="message-square" size={14} />
             <Text>{t("Thread")}</Text>
           </MenuItem>
           <MenuItem class={itemClass} onSelect={() => copy(thread.id)}>
@@ -1249,9 +1323,15 @@ export function Sidebar(props: {
           clears them so the panel toggle/title never overlap. */}
       <TitleBar class="h-[52px] flex-row items-center gap-1 pl-[76px] pr-3">
         <IconButton icon="panel-left" label={t("Toggle sidebar")} onPress={props.onToggleSidebar} />
-        <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
-          t1code-nsh
-        </Text>
+        <Button
+          class="rounded-md px-1 py-0.5 hover:bg-sidebar-row-hover"
+          accessibilityLabel={t("T3 Code home")}
+          onPress={props.onNewThread}
+        >
+          <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
+            t1code-nsh
+          </Text>
+        </Button>
         {props.envMode === "pill" && props.envIsDev ? (
           <View class="border border-border rounded-full px-1.5 py-0.5 bg-background">
             <Text class="text-[10px] font-medium text-foreground">{t("Dev")}</Text>
@@ -1260,6 +1340,7 @@ export function Sidebar(props: {
         <Button
           class={`size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover${props.canGoBack ? "" : " opacity-50"}`}
           accessibilityLabel={t("Go back")}
+          tooltip={t("Go back") + " (" + (platform === "macos" ? "⌘" : "Ctrl+") + "[)"}
           disabled={!props.canGoBack}
           onPress={props.onGoBack}
         >
@@ -1268,6 +1349,7 @@ export function Sidebar(props: {
         <Button
           class={`size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover${props.canGoForward ? "" : " opacity-50"}`}
           accessibilityLabel={t("Go forward")}
+          tooltip={t("Go forward") + " (" + (platform === "macos" ? "⌘" : "Ctrl+") + "])"}
           disabled={!props.canGoForward}
           onPress={props.onGoForward}
         >
@@ -1283,7 +1365,7 @@ export function Sidebar(props: {
             onChange={(e) => query.set(e.value)}
             onSubmit={() => recordSearch(query())}
             placeholder={t("Search")}
-            accessibilityLabel={t("Search")}
+            accessibilityLabel={t("Search threads")}
             class="flex-1 h-7 text-sm font-medium text-foreground"
           />
           {searchHistory().length > 0 ? (
@@ -1328,12 +1410,20 @@ export function Sidebar(props: {
             </Button>
           ) : null}
         </View>
-        {/* Project scope filter menu (Sidebar.tsx:3558-3645) */}
+        {/* Project scope filter menu (SidebarProjectScopeMenu): searchable
+            combobox in the original; NSH Menu + filter input. Multi-select
+            (Shift-click) has no NSH Menu equivalent and is not supported. */}
         <Menu
           trigger={
             <View
               class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
-              accessibilityLabel={t("Projects")}
+              accessibilityLabel={
+                scopedProjectId()
+                  ? t("Projects: %{projects}", {
+                      projects: projectOf(scopedProjectId()!).name,
+                    })
+                  : t("Projects")
+              }
             >
               {scopedProjectId() ? (
                 renderProjectBadge(projectOf(scopedProjectId()!), props.scheme ?? colorScheme())
@@ -1344,24 +1434,78 @@ export function Sidebar(props: {
           }
           popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-md"
         >
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => scopedProjectId.set(null)}
-          >
-            <Icon name="folder" size={13} />
-            <Text class="flex-1">{t("All projects")}</Text>
-            {scopedProjectId() === null ? <Icon name="check" size={13} /> : null}
-          </MenuItem>
-          {props.projects.map((p) => (
+          <View class="px-2 py-1.5">
+            <Input
+              value={scopeQuery()}
+              onChange={(e) => scopeQuery.set(e.value)}
+              placeholder={t("Search projects...")}
+              accessibilityLabel={t("Search projects")}
+              class="w-full h-8 text-sm px-2 border border-border rounded-md bg-background text-foreground"
+            />
+          </View>
+          {scopeQuery().trim() === "" ? (
             <MenuItem
               class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-              onSelect={() => scopedProjectId.set(p.id)}
+              onSelect={() => scopedProjectId.set(null)}
             >
-              {renderProjectBadge(p, props.scheme ?? colorScheme())}
-              <Text class="flex-1">{p.name}</Text>
-              {scopedProjectId() === p.id ? <Icon name="check" size={13} /> : null}
+              <Icon name="folder" size={13} />
+              <Text class="flex-1">{t("All projects")}</Text>
+              {scopedProjectId() === null ? <Icon name="check" size={13} /> : null}
             </MenuItem>
-          ))}
+          ) : null}
+          {props.projects
+            .filter((p) => !p.archived)
+            .filter(
+              (p) =>
+                scopeQuery().trim() === "" ||
+                p.name.toLowerCase().includes(scopeQuery().trim().toLowerCase()),
+            )
+            .map((p) => (
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                onSelect={() => scopedProjectId.set(p.id)}
+              >
+                {renderProjectBadge(p, props.scheme ?? colorScheme())}
+                <Text class="flex-1">{p.name}</Text>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                  accessibilityLabel={
+                    p.pinned
+                      ? t("Unpin %{name}", { name: p.name })
+                      : t("Pin %{name}", { name: p.name })
+                  }
+                  tooltip={
+                    p.pinned
+                      ? t("Unpin %{name}", { name: p.name })
+                      : t("Pin %{name}", { name: p.name })
+                  }
+                  onPress={() => props.onToggleProjectPin(p)}
+                >
+                  <Icon
+                    name="pin"
+                    size={13}
+                    color={p.pinned ? token("foreground") : token("secondary-label")}
+                  />
+                </Button>
+                <Button
+                  class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                  accessibilityLabel={t("Project settings for %{project}", { project: p.name })}
+                  tooltip={t("Project settings for %{project}", { project: p.name })}
+                  onPress={() => props.onOpenProjectSettings()}
+                >
+                  <Icon name="settings" size={13} color={token("secondary-label")} />
+                </Button>
+                {scopedProjectId() === p.id ? <Icon name="check" size={13} /> : null}
+              </MenuItem>
+            ))}
+          {scopeQuery().trim() !== "" &&
+          !props.projects
+            .filter((p) => !p.archived)
+            .some((p) => p.name.toLowerCase().includes(scopeQuery().trim().toLowerCase())) ? (
+            <Text class="px-3 py-2 text-xs text-muted-foreground">
+              {t("No matching projects.")}
+            </Text>
+          ) : null}
           <MenuSeparator class="my-1 h-px bg-border" />
           <MenuItem
             class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
@@ -1546,6 +1690,51 @@ export function Sidebar(props: {
           <Text class="text-[11px] text-muted-foreground">
             {props.agentNote}
           </Text>
+        </View>
+      ) : null}
+      {providerPillVisible() ? (
+        <View class="mx-2 mb-1 flex-row items-center gap-2 rounded-lg border border-amber-600/25 bg-amber-500/10 px-2 py-1.5">
+          <Icon name="info" size={13} color={token("warning")} />
+          <Button
+            class="flex-1 min-w-0"
+            accessibilityLabel={
+              props.providerUpdates.length === 1
+                ? t("%{providers} still appears outdated. Review provider settings for details.", {
+                    providers: props.providerUpdates[0]!.name,
+                  })
+                : t("%{providers} still appear outdated. Review provider settings for details.", {
+                    providers: props.providerUpdates.map((u) => u.name).join(", "),
+                  })
+            }
+            tooltip={
+              props.providerUpdates.length === 1
+                ? t("%{providers} still appears outdated. Review provider settings for details.", {
+                    providers: props.providerUpdates[0]!.name,
+                  })
+                : t("%{providers} still appear outdated. Review provider settings for details.", {
+                    providers: props.providerUpdates.map((u) => u.name).join(", "),
+                  })
+            }
+            onPress={() => props.onOpenProviders()}
+          >
+            <Text class="text-xs font-medium text-amber-700 dark:text-amber-300">
+              {props.providerUpdates.length === 1
+                ? t("%{provider} still needs an update", {
+                    provider: props.providerUpdates[0]!.name,
+                  })
+                : t("%{count} providers still need updates", {
+                    count: String(props.providerUpdates.length),
+                  })}
+            </Text>
+          </Button>
+          <Button
+            class="size-5 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            accessibilityLabel={t("Dismiss provider update notice")}
+            tooltip={t("Dismiss until provider status changes")}
+            onPress={() => pillDismissedKey.set(providerPillKey())}
+          >
+            <Icon name="x" size={12} color={token("secondary-label")} />
+          </Button>
         </View>
       ) : null}
       <View class="flex-row items-center gap-1 border-t border-sidebar-border/50 px-2 py-1.5">
