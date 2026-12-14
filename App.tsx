@@ -96,7 +96,7 @@ import {
   type BotTemplateId,
 } from "./src/bots";
 import { foldSearchQuery, foldInPlace, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
-import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, threadPendingApproval, type Message, type Project, type Thread } from "./src/data";
+import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
 import {
   DetailsCard,
   resolveThreadDetailsCardMode,
@@ -3324,6 +3324,8 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     purpose: string;
     template: BotTemplateId;
     model: ModelSelection | null;
+    icon: string;
+    iconColor: ProjectIconColor;
   }): BotRecord => {
     const slug = uniqueBotSlug(input.name, new Set(bots().map((b) => b.slug)));
     const now = Date.now();
@@ -3338,6 +3340,8 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
       memory: defaultMemoryTemplate({ name: input.name.trim(), purpose: input.purpose }),
       memoryFiles: [{ relativePath: "README.md", content: defaultMemoryReadme() }],
       model: input.model,
+      icon: input.icon.trim() || "bot",
+      iconColor: input.iconColor,
       maxSoulBytes: 8192,
       maxMemoryBytes: 8192,
       createdAt: now,

@@ -159,6 +159,7 @@ import type {
 import type { CachedProviderProbe, CustomModelDefinition, CustomModelDescriptor, TextGeneratorEntry, UsageSource } from "./persistence";
 import { sourceIdFromUrl } from "./persistence";
 import { PROJECT_ICON_COLORS, projectIconColorHex, projectMonogramStyle, type Project, type ProjectIconColor, type ProjectIconOverride, type Thread } from "./data";
+import { botIconUri, filterKubaiIconNames } from "./kubaiIcons";
 import {
   BROWSER_SETTINGS_KEY,
   DEFAULT_BROWSER_SETTINGS,
@@ -2239,7 +2240,7 @@ export function SettingsView(props: {
   bots: BotRecord[];
   botMemoryTarget: string | null;
   botEditTarget: string | null;
-  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
+  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null; icon: string; iconColor: ProjectIconColor }) => BotRecord;
   onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
   onDeleteBot: (slug: string) => void;
   onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"]; purpose?: string }) => void;
@@ -2933,7 +2934,7 @@ type SettingsContentProps = {
   bots: BotRecord[];
   botMemoryTarget: string | null;
   botEditTarget: string | null;
-  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null }) => BotRecord;
+  onCreateBot: (input: { name: string; purpose: string; template: BotTemplateId; model: ModelSelection | null; icon: string; iconColor: ProjectIconColor }) => BotRecord;
   onUpdateBot: (slug: string, patch: { title?: string; purpose?: string; model?: ModelSelection | null }) => void;
   onDeleteBot: (slug: string) => void;
   onSaveBotFiles: (slug: string, files: { soul: string; memory: string; memoryFiles: BotRecord["memoryFiles"]; purpose?: string }) => void;
@@ -3842,6 +3843,9 @@ function SettingsContent(props: SettingsContentProps) {
   const createBotPurpose = signal("");
   const createBotTemplate = signal<BotTemplateId>("general");
   const createBotModel = signal<ModelSelection | null>(null);
+  const createBotIcon = signal("bot");
+  const createBotIconColor = signal<ProjectIconColor>("gray");
+  const createBotIconQuery = signal("");
   const editBotSlug = signal<string | null>(null);
   const editBotName = signal("");
   const purposeDraft = signal("");
@@ -9151,6 +9155,9 @@ const renderBots = () => {
     createBotPurpose.set("");
     createBotTemplate.set("general");
     createBotModel.set(null);
+    createBotIcon.set("bot");
+    createBotIconColor.set("gray");
+    createBotIconQuery.set("");
   };
   const openMemoryEditor = (slug: string) => {
     props.onOpenBotMemory(slug);
@@ -9298,6 +9305,58 @@ const renderBots = () => {
                 {t(BOT_TEMPLATES.find((tpl) => tpl.id === createBotTemplate())?.hint ?? BOT_TEMPLATES[0].hint)}
               </Text>
             </View>
+            <View class="gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">{t("Icon")}</Text>
+              <View class="flex-row items-center gap-1.5">
+                <Image
+                  src={botIconUri(createBotIcon(), createBotIconColor())}
+                  style={{ width: 28, height: 28 }}
+                  accessibilityLabel=""
+                />
+                <Input
+                  value={createBotIconQuery()}
+                  onChange={(e) => createBotIconQuery.set(e.value)}
+                  accessibilityLabel={t("Search icons")}
+                  placeholder={t("Search icons")}
+                  class="flex-1 h-8 rounded-md border border-border bg-background px-2 text-sm text-foreground"
+                />
+              </View>
+              <View class="flex-row flex-wrap gap-1.5 max-h-40 overflow-hidden">
+                {filterKubaiIconNames(createBotIconQuery()).map((name) => (
+                  <Button
+                    class={
+                      "size-8 items-center justify-center rounded-md border " +
+                      (createBotIcon() === name
+                        ? "border-primary bg-accent/40"
+                        : "border-border/60 hover:bg-accent")
+                    }
+                    accessibilityLabel={name}
+                    onPress={() => createBotIcon.set(name)}
+                  >
+                    <Image
+                      src={botIconUri(name, createBotIconColor())}
+                      style={{ width: 20, height: 20 }}
+                      accessibilityLabel=""
+                    />
+                  </Button>
+                ))}
+              </View>
+              <View class="flex-row flex-wrap gap-1.5">
+                {PROJECT_ICON_COLORS.map((color) => (
+                  <Button
+                    class={
+                      "size-5 rounded-full border-2 " +
+                      (createBotIconColor() === color.value
+                        ? "border-foreground"
+                        : "border-transparent")
+                    }
+                    style={{ backgroundColor: color.hex }}
+                    accessibilityLabel={color.value}
+                    onPress={() => createBotIconColor.set(color.value)}
+                  />
+                ))}
+              </View>
+            </View>
             <View class="flex-row items-center gap-2 justify-end">
               <Button
                 class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
@@ -9319,6 +9378,8 @@ const renderBots = () => {
                     purpose: createBotPurpose().trim(),
                     template: createBotTemplate(),
                     model: createBotModel(),
+                    icon: createBotIcon(),
+                    iconColor: createBotIconColor(),
                   });
                   closeCreate();
                   flashSettingsToast(t("Bot created"));
@@ -9338,8 +9399,6 @@ const renderBots = () => {
           <View class="border border-border rounded-lg px-4">
             {sortedBots.map((bot, idx) => {
               const archiveCount = bot.memoryFiles.length;
-              const templateColor =
-                BOT_TEMPLATES.find((tpl) => tpl.id === bot.template)?.color ?? "#0284c7";
               const consolidating = consolidatingSlug() === bot.slug;
               return (
                 <View
@@ -9350,14 +9409,11 @@ const renderBots = () => {
                 >
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2">
-                      <View
-                        class="size-6 shrink-0 items-center justify-center rounded-full"
-                        style={{ backgroundColor: templateColor }}
-                      >
-                        <Text class="text-[10px] font-semibold text-white">
-                          {bot.title.slice(0, 1).toUpperCase()}
-                        </Text>
-                      </View>
+                      <Image
+                        src={botIconUri(bot.icon, bot.iconColor)}
+                        style={{ width: 22, height: 22 }}
+                        accessibilityLabel=""
+                      />
                       <Text
                         class="flex-1 min-w-0 text-sm font-medium text-foreground"
                         style={{ numberOfLines: 1 }}

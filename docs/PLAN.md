@@ -4853,3 +4853,22 @@ PR 失败检查修复（2026-12-14，P1-f）：
   构造有测试）。
   验证：新增 fix failing checks 测试（失败/待处理检查入选、通过项排除、URL 与
   detailsUrl、无失败返回 null、无编号时用 this pull request）。
+
+Bots Kubai 图标选择器（2026-12-14，P1-f）：
+  原版创建机器人用 KubaiProjectIcon/KubaiIconPicker（kubai-icons-react）：51 个图标 +
+  关键词过滤 + 颜色 palette。NSH 之前机器人行是模板色首字母圆点、无图标。本轮：
+  src/kubaiIcons.ts（生成文件，来自原版 node_modules 的 kubai-icons 0.21.1
+  dist/icons/*.js 的 markup，51 个名称与关键词对齐 kubaiIconCatalog.ts；提供
+  KUBAI_ICON_ENTRIES、filterKubaiIconNames、kubaiIconMarkup（解析包内 var(--ki-*)
+  回退色、把 color-mix(in srgb, A p%, B) 与 (A, B p%) 两种形式按权重混成 hex、
+  替换 __K__/currentColor）、kubaiIconUri（data:image/svg+xml）、botIconUri、
+  kubaiColorHex）；BotRecord 增 icon/iconColor（默认 bot/gray，parseBots 校验），
+  创建标签输入 icon/iconColor；设置 Bots 创建对话框加图标区（预览 + 搜索框 +
+  51 图标网格 + 18 色 palette），机器人列表行改用该图标（替代首字母圆点）。
+  偏差（记于此）：颜色按原版 palette 值但不逐色翻译无障碍名；编辑对话框仍只改
+  Name（原版同样仅 Name）；图标来自 0.21.1 的 duotone markup，data URI 里已把
+  var/color-mix 预解析为 hex（headless SVG 解码器对部分组合图标仍打印 r 警告，
+  但图标数据有效）；无 hover/active 动效（原版有 Kubai motion）。
+  验证：新增 kubai icons 测试（目录 51、关键词过滤、data URI 上色、全部 51 个
+  图标无 var/color-mix/currentColor 残留、未知图标回退默认 bot、parseBots 默认
+  与非法颜色）与 bots UI 测试（搜索过滤后选 rocket、选 rose 色、存储 icon/color）。

@@ -2482,6 +2482,9 @@ export interface BotRecord {
   memory: string;
   memoryFiles: BotMemoryFile[];
   model: ModelSelection | null;
+  /** Kubai icon name and palette colour (original KubaiProjectIcon). */
+  icon: string;
+  iconColor: ProjectIconColor;
   /** Per-bot byte budgets (original BotMetadata.memory; defaults 8192). */
   maxSoulBytes: number;
   maxMemoryBytes: number;
@@ -2542,6 +2545,10 @@ export function parseBots(raw: string | null): BotRecord[] {
         memory: typeof r.memory === "string" ? r.memory : "",
         memoryFiles: files,
         model: isModelSelection(r.model) ? r.model : null,
+        icon: typeof r.icon === "string" && r.icon.trim() ? r.icon.trim().slice(0, 64) : "bot",
+        iconColor: PROJECT_ICON_COLORS.some((color) => color.value === r.iconColor)
+          ? (r.iconColor as ProjectIconColor)
+          : "gray",
         maxSoulBytes:
           typeof r.maxSoulBytes === "number" && Number.isFinite(r.maxSoulBytes) && r.maxSoulBytes > 0
             ? Math.floor(r.maxSoulBytes)

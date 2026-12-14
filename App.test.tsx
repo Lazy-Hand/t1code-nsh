@@ -4281,6 +4281,72 @@ test("bots: composer @ menu offers bots and inserts the mention token", async ()
   );
 });
 
+test("kubai icons: catalog, filtering, painted URIs and bot defaults", async () => {
+  const K = await import("./src/kubaiIcons");
+  const P = await import("./src/persistence");
+  expect(K.KUBAI_ICON_ENTRIES.length).toBe(51);
+  expect(K.filterKubaiIconNames("").length).toBe(51);
+  expect(K.filterKubaiIconNames("bot").includes("bot-sparkle")).toBe(true);
+  expect(K.filterKubaiIconNames("robot").includes("bot-heart")).toBe(true);
+  expect(K.filterKubaiIconNames("mars").length).toBe(0);
+  const uri = K.kubaiIconUri("bot", "#ef4444") ?? "";
+  expect(uri.startsWith("data:image/svg+xml")).toBe(true);
+  const svg = decodeURIComponent(uri.split(",")[1] ?? "");
+  expect(svg.includes("#ef4444")).toBe(true);
+  expect(svg.includes("currentColor")).toBe(false);
+  expect(svg.includes("__K__")).toBe(false);
+  expect(svg.includes("color-mix")).toBe(false);
+  expect(K.kubaiIconUri("nope", "#000")).toBe(null);
+  // Every catalog icon paints without unresolved package vars.
+  for (const entry of K.KUBAI_ICON_ENTRIES) {
+    const painted = decodeURIComponent(
+      (K.kubaiIconUri(entry.name, "#ef4444") ?? "").split(",")[1] ?? "",
+    );
+    const problem = painted.includes("color-mix(")
+      ? ":color-mix"
+      : painted.includes("var(")
+        ? ":var"
+        : painted.includes("currentColor")
+          ? ":currentColor"
+          : painted.length < 100
+            ? ":empty"
+            : "";
+    expect(entry.name + problem).toBe(entry.name);
+  }
+  // An unknown icon still renders the default bot.
+  const fallback = decodeURIComponent(K.botIconUri("nope", "rose").split(",")[1] ?? "");
+  expect(fallback.includes("#f43f5e")).toBe(true);
+  const bots = P.parseBots(
+    JSON.stringify([
+      { slug: "a", title: "A", icon: "rocket", iconColor: "rose" },
+      { slug: "b", title: "B", iconColor: "nope" },
+    ]),
+  );
+  expect(bots[0]?.icon).toBe("rocket");
+  expect(bots[0]?.iconColor).toBe("rose");
+  expect(bots[1]?.icon).toBe("bot");
+  expect(bots[1]?.iconColor).toBe("gray");
+});
+
+test("bots UI: the create dialog picks a Kubai icon and colour", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const storedBots = () => JSON.parse(app.storage()[BOTS_KEY] ?? "[]");
+  await app.press("Settings");
+  await app.press("Bots >> nth=2");
+  await app.press("New bot >> nth=1");
+  await app.waitUntil(() => app.texts().includes("Template"));
+  await app.paste("label:Name", { text: "Rocket Bot" });
+  await app.paste("label:Search icons", { text: "rocket" });
+  await app.press("label:rocket");
+  await app.press("label:rose");
+  await app.press("Create bot");
+  await app.waitUntil(() =>
+    (app.storage()[BOTS_KEY] ?? "").includes('"slug":"rocket-bot"'),
+  );
+  expect(storedBots()[0]?.icon).toBe("rocket");
+  expect(storedBots()[0]?.iconColor).toBe("rose");
+});
+
 test("bots UI: create, edit memory, home chat, consolidate, delete", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   const storedBots = () => JSON.parse(app.storage()[BOTS_KEY] ?? "[]");

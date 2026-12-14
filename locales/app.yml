@@ -7127,3 +7127,6 @@ _version: 2
 "Fix failing checks":
   en: "Fix failing checks"
   zh: "修复失败的检查"
+"Search icons":
+  en: "Search icons"
+  zh: "搜索图标"
