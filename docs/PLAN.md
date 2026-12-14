@@ -4580,3 +4580,12 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   选择器；系统保留键（Command-Q/H/M、Ctrl+Q、Alt+F4、F11）拒绝并提示。
   验证：新增 keybinding overrides 两个测试（解析/合成/保留键；改绑后新键生效、
   旧键失效、持久化）。
+
+终端分屏可调（2026-12-14，P1-c）：
+  原版 TerminalGroup 的每个 pane 有自己的尺寸；NSH 此前分屏恒等分。本轮：PaneState
+  增 sizes（比例，缺省等分），分屏容器 onLayout 记录轴向尺寸，pane 之间插入 5px
+  分隔手柄（行/列两种方向、col-resize/row-resize 指针、aria "Resize terminal pane"），
+  拖动按比例分配相邻两格（各不小于 10%），比例随 pane 状态持久化
+  （t1code-nsh.terminal-panes.v1），pane 按 flexGrow 渲染。
+  验证：新增测试 terminal split panes resize from the divider（拖动手柄后首格变宽、
+  存储中的 sizes 不再等分）；既有终端抽屉/标签套件回归。

@@ -452,11 +452,26 @@ export function ThreadView(props: {
     ids: string[];
     active: string;
     orientation: "row" | "column";
+    /** Fractions of the split along its axis (equal when absent). */
+    sizes?: number[];
   };
   const panesByThread = signal<Record<string, PaneState>>({});
   const newPaneId = (tid: string) => nextTerminalId(paneStateOf(tid).ids);
   const paneStateOf = (tid: string): PaneState =>
     panesByThread()[tid] ?? { ids: ["term-1"], active: "term-1", orientation: "row" };
+  /** Pane fractions, equal when the state has none (original split sizing). */
+  const paneSizesOf = (tid: string): number[] => {
+    const state = paneStateOf(tid);
+    const count = state.ids.length;
+    const stored = state.sizes;
+    return Array.from({ length: count }, (_, index) =>
+      stored && stored[index] !== undefined && stored[index]! > 0
+        ? stored[index]!
+        : 1 / count,
+    );
+  };
+  let paneDrag: { start: number; sizes: number[]; extent: number } | null = null;
+  const paneExtent = signal(0);
   // A thread that opened its drawer has live broker sessions (they persist
   // across pane unmounts and restarts), which the sidebar row shows.
   effect(() => {
@@ -2673,11 +2688,70 @@ export function ThreadView(props: {
                 ? "flex-col"
                 : "flex-row"
             }`}
+            onLayout={({ bounds }) => {
+              const extent =
+                paneStateOf(props.thread.id).orientation === "column"
+                  ? bounds.size.height
+                  : bounds.size.width;
+              if (extent > 0 && extent !== paneExtent()) paneExtent.set(extent);
+            }}
           >
-            {paneStateOf(props.thread.id).ids.map((id) => (
+            {paneStateOf(props.thread.id).ids.map((id, paneIndex) => [
+              paneIndex > 0 ? (
+                <View
+                  class={
+                    paneStateOf(props.thread.id).orientation === "column"
+                      ? "h-[5px] shrink-0 bg-transparent hover:bg-accent/60"
+                      : "w-[5px] shrink-0 bg-transparent hover:bg-accent/60"
+                  }
+                  style={{
+                    cursor:
+                      paneStateOf(props.thread.id).orientation === "column"
+                        ? "row-resize"
+                        : "col-resize",
+                  }}
+                  accessibilityLabel={t("Resize terminal pane")}
+                  onStartShouldSetResponder={() => true}
+                  onResponderGrant={(e) => {
+                    paneDrag = {
+                      start:
+                        paneStateOf(props.thread.id).orientation === "column"
+                          ? e.pageY
+                          : e.pageX,
+                      sizes: [...paneSizesOf(props.thread.id)],
+                      // The measured split extent; a sane fallback when the
+                      // container has not reported its layout yet.
+                      extent: paneExtent() > 0 ? paneExtent() : 400,
+                    };
+                  }}
+                  onResponderMove={(e) => {
+                    if (!paneDrag || paneDrag.extent <= 0) return;
+                    const tid = props.thread.id;
+                    const pos =
+                      paneStateOf(tid).orientation === "column" ? e.pageY : e.pageX;
+                    const delta = (pos - paneDrag.start) / paneDrag.extent;
+                    const sizes = [...paneDrag.sizes];
+                    const before = sizes[paneIndex - 1] ?? 0;
+                    const after = sizes[paneIndex] ?? 0;
+                    const total = before + after;
+                    if (total <= 0) return;
+                    const nextBefore = Math.min(
+                      total - 0.1,
+                      Math.max(0.1, before + delta * total),
+                    );
+                    sizes[paneIndex - 1] = nextBefore;
+                    sizes[paneIndex] = total - nextBefore;
+                    setPaneState(tid, { ...paneStateOf(tid), sizes });
+                  }}
+                  onResponderRelease={() => {
+                    paneDrag = null;
+                  }}
+                />
+              ) : null,
               <View
                 testID="terminal-pane"
-                class="flex-1 min-w-0 min-h-0"
+                class="min-w-0 min-h-0"
+                style={{ flexGrow: paneSizesOf(props.thread.id)[paneIndex] ?? 1, flexBasis: 0 }}
                 onPress={() => {
                   const tid = props.thread.id;
                   const cur = paneStateOf(tid);
@@ -2697,8 +2771,8 @@ export function ThreadView(props: {
                   sessionKey={drawerTerminalSessionKey(props.thread.id, id)}
                   label={getTerminalLabel(id)}
                 />
-              </View>
-            ))}
+              </View>,
+            ])}
           </View>
           <View
             style={{ position: "absolute", top: 12, right: 8, zIndex: 20 }}
