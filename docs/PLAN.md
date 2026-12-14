@@ -4756,3 +4756,18 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   voice settings（各控件落库、跳过代码块默认开→关、Test voice 报不可用）、
   听写语言透传 Speech.start（headless speech fake 的 requests 为
   {"interim":true,"lang":"ja-JP"}）三个测试。
+
+终端退出清扫（2026-12-14，P1-c）：
+  原版终端由 server 拥有，App 退出即终止 PTY；NSH 的 broker 是有意常驻的
+  （会话跨重启存活），此前退出后孤儿 daemon 只能靠关闭路径或手动 kill。本轮：
+  broker serve 循环每轮（0.2s select 后）检查 socket 目录下的 ".terminals-sweep"
+  标记，存在则对该 shell 与 pty 前台进程组同时 SIGKILL、删除 socket 并退出
+  （attach 客户端随之结束）；src/TerminalPane.tsx 增 terminalSweepMarkerPath（纯函数）、
+  sweepTerminalSessions（退出前写标记）、clearTerminalSweepMarker（启动时清除上次残留，
+  避免误杀本次恢复的会话）；App 的两条真正退出路径（direct 与二次确认）改为
+  quitApplication：先 sweep 再 Application.quit。
+  偏差（记于此）：清扫是协作式的（daemon 自检标记，最多 ~1s 延迟），不是父进程
+  kill；SSH 会话的远程进程随 ssh 退出由远端 PTY 关闭回收（与原版一致）。
+  验证：新增 quit sweep 测试（标记路径与直接退出不出现二次确认提示）；另用真实
+  broker 在本机验证：attach 中运行 sleep 97 → 写标记后 socket 消失、sleep 97 进程数
+  归零、daemon 进程数归零、attach 正常退出。

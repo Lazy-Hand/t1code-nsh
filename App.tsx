@@ -232,6 +232,8 @@ import {
 import {
   killTerminalSession,
   panelTerminalSessionKey,
+  clearTerminalSweepMarker,
+  sweepTerminalSessions,
   TerminalPane,
 } from "./src/TerminalPane";
 import { SettingsView } from "./src/SettingsView";
@@ -348,16 +350,19 @@ function App() {
       quitHintTimer = null;
     }
   };
+  /** Quit: broker shells die with the app (original terminal shutdown). */
+  const quitApplication = () => {
+    void sweepTerminalSessions().finally(() => {
+      try {
+        Application.quit();
+      } catch {}
+    });
+  };
   const handleQuitRequest = () => {
     const mode = general().confirmQuit;
     if (mode === "direct") {
       clearQuitHint();
-      try {
-        Application.quit();
-        console.log("QUIT direct called");
-      } catch (e) {
-        console.log("QUIT direct error " + String(e));
-      }
+      quitApplication();
       return;
     }
     const now = Date.now();
@@ -366,7 +371,7 @@ function App() {
     const previous = quitPendingAt;
     if (previous !== 0 && now - previous <= windowMs) {
       clearQuitHint();
-      setTimeout(() => Application.quit(), 0);
+      setTimeout(quitApplication, 0);
       return;
     }
     quitPendingAt = now;
@@ -2258,6 +2263,8 @@ function App() {
     envSettings.set(await loadEnvironmentSettings());
     peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
+    // A sweep marker left by the last quit must not kill this run's shells.
+    void clearTerminalSweepMarker();
     browserSettings.set(await loadBrowserSettings());
     if (browserSettings().agentBrowserAccess) {
       void ensureBrowserSidecar();

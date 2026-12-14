@@ -6,7 +6,7 @@ import type { EnvironmentRecord } from "./persistence";
 import { remotePathResolveSnippet } from "./workspace";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
-import { mkdir, writeFile } from "fs/promises";
+import { mkdir, unlink, writeFile } from "fs/promises";
 import { splitTerminalTitles } from "./terminalTitle";
 
 /**
@@ -140,6 +140,7 @@ def serve(sock_path, argv_json):
     exit_code = None
     last_title = None
     last_title_at = 0.0
+    sweep_path = os.path.join(os.path.dirname(sock_path), ".terminals-sweep")
     def send_exit():
         if client is not None and exit_code is not None:
             try:
@@ -172,6 +173,36 @@ def serve(sock_path, argv_json):
                     except OSError:
                         pass
                 last_title_at = title_at
+        # App quit sweep: the app writes a marker beside the sockets and every
+        # daemon ends its shell (and the foreground job) soon after.
+        try:
+            sweeping = os.path.exists(sweep_path)
+        except OSError:
+            sweeping = False
+        if sweeping:
+            for target in (pid,):
+                try:
+                    groups = set()
+                    try:
+                        groups.add(os.getpgid(target))
+                    except OSError:
+                        pass
+                    try:
+                        fg = os.tcgetpgrp(master)
+                        if fg and fg > 0:
+                            groups.add(fg)
+                    except OSError:
+                        pass
+                    for group in groups:
+                        try:
+                            os.killpg(group, signal.SIGKILL)
+                        except OSError:
+                            pass
+                    os.kill(target, signal.SIGKILL)
+                except OSError:
+                    pass
+            cleanup()
+            return
         if lsock in ready:
             try:
                 conn, _ = lsock.accept()
@@ -425,6 +456,30 @@ function brokerPath(): Promise<string> {
 function brokerSocketPath(brokerFile: string, key: string): string {
   const dir = brokerFile.slice(0, brokerFile.lastIndexOf("/"));
   return dir + "/" + terminalSocketName(key) + ".sock";
+}
+
+/** Pure: the marker every broker daemon watches for an app quit sweep. */
+export function terminalSweepMarkerPath(dir: string): string {
+  return dir + "/.terminals-sweep";
+}
+
+/** Quit sweep: broker daemons end their shells within a second of the marker
+ * appearing (original: the server's terminals die with the app). */
+export async function sweepTerminalSessions(): Promise<void> {
+  try {
+    const broker = await brokerPath();
+    const dir = broker.slice(0, broker.lastIndexOf("/"));
+    await writeFile(terminalSweepMarkerPath(dir), String(Date.now()));
+  } catch {}
+}
+
+/** Startup: drop a stale marker so restored sessions keep running. */
+export async function clearTerminalSweepMarker(): Promise<void> {
+  try {
+    const broker = await brokerPath();
+    const dir = broker.slice(0, broker.lastIndexOf("/"));
+    await unlink(terminalSweepMarkerPath(dir)).catch(() => {});
+  } catch {}
 }
 
 /** Pure: stable short socket name for a session key (sun_path limits). */

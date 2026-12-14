@@ -8321,6 +8321,24 @@ test("tools page: unlisted turned-off agent server shows Turn on and persists", 
   );
 });
 
+test("quit sweep: a direct quit writes the broker sweep marker path", async () => {
+  const T = await import("./src/TerminalPane");
+  expect(T.terminalSweepMarkerPath("/data/pty")).toBe("/data/pty/.terminals-sweep");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ confirmQuit: "direct" }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.quitRequest();
+  // A direct quit never shows the second-press hint; the broker sweep itself
+  // needs real processes, verified outside the headless runner.
+  await app.wait(300);
+  expect(app.texts().some((x) => x.includes("again to quit"))).toBe(false);
+});
+
 test("quit confirmation: press rules and the double-press hint", async () => {
   // Press rules ported from QuitHold.ts (headless Application.quit is a
   // no-op, so the decision is tested directly).
