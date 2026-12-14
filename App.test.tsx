@@ -610,6 +610,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     screenReaderWindowTitle: false,
     sidebarWorkingShelfEnabled: true,
     sidebarProjectSortOrder: "updated_at",
+    sidebarProjectOrder: [],
     navigationEntries: { pullRequests: true, issues: true, usage: true },
     notificationMode: "off",
     inAppNotificationsEnabled: false,
@@ -657,6 +658,7 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     screenReaderWindowTitle: false,
     sidebarWorkingShelfEnabled: true,
     sidebarProjectSortOrder: "updated_at",
+    sidebarProjectOrder: [],
     navigationEntries: { pullRequests: true, issues: true, usage: true },
     notificationMode: "sound",
     inAppNotificationsEnabled: true,
@@ -4821,6 +4823,7 @@ test("thread details items toggle hides card sections and resets", async () => {
   await app.waitUntil(() =>
     (app.storage()[GENERAL_STORAGE_KEY] ?? "").includes('"threadDetailsItems":{}'),
   );
+  await app.waitUntil(() => !app.texts().includes("Show in thread details"));
   await app.press("Close settings");
   await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), {
     timeout: 15000,
