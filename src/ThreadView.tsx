@@ -385,6 +385,12 @@ export function ThreadView(props: {
   /** SnapShot: capture the screen into the composer (original SnapShot). */
   snapShotEnabled?: boolean;
   onTakeSnapshot?: () => void;
+  /** Dictation language (BCP 47; empty = the system default). */
+  speechLanguage?: string;
+  /** Read aloud: system voice name ("" = the default) and offered speed. */
+  readAloudVoice?: string;
+  readAloudSpeed?: number;
+  readAloudSkipCodeBlocks?: boolean;
   onToggleDetails: () => void;
   /** SquareMenu pressed state: the details card for this thread is shown. */
   threadPanelOpen?: boolean;
@@ -1211,7 +1217,7 @@ export function ThreadView(props: {
     dictThreadId = props.thread.id;
     let session: SpeechSession;
     try {
-      session = Speech.start({ interim: true });
+      session = Speech.start({ interim: true, lang: props.speechLanguage || null });
     } catch (e) {
       dictError.set(t("Speech recognition failed (%{error}).", { error: String(e) }));
       return;
@@ -2741,7 +2747,13 @@ export function ThreadView(props: {
                       if (speakingId() === item().id) {
                         stopSpeaking();
                         speakingId.set(null);
-                      } else if (speakText(item().text)) {
+                      } else if (
+                        speakText(item().text, {
+                          voice: props.readAloudVoice,
+                          speed: props.readAloudSpeed,
+                          skipCodeBlocks: props.readAloudSkipCodeBlocks,
+                        })
+                      ) {
                         speakingId.set(item().id);
                       }
                     }}

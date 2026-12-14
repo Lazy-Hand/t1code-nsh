@@ -4730,3 +4730,29 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   设置 Scroll 抢占指针手势一致）；无 CSS 编辑器与 VS Code 主题导入。
   验证：新增 theme colors 两个测试（校验/标签/合并/写入清空；从内置主题派生、编辑
   light 与 dark、非法值报错不落库、逐 token 重置只影响当前 scheme）。
+
+语音设置面（2026-12-14，P1-d）：
+  原版 Voice 页 = 听写（模式/麦克风/语言/转写模型/云端）+ 朗读（provider/voice/
+  speed/language/skipCodeBlocks/backgroundPlayback，常量见
+  packages/contracts/src/readAloud.ts：速度 0.75/1/1.25/1.5、skipCodeBlocks 默认 true）。
+  NSH 此前只有听写模式与 Speech 可用性两行。本轮落地真实可运行子集：
+  src/readAloud.ts（READ_ALOUD_SPEEDS、clampReadAloudSpeed、readAloudWpm 以 say
+  默认 175 wpm 乘速度、speakArgs、stripCodeBlocks/plainSpeechText/speechTextFor
+  把 markdown 归一成朗读文本并截 8000 字、parseSayVoices 解析 say -v ? 行、
+  SPEECH_LANGUAGES 18 个 BCP 47 语言）；persistence.GeneralSettings 增
+  speechLanguage、readAloudProvider(off|system)、readAloudVoice、readAloudSpeed、
+  readAloudSkipCodeBlocks（全部带解析校验与默认值）；agent.speakText 接
+  {voice,speed,skipCodeBlocks} 并走 speakArgs，新增 listSayVoices；
+  ThreadView 的 Speech.start 透传 lang、消息朗读按钮按设置朗读；设置 Voice 页加
+  听写语言 Select、朗读 provider Select、系统语音 Select（打开页面时加载 say -v ?）、
+  速度 Select、跳过代码块开关、Test voice 按钮（失败在行描述里报"此目标上无法朗读"）。
+  偏差（记于此）：provider 仅 off/system（无本地模型与 xAI/OpenRouter/ElevenLabs
+  合成）；无麦克风选择与顺序、无转写模型/云端转写/转写后处理、无朗读语言
+  （say 用语音自带语言）、无 backgroundPlayback 与词级高亮；语言表为静态 18 项
+  （原版用 Intl.DisplayNames + Apple 语音语言求交集）；朗读文本归一为轻量 markdown
+  清理（原版用 remark AST 生成逐句文本与字符映射）；headless 不能 spawn，朗读与
+  say -v 列表仅桌面可验证（测试覆盖参数、语音行解析与失败提示）。
+  验证：新增 read aloud helpers（速度夹取/argv/语音解析/代码块与 markdown 归一/语言表）、
+  voice settings（各控件落库、跳过代码块默认开→关、Test voice 报不可用）、
+  听写语言透传 Speech.start（headless speech fake 的 requests 为
+  {"interim":true,"lang":"ja-JP"}）三个测试。

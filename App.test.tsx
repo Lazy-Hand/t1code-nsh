@@ -1611,6 +1611,110 @@ test("keybindings page lists wired shortcuts and filters", async () => {
   );
 });
 
+test("read aloud helpers: speeds, say argv, voices and code blocks", async () => {
+  const R = await import("./src/readAloud");
+  expect(R.clampReadAloudSpeed(0.8)).toBe(0.75);
+  expect(R.clampReadAloudSpeed(1.2)).toBe(1.25);
+  expect(R.clampReadAloudSpeed(9)).toBe(1.5);
+  expect(R.clampReadAloudSpeed(Number.NaN)).toBe(1);
+  expect(R.readAloudWpm(1)).toBe(175);
+  expect(R.readAloudWpm(0.75)).toBe(131);
+  expect(R.readAloudWpm(1.5)).toBe(263);
+  expect(R.speakArgs("hi", "", 1)).toEqual(["-r", "175", "hi"]);
+  expect(R.speakArgs("hi", "Alex", 1.5)).toEqual(["-v", "Alex", "-r", "263", "hi"]);
+  expect(
+    R.parseSayVoices(
+      [
+        "Alex                en_US    # Most people recognize me by my voice.",
+        "Bad News            en_US    # Hello.",
+        "junk line",
+      ].join(String.fromCharCode(10)),
+    ),
+  ).toEqual([
+    { name: "Alex", language: "en_US" },
+    { name: "Bad News", language: "en_US" },
+  ]);
+  expect(R.parseSayVoices("junk line")).toEqual([]);
+  const BT = String.fromCharCode(96);
+  const fence = BT + BT + BT;
+  const markdown =
+    "# Title\n\nHello **world** [link](https://x.y).\n\n" +
+    fence +
+    "js\nconst x = 1;\n" +
+    fence +
+    "\n\nTail " +
+    BT +
+    "code" +
+    BT +
+    ".";
+  expect(R.speechTextFor(markdown, true)).toBe("Title\n\nHello world link.\n\nTail code.");
+  expect(R.speechTextFor(markdown, false).includes("const x = 1;")).toBe(true);
+  expect(R.SPEECH_LANGUAGES[0]?.code).toBe("");
+  expect(R.SPEECH_LANGUAGES.some((language) => language.code === "zh-CN")).toBe(true);
+});
+
+test("voice settings: dictation language and read-aloud options persist", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  type Stored = {
+    speechLanguage?: string;
+    readAloudProvider?: string;
+    readAloudSpeed?: number;
+    readAloudSkipCodeBlocks?: boolean;
+  };
+  const general = () =>
+    JSON.parse(app.storage()["t1code-nsh.general.v1"] ?? "{}") as Stored;
+  await app.press("Settings");
+  await app.press("Voice");
+  await app.waitUntil(() => app.texts().includes("Dictation language"));
+  await app.press("label:Dictation language");
+  await app.press("中文（简体）");
+  // The menu closes with an animation; wait so the next row is pressable.
+  await app.wait(400);
+  await app.waitUntil(() => general().speechLanguage === "zh-CN");
+  await app.press("label:Read-aloud provider");
+  await app.press("System voices");
+  await app.wait(400);
+  await app.waitUntil(() => general().readAloudProvider === "system");
+  await app.waitUntil(() => app.texts().includes("Read-aloud voice"));
+  await app.press("label:Speed");
+  await app.press("1.25×");
+  await app.wait(400);
+  await app.waitUntil(() => general().readAloudSpeed === 1.25);
+  // Skip code blocks starts on (original default) and flips off.
+  await app.press("label:Skip code blocks");
+  await app.waitUntil(() => general().readAloudSkipCodeBlocks === false);
+  // Headless cannot spawn say, so the row reports it instead of failing.
+  await app.press("label:Test voice");
+  await app.waitUntil(() =>
+    app.texts().includes("Read aloud is unavailable on this target."),
+  );
+});
+
+test("voice settings: the dictation language reaches Speech.start", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({
+        voiceShortcutMode: "toggle",
+        speechLanguage: "ja-JP",
+      }),
+    },
+  });
+  let fakeOk = true;
+  try {
+    await app.fake("nsh-extra/speech", "requests", []);
+  } catch {
+    fakeOk = false;
+  }
+  if (!fakeOk) return;
+  await app.press("Dictate");
+  await app.fake("nsh-extra/speech", "hear", ["こんにちは"]);
+  await app.wait(600);
+  const requests = await app.fake("nsh-extra/speech", "requests", []);
+  expect(JSON.stringify(requests)).toContain("ja-JP");
+});
+
 test("voice settings shortcut mode persists", async () => {
   const app = await open("./App.tsx", {
     width: 1600,

@@ -2,6 +2,7 @@ import { Storage } from "nsh";
 import { restoreSessionIds, snapshotSessionIds, type ModelSelection, type PermissionMode } from "./agent";
 import type { ProjectIconColor, ProjectIconOverride, Thread } from "./data";
 import { PROJECT_ICON_COLORS } from "./data";
+import { clampReadAloudSpeed } from "./readAloud";
 
 // Thread persistence (Milestone 4 of docs/PLAN.md) via NSH Storage.
 // Missing or corrupted data falls back to the demo seed in App.tsx.
@@ -320,6 +321,16 @@ export interface GeneralSettings {
   /** Global idle-session compaction mode (original idleCompaction). */
   idleCompaction: "onReturn" | "beforeCacheExpires" | "off";
   confirmQuit: "direct" | "hold" | "double-click";
+  /** Dictation language for Speech.start ("" = the system default). */
+  speechLanguage: string;
+  /** Read-aloud provider: macOS system voices, or off (original default). */
+  readAloudProvider: "off" | "system";
+  /** System voice name for read aloud ("" = the system default voice). */
+  readAloudVoice: string;
+  /** Speed multiplier, one of READ_ALOUD_SPEEDS (contracts 0.7..1.5). */
+  readAloudSpeed: number;
+  /** Original skipCodeBlocks, default true. */
+  readAloudSkipCodeBlocks: boolean;
   usageLimitsShowUsed: boolean;
   proactivePanelsEnabled: boolean;
   pullRequestLinksOpenInApp: boolean;
@@ -367,6 +378,11 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   providerHealthRefreshIntervalSec: 300,
   idleCompaction: "onReturn",
   confirmQuit: "hold",
+  speechLanguage: "",
+  readAloudProvider: "off",
+  readAloudVoice: "",
+  readAloudSpeed: 1,
+  readAloudSkipCodeBlocks: true,
   usageLimitsShowUsed: false,
   proactivePanelsEnabled: false,
   pullRequestLinksOpenInApp: true,
@@ -504,6 +520,20 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
       speechPostProcessingModel: isModelSelection(data?.speechPostProcessingModel)
         ? data.speechPostProcessingModel
         : null,
+      speechLanguage:
+        typeof data?.speechLanguage === "string" && data.speechLanguage.length <= 16
+          ? data.speechLanguage
+          : "",
+      readAloudProvider: data?.readAloudProvider === "system" ? "system" : "off",
+      readAloudVoice:
+        typeof data?.readAloudVoice === "string" && data.readAloudVoice.length <= 80
+          ? data.readAloudVoice
+          : "",
+      readAloudSpeed:
+        typeof data?.readAloudSpeed === "number"
+          ? clampReadAloudSpeed(data.readAloudSpeed)
+          : 1,
+      readAloudSkipCodeBlocks: data?.readAloudSkipCodeBlocks !== false,
       sidebarRowLayout: (() => {
         const raw = data?.sidebarRowLayout;
         if (typeof raw !== "object" || raw === null) return {};

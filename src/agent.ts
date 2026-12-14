@@ -6,6 +6,7 @@ import { formatDateTimeTimestamp, formatRelativeElapsedLabel, formatTimeOfDay, t
 import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
 import { appDataDir } from "./bots";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
+import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
 import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
@@ -8160,17 +8161,36 @@ export function stopSpeaking(): void {
   sayChild = null;
 }
 
+export interface SpeakOptions {
+  voice?: string;
+  speed?: number;
+  skipCodeBlocks?: boolean;
+}
+
 /** Speak text with macOS `say` (NSH Speech is recognition-only). Best-effort. */
-export function speakText(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
+export function speakText(text: string, options?: SpeakOptions): boolean {
+  const spoken = speechTextFor(text, options?.skipCodeBlocks ?? true);
+  if (!spoken) return false;
   stopSpeaking();
   try {
-    sayChild = spawn("/usr/bin/say", [trimmed.slice(0, 8000)]);
+    sayChild = spawn(
+      "/usr/bin/say",
+      speakArgs(spoken, options?.voice ?? "", options?.speed ?? 1),
+    );
     return true;
   } catch {
     sayChild = null;
     return false;
+  }
+}
+
+/** The system voices `say` offers (empty when the host cannot list them). */
+export async function listSayVoices(): Promise<SayVoice[]> {
+  try {
+    const { stdout } = await run("/usr/bin/say", ["-v", "?"], { timeoutMs: 5000 });
+    return parseSayVoices(stdout);
+  } catch {
+    return [];
   }
 }
 

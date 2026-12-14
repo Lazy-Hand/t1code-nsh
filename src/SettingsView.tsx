@@ -41,8 +41,15 @@ import {
   type UsageLimitSourceFetch,
   testTextGeneratorModel,
   machineName,
+  listSayVoices,
+  speakText,
   type ProviderStatusKey,
 } from "./agent";
+import {
+  READ_ALOUD_SPEEDS,
+  SPEECH_LANGUAGES,
+  type SayVoice,
+} from "./readAloud";
 import { Speech } from "nsh-extra";
 import {
   ACCENTS,
@@ -4129,6 +4136,29 @@ function SettingsContent(props: SettingsContentProps) {
         .catch(() => speechAvail.set(false));
     }
   });
+  // Read aloud uses the system voices (macOS say); the host lists them
+  // when the Voice page opens with the system provider selected.
+  const sayVoices = signal<SayVoice[] | null>(null);
+  const voiceNote = signal("");
+  effect(() => {
+    if (
+      section() === "voice" &&
+      props.general.readAloudProvider === "system" &&
+      sayVoices() === null
+    ) {
+      void listSayVoices()
+        .then((list) => sayVoices.set(list))
+        .catch(() => sayVoices.set([]));
+    }
+  });
+  const testReadAloud = () => {
+    const ok = speakText("This is how replies will be read aloud.", {
+      voice: props.general.readAloudVoice,
+      speed: props.general.readAloudSpeed,
+      skipCodeBlocks: props.general.readAloudSkipCodeBlocks,
+    });
+    voiceNote.set(ok ? t("Speaking…") : t("Read aloud is unavailable on this target."));
+  };
   const voiceHint = () =>
     props.general.voiceShortcutMode === "hold"
       ? t("Record while held.")
@@ -15742,10 +15772,180 @@ const renderProjects = () => {
                         : t("Not available")}
                   </Text>
                 </SettingRow>
+                <SettingRow
+                  label={t("Dictation language")}
+                  description={t("The language the recognizer listens for.")}
+                >
+                  <Select
+                    class="w-full"
+                    placement="bottom"
+                    align="end"
+                    cover={false}
+                    popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                    listClass="max-h-[320px]"
+                    itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                    trigger={
+                      <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                        <Text class="flex-1 text-sm text-foreground">
+                          {SPEECH_LANGUAGES.find(
+                            (language) => language.code === props.general.speechLanguage,
+                          )?.label ?? t("System default")}
+                        </Text>
+                        <Icon name="chevron-down" size={14} />
+                      </View>
+                    }
+                    value={props.general.speechLanguage}
+                    onChange={(e) => {
+                      if (e.value === null) return;
+                      props.onGeneralChange({ speechLanguage: String(e.value) });
+                    }}
+                    items={SPEECH_LANGUAGES.map((language) => ({
+                      value: language.code,
+                      title: language.code === "" ? t("System default") : language.label,
+                    }))}
+                    accessibilityLabel={t("Dictation language")}
+                  />
+                </SettingRow>
+                <SettingRow
+                  label={t("Read aloud")}
+                  description={t("System voices use this Mac's installed voices.")}
+                >
+                  <Select
+                    class="w-full"
+                    placement="bottom"
+                    align="end"
+                    cover={false}
+                    popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                    listClass="max-h-[320px]"
+                    itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                    trigger={
+                      <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                        <Text class="flex-1 text-sm text-foreground">
+                          {props.general.readAloudProvider === "system"
+                            ? t("System voices")
+                            : t("Off")}
+                        </Text>
+                        <Icon name="chevron-down" size={14} />
+                      </View>
+                    }
+                    value={props.general.readAloudProvider}
+                    onChange={(e) => {
+                      if (e.value === "off" || e.value === "system") {
+                        props.onGeneralChange({ readAloudProvider: e.value });
+                      }
+                    }}
+                    items={[
+                      { value: "off", title: t("Off") },
+                      { value: "system", title: t("System voices") },
+                    ]}
+                    accessibilityLabel={t("Read-aloud provider")}
+                  />
+                </SettingRow>
+                {props.general.readAloudProvider === "system" ? (
+                  <SettingRow
+                    label={t("Read-aloud voice")}
+                    description={
+                      sayVoices() === null
+                        ? t("Loading voices…")
+                        : t("The voice that reads assistant replies aloud.")
+                    }
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      listClass="max-h-[320px]"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                            {props.general.readAloudVoice || t("Default voice")}
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={props.general.readAloudVoice}
+                      onChange={(e) => {
+                        if (e.value === null) return;
+                        props.onGeneralChange({ readAloudVoice: String(e.value) });
+                      }}
+                      items={[
+                        { value: "", title: t("Default voice") },
+                        ...(sayVoices() ?? []).map((voice) => ({
+                          value: voice.name,
+                          title: voice.name,
+                        })),
+                      ]}
+                      accessibilityLabel={t("Read-aloud voice")}
+                    />
+                  </SettingRow>
+                ) : null}
+                {props.general.readAloudProvider === "system" ? (
+                  <SettingRow
+                    label={t("Speed")}
+                    description={t("How fast replies are read aloud.")}
+                  >
+                    <Select
+                      class="w-full"
+                      placement="bottom"
+                      align="end"
+                      cover={false}
+                      popupClass="bg-popover border border-border rounded-lg shadow-lg p-1"
+                      itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
+                      trigger={
+                        <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                          <Text class="flex-1 text-sm text-foreground">
+                            {String(props.general.readAloudSpeed)}×
+                          </Text>
+                          <Icon name="chevron-down" size={14} />
+                        </View>
+                      }
+                      value={String(props.general.readAloudSpeed)}
+                      onChange={(e) => {
+                        const speed = Number(e.value);
+                        if ((READ_ALOUD_SPEEDS as readonly number[]).includes(speed)) {
+                          props.onGeneralChange({ readAloudSpeed: speed });
+                        }
+                      }}
+                      items={READ_ALOUD_SPEEDS.map((speed) => ({
+                        value: String(speed),
+                        title: String(speed) + "×",
+                      }))}
+                      accessibilityLabel={t("Speed")}
+                    />
+                  </SettingRow>
+                ) : null}
+                {props.general.readAloudProvider === "system" ? (
+                  <SettingRow
+                    label={t("Skip code blocks")}
+                    description={t("Leave fenced code out of what is read aloud.")}
+                  >
+                    <SettingsSwitch
+                      checked={props.general.readAloudSkipCodeBlocks}
+                      label={t("Skip code blocks")}
+                      onChange={(checked) =>
+                        props.onGeneralChange({ readAloudSkipCodeBlocks: checked })
+                      }
+                    />
+                  </SettingRow>
+                ) : null}
+                {props.general.readAloudProvider === "system" ? (
+                  <SettingRow label={t("Test voice")} description={voiceNote()}>
+                    <Button
+                      class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Test voice")}
+                      onPress={testReadAloud}
+                    >
+                      <Text class="text-sm text-foreground">{t("Test")}</Text>
+                    </Button>
+                  </SettingRow>
+                ) : null}
               </View>
               <Text class="text-xs text-muted-foreground">
                 {t(
-                  "Microphone selection, cloud transcription, and read aloud are not available in this app yet.",
+                  "Microphone selection and cloud transcription are not available in this app yet.",
                 )}
               </Text>
             </View>

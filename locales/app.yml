@@ -7046,3 +7046,51 @@ _version: 2
 "Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet.":
   en: "Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet."
   zh: "面板动画时长与字体平滑已保存，但 NSH 目前还没有全局开关。"
+"Dictation language":
+  en: "Dictation language"
+  zh: "听写语言"
+"The language the recognizer listens for.":
+  en: "The language the recognizer listens for."
+  zh: "识别器监听的语言。"
+"System voices use this Mac's installed voices.":
+  en: "System voices use this Mac's installed voices."
+  zh: "系统语音使用这台 Mac 已安装的语音。"
+"Read-aloud provider":
+  en: "Read-aloud provider"
+  zh: "朗读来源"
+"System voices":
+  en: "System voices"
+  zh: "系统语音"
+"Read-aloud voice":
+  en: "Read-aloud voice"
+  zh: "朗读语音"
+"The voice that reads assistant replies aloud.":
+  en: "The voice that reads assistant replies aloud."
+  zh: "朗读助手回复所用的语音。"
+"Default voice":
+  en: "Default voice"
+  zh: "默认语音"
+"Loading voices…":
+  en: "Loading voices…"
+  zh: "正在加载语音…"
+"How fast replies are read aloud.":
+  en: "How fast replies are read aloud."
+  zh: "朗读回复的速度。"
+"Skip code blocks":
+  en: "Skip code blocks"
+  zh: "跳过代码块"
+"Leave fenced code out of what is read aloud.":
+  en: "Leave fenced code out of what is read aloud."
+  zh: "朗读时跳过围栏代码。"
+"Test voice":
+  en: "Test voice"
+  zh: "测试语音"
+"Speaking…":
+  en: "Speaking…"
+  zh: "正在朗读…"
+"Read aloud is unavailable on this target.":
+  en: "Read aloud is unavailable on this target."
+  zh: "此目标上无法朗读。"
+"Microphone selection and cloud transcription are not available in this app yet.":
+  en: "Microphone selection and cloud transcription are not available in this app yet."
+  zh: "麦克风选择与云端转写在此应用中尚不可用。"

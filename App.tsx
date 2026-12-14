@@ -4313,6 +4313,10 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 }}
                 snapShotEnabled={snapShotSettings().enabled}
                 onTakeSnapshot={takeSnapshot}
+                speechLanguage={general().speechLanguage}
+                readAloudVoice={general().readAloudVoice}
+                readAloudSpeed={general().readAloudSpeed}
+                readAloudSkipCodeBlocks={general().readAloudSkipCodeBlocks}
                 onClearSession={() => {
                   resetProviderSession(selectedId());
                   agentNote.set(t("Session cleared. The next message starts a fresh session."));
