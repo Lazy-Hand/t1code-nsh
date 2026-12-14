@@ -6707,3 +6707,6 @@ _version: 2
 "Load the full diff":
   en: "Load the full diff"
   zh: "加载完整差异"
+"Open check details":
+  en: "Open check details"
+  zh: "打开检查详情"

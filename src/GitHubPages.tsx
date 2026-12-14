@@ -1312,7 +1312,16 @@ export function PullRequestsPage(props: {
             {d.checks.length ? (
               <View class="flex-col gap-1">
                 {d.checks.map((c) => (
-                  <View class="flex-row items-center gap-2 rounded-md px-2 py-2 hover:bg-accent/60">
+                  <View
+                    class="flex-row items-center gap-2 rounded-md px-2 py-2 hover:bg-accent/60"
+                    accessibilityLabel={c.name}
+                    onPress={
+                      c.detailsUrl
+                        ? () => void openExternalUrl(c.detailsUrl!)
+                        : undefined
+                    }
+                    tooltip={c.detailsUrl ? t("Open check details") : undefined}
+                  >
                     {checkIcon(c.status)}
                     <Text class="flex-1 text-xs leading-5 text-foreground" style={{ numberOfLines: 1 }}>
                       {c.name}

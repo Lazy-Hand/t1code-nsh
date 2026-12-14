@@ -2003,6 +2003,8 @@ export async function listIssuesPage(
 export interface PullRequestDetailCheck {
   name: string;
   status: "success" | "failure" | "pending" | "cancelled" | "skipped" | "action-required";
+  /** The run's page on the host (CheckRun detailsUrl / StatusContext targetUrl). */
+  detailsUrl?: string;
 }
 
 export interface PullRequestDetailComment {
@@ -2064,6 +2066,7 @@ export async function fetchPullRequestDetail(
           checks.push({
             name: typeof c.context === "string" ? c.context : "",
             status: st === "SUCCESS" ? "success" : st === "FAILURE" || st === "ERROR" ? "failure" : "pending",
+            ...(typeof c.targetUrl === "string" ? { detailsUrl: c.targetUrl } : {}),
           });
         } else {
           const status = typeof c.status === "string" ? c.status : "";
@@ -2078,6 +2081,7 @@ export async function fetchPullRequestDetail(
                 : conclusion === "CANCELLED" ? "cancelled"
                 : conclusion === "ACTION_REQUIRED" ? "action-required"
                 : "skipped",
+            ...(typeof c.detailsUrl === "string" ? { detailsUrl: c.detailsUrl } : {}),
           });
         }
       }

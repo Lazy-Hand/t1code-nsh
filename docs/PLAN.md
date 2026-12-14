@@ -4517,3 +4517,12 @@ PR 合并方式菜单（2026-12-14）：
   忙碌/已关闭/草稿态用半透明 + pointerEvents none 禁用触发。自动合并
   （enable-auto-merge）与合并前确认弹层仍无（NSH 无 auto-merge 面），记偏差。
   验证：既有 PR/Issues 降级套件回归绿；nsh check 干净。
+
+PR checks 行可点开（2026-12-14）：
+  原版 checks 行点开详情 popover 并带 fix-check 动作；NSH 数据层从
+  gh pr view --json statusCheckRollup 已拿到 CheckRun.detailsUrl 与
+  StatusContext.targetUrl，本轮把它解析进 PullRequestDetailCheck.detailsUrl，
+  详情面板的 checks 行改为可点行（accessibilityLabel=检查名、tooltip
+  "Open check details"、点击用系统浏览器打开该 run 页面）。
+  未做：popover 详情与 fix-check（需 checks API 与写权限动作），记偏差。
+  验证：nsh check 干净；PR/Issues 套件回归绿。
