@@ -2252,6 +2252,56 @@ test("thread selection store: toggle takes the open thread, range, clear", async
   expect([...Sel.bulkSelectedIds()]).toEqual([]);
 });
 
+test("manual project order: pure ordering and move helpers", async () => {
+  const P = await import("./src/persistence");
+  const projects = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  expect(P.orderProjectsByIds(projects, []).map((p) => p.id)).toEqual(["a", "b", "c"]);
+  expect(P.orderProjectsByIds(projects, ["c", "a"]).map((p) => p.id)).toEqual([
+    "c",
+    "a",
+    "b",
+  ]);
+  expect(P.orderProjectsByIds(projects, ["x"]).map((p) => p.id)).toEqual(["a", "b", "c"]);
+  expect(P.moveProjectInOrder(["a", "b", "c"], "c", 0, ["a", "b", "c"])).toEqual([
+    "c",
+    "a",
+    "b",
+  ]);
+  expect(P.moveProjectInOrder(["a", "b", "c"], "a", 2, ["a", "b", "c"])).toEqual([
+    "b",
+    "c",
+    "a",
+  ]);
+  expect(P.moveProjectInOrder(["a", "b", "c"], "a", 0, ["a", "b", "c"])).toEqual([
+    "a",
+    "b",
+    "c",
+  ]);
+});
+
+test("manual project order: arrows move a project and persist the order", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const order = () =>
+    (JSON.parse(app.storage()[GENERAL_STORAGE_KEY] ?? "{}") as {
+      sidebarProjectOrder?: string[];
+    }).sidebarProjectOrder ?? [];
+  await app.press("Settings");
+  await app.press("General");
+  await app.waitUntil(() => app.texts().includes("Project order"));
+  await app.press("label:Project order");
+  await app.press("Manual");
+  await app.waitUntil(() =>
+    app.texts().includes("Move projects with the arrows; the order is used by project pickers."),
+  );
+  await app.press("label:Move t1code-nsh up");
+  await app.waitUntil(() => order()[0] === "p-nsh");
+  expect(order()).toEqual(["p-nsh", "p-t1code"]);
+  // The list follows the stored order (number 1 on the moved project).
+  await app.waitUntil(() => app.texts().includes("t1code-nsh"));
+  await app.press("label:Move t1code-nsh down");
+  await app.waitUntil(() => order()[0] === "p-t1code");
+});
+
 test("usage page shows its skeleton while the scan runs", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Usage");

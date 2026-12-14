@@ -6791,3 +6791,9 @@ _version: 2
 "Resize terminal pane":
   en: "Resize terminal pane"
   zh: "调整终端分屏大小"
+"Drag a project by its handle to change the order.":
+  en: "Drag a project by its handle to change the order."
+  zh: "拖动项目手柄可调整顺序。"
+"Move projects with the arrows; the order is used by project pickers.":
+  en: "Move projects with the arrows; the order is used by project pickers."
+  zh: "用箭头调整项目顺序；顺序用于项目选择器。"

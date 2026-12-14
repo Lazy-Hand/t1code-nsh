@@ -2740,6 +2740,7 @@ export function ThreadView(props: {
                   }}
                   accessibilityLabel={t("Resize terminal pane")}
                   onStartShouldSetResponder={() => true}
+                  onResponderTerminationRequest={() => false}
                   onResponderGrant={(e) => {
                     paneDrag = {
                       start:

@@ -177,6 +177,8 @@ import {
   peerLinkHealth,
   PEER_LINK_EXPIRY_MS,
   loadPreferenceForWeight,
+  moveProjectInOrder,
+  orderProjectsByIds,
   type EnvironmentSettingsMap,
   type EnvironmentSettingsRecord,
   fallbackSecretProviderId,
@@ -3524,6 +3526,24 @@ function AddProviderDialog(props: {
 function SettingsContent(props: SettingsContentProps) {
   const set = props.onChange;
   const LAST_ENABLED_GROUPING_MODE_KEY = "t1code-nsh.last-enabled-project-grouping-mode.v1";
+  /** Manual project order drag (original sidebar project drag): preview while
+   * dragging, persisted on release. */
+  // The settings scroll owns pointer gestures, so the order is moved with
+  // the row arrows (the original drags a project row).
+  const orderableProjects = () =>
+    props.projects.filter((p) => !p.archived && !p.id.startsWith("bot:"));
+  const currentProjectOrder = () =>
+    orderProjectsByIds(
+      orderableProjects().map((p) => ({ id: p.id })),
+      props.general.sidebarProjectOrder,
+    ).map((entry) => entry.id);
+  const orderedProjects = () => {
+    const byId = new Map(props.projects.map((p) => [p.id, p] as const));
+    return currentProjectOrder().flatMap((id) => {
+      const project = byId.get(id);
+      return project ? [project] : [];
+    });
+  };
   const mutedFg = () => token("muted-foreground");
   const SETTINGS_DEVICE_ONLY_SECTIONS = new Set([
     "general",
@@ -12332,6 +12352,66 @@ const renderProjects = () => {
                       }
                     />
                   </SettingRow>
+                  {props.general.sidebarProjectSortOrder === "manual" ? (
+                    <View class="border-t border-border/50 py-3 gap-1.5">
+                      <Text class="text-xs text-muted-foreground">
+                        {t("Move projects with the arrows; the order is used by project pickers.")}
+                      </Text>
+                      <View class="border border-border rounded-lg overflow-hidden">
+                        {orderedProjects().map((project, index) => (
+                          <View
+                            class={
+                              "flex-row items-center gap-2 px-3 h-11 " +
+                              (index > 0 ? "border-t border-border/60" : "")
+                            }
+                          >
+                            <View class="flex-row items-center gap-0.5">
+                              <Button
+                                class="size-7 items-center justify-center rounded-md hover:bg-accent disabled:opacity-30"
+                                accessibilityLabel={t("Move %{name} up", { name: project.name })}
+                                disabled={index === 0}
+                                onPress={() => {
+                                  const ids = currentProjectOrder();
+                                  props.onGeneralChange({
+                                    sidebarProjectOrder: moveProjectInOrder(
+                                      ids,
+                                      project.id,
+                                      index - 1,
+                                      ids,
+                                    ),
+                                  });
+                                }}
+                              >
+                                <Icon name="chevron-up" size={13} />
+                              </Button>
+                              <Button
+                                class="size-7 items-center justify-center rounded-md hover:bg-accent disabled:opacity-30"
+                                accessibilityLabel={t("Move %{name} down", { name: project.name })}
+                                disabled={index === orderedProjects().length - 1}
+                                onPress={() => {
+                                  const ids = currentProjectOrder();
+                                  props.onGeneralChange({
+                                    sidebarProjectOrder: moveProjectInOrder(
+                                      ids,
+                                      project.id,
+                                      index + 1,
+                                      ids,
+                                    ),
+                                  });
+                                }}
+                              >
+                                <Icon name="chevron-down" size={13} />
+                              </Button>
+                            </View>
+                            <Text class="flex-1 text-sm text-foreground">{project.name}</Text>
+                            <Text class="text-xs tabular-nums text-muted-foreground">
+                              {String(index + 1)}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+                  ) : null}
                   <SettingRow
                     label={t("Working section")}
                     description={t(

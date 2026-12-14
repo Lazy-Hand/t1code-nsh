@@ -226,6 +226,7 @@ import {
   type ScheduledTasksState,
   type SnapShotSettings,
   type WorktreeSettings,
+  orderProjectsByIds,
 } from "./src/persistence";
 import {
   killTerminalSession,
@@ -1577,10 +1578,13 @@ function App() {
   };
   const mergedSettingsProjects = (): Project[] =>
     withProjectOverrides([...projects, ...userProjects().map(userProjectOf)]);
-  const allProjects = (): Project[] => [
-    ...mergedSettingsProjects(),
-    ...bots().map(botProjectOf),
-  ];
+  const allProjects = (): Project[] => {
+    const list = [...mergedSettingsProjects(), ...bots().map(botProjectOf)];
+    // Manual project order: listed projects first, the rest keep their order.
+    return general().sidebarProjectSortOrder === "manual"
+      ? orderProjectsByIds(list, general().sidebarProjectOrder)
+      : list;
+  };
   for (let i = 1; i <= 9; i++) {
     keymap.bind(`mod+${i}`, () => {
       const target = orderThreadsForJump(threads(), Date.now())[i - 1];

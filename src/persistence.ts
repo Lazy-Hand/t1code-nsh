@@ -295,6 +295,9 @@ export interface GeneralSettings {
   confirmTerminalClose: boolean;
   sidebarWorkingShelfEnabled: boolean;
   sidebarProjectSortOrder: SidebarProjectSortOrder;
+  /** Project ids in the user's order (original manual project order);
+   * projects absent from it keep their data order after the listed ones. */
+  sidebarProjectOrder: string[];
   navigationEntries: NavigationEntries;
   notificationMode: NotificationMode;
   inAppNotificationsEnabled: boolean;
@@ -344,6 +347,7 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   confirmTerminalClose: true,
   sidebarWorkingShelfEnabled: true,
   sidebarProjectSortOrder: "updated_at",
+  sidebarProjectOrder: [],
   navigationEntries: { pullRequests: true, issues: true, usage: true },
   notificationMode: "off",
   inAppNotificationsEnabled: false,
@@ -420,6 +424,11 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
         data?.sidebarProjectSortOrder === "created_at" || data?.sidebarProjectSortOrder === "manual"
           ? data.sidebarProjectSortOrder
           : "updated_at",
+      sidebarProjectOrder: Array.isArray(data?.sidebarProjectOrder)
+        ? (data.sidebarProjectOrder as unknown[]).filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          )
+        : [],
       navigationEntries: (() => {
         const ne = (typeof data?.navigationEntries === "object" && data?.navigationEntries !== null
           ? data.navigationEntries
@@ -517,6 +526,44 @@ export function parseGeneralSettings(raw: string | null): GeneralSettings {
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };
   }
+}
+
+/** Pure: apply a manual project order. Listed ids come first in their
+ * order, everything else keeps its incoming order (original manual order). */
+export function orderProjectsByIds<T extends { id: string }>(
+  projects: readonly T[],
+  order: readonly string[],
+): T[] {
+  if (!order.length) return [...projects];
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return projects
+    .map((project, index) => ({ project, index }))
+    .sort((a, b) => {
+      const ra = rank.get(a.project.id) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.project.id) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb || a.index - b.index;
+    })
+    .map((entry) => entry.project);
+}
+
+/** Pure: move one id within an order list (and append missing ids). */
+export function moveProjectInOrder(
+  order: readonly string[],
+  projectId: string,
+  targetIndex: number,
+  allIds: readonly string[],
+): string[] {
+  const current = orderProjectsByIds(
+    allIds.map((id) => ({ id })),
+    order,
+  ).map((entry) => entry.id);
+  const from = current.indexOf(projectId);
+  if (from === -1) return [...order];
+  const to = Math.min(current.length - 1, Math.max(0, targetIndex));
+  if (from === to) return [...current];
+  current.splice(from, 1);
+  current.splice(to, 0, projectId);
+  return current;
 }
 
 export async function loadGeneralSettings(): Promise<GeneralSettings> {

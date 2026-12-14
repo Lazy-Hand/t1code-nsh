@@ -4602,3 +4602,17 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   usage-skeleton），并给扫描加 150ms 最短展示，避免快速失败时闪烁。
   验证：新增 terminal shortcuts act while the drawer has the focus 与
   usage page shows its skeleton 两个测试；nsh check 干净。
+
+手动项目顺序（2026-12-14，P1-a）：
+  原版 Project order=Manual 时项目在侧边栏与选择器里按用户顺序排列，并可拖动项目行
+  重排。NSH 的 sidebarProjectSortOrder 之前只有存储。本轮：GeneralSettings 增
+  sidebarProjectOrder（项目 id 数组，解析时丢弃非字符串/空串），persistence 增
+  orderProjectsByIds（列出的在前、未列出的保持原序）与 moveProjectInOrder
+  （把某 id 移到目标位并补齐缺失 id）；App 的 allProjects() 在 manual 下按该顺序
+  排序（项目选择器、新建线程菜单、设置页项目列表随之变化）；设置页 General 的
+  Project order 行在 manual 时展开项目顺序卡（行号 + 上移/下移按钮，写回存储）。
+  偏差（记于此）：原版拖动项目行，NSH 用行内上下箭头——设置内容区是单个 Scroll，
+  指针手势会被 Scroll 抢占，拖拽在测试宿主不可靠（探针实测 responder 仅收到一次
+  移动），箭头同时可键盘操作。
+  验证：新增 manual project order 两个测试（纯排序/移动；改 Manual 后上移一项、
+  存储顺序变化、下移还原）；nsh check 干净。
