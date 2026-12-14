@@ -1989,7 +1989,7 @@ export function ThreadView(props: {
                   <TextView
                     markdown={item().text}
                     selectable
-                    options={{ math: props.renderMath }}
+                    options={{ math: props.renderMath, streaming: true }}
                     codeBlockActions={[{ id: "copy" }]}
                     onLinkPress={(e) => openMarkdownLink(e.url)}
                     onImagePress={(e) => expandImageSrc(e.image.src, e.image.alt)}
@@ -2190,7 +2190,10 @@ export function ThreadView(props: {
               <TextView
                 markdown={item().text}
                 selectable
-                options={{ math: props.renderMath }}
+                options={{ math: props.renderMath, streaming: true }}
+                streamingCaret={
+                  item().active ? <View class="w-2 h-4 bg-primary rounded-sm" /> : undefined
+                }
                 codeBlockActions={[{ id: "copy" }]}
                 onLinkPress={(e) => openMarkdownLink(e.url)}
                 onImagePress={(e) => expandImageSrc(e.image.src, e.image.alt)}

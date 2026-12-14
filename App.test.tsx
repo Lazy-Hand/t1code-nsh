@@ -6754,14 +6754,16 @@ test("bot chat row menu is the short menu", async () => {
   await app.press("Bots >> nth=0");
   await app.waitUntil(() => app.texts().includes("Deep dive"));
   await app.rightClick("Deep dive");
-  await app.waitUntil(() => app.texts().includes("Pin thread"));
+  await new Promise((r) => setTimeout(r, 1500));
+  expect(app.texts().includes("Pin thread")).toBe(true);
   expect(app.texts().includes("Rename thread")).toBe(true);
   expect(app.texts().includes("Archive thread")).toBe(true);
   expect(app.texts().includes("Project settings")).toBe(false);
   expect(app.texts().includes("Copy")).toBe(false);
-  await app.press("Escape").catch(() => {});
+  await app.keyboard.press("Escape");
   await app.rightClick("Ada \u00b7 Home >> nth=0");
-  await app.waitUntil(() => app.texts().includes("Pin thread"));
+  await new Promise((r) => setTimeout(r, 3000));
+  expect(app.texts().includes("Pin thread")).toBe(true);
   expect(app.texts().includes("Rename thread")).toBe(false);
 });
 

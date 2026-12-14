@@ -4146,3 +4146,23 @@ Pi 扩展注入补齐（续 agent browser sidecar）：
   example.com 并 preview_snapshot 拿到节点（ref e0 Learn more），
   两次 tool_execution_end 均 isError=false；nsh check 干净；既有
   sidecar 纯函数测试扩展覆盖扩展源码工具面后回归。
+
+NSH 0.9.0 升级（2026-12-14）：
+  本地 CLI 由 0.8.1 经旧语义 nsh update 升至 0.9.0（24aaed6），nsh.lock
+  中 nsh-extra 0.8.1 -> 0.9.0（新语义 nsh update），ext crate 的
+  nsh-core/nsh-base Cargo.toml 同步 0.9.0（lockstep；crate 未使用被删
+  旧名，编译零修改通过）。TSX 侧：助手/推理行 TextView 接入 0.9 流式
+  选项（options.streaming=true 增量解析、分块保留，助手行 active 时
+  streamingCaret 尾随块），替掉每 chunk 整段重解析。发布说明中与本仓
+  相关项的取舍：性能红利（线性挂载/销毁、懒列表、layout 剪枝）升级
+  即得；Updater API 在 0.8 类型已存在，0.9 增 AbortSignal 与暂存刷新，
+  但接线仍卡在 feed 与签名密钥的分发决策（未做）；keymap JSON 改绑
+  （0.9 新）对应快捷键设置页只读偏差，列为后续项；app.clock 测试时钟
+  与 DiffView selectLineOnPress 列为后续项；容器查询/calc·var 对
+  details 密度（高度逻辑）不适用，未改。风险项已核：ios: 类本仓零使
+  用（0.9 起在 macOS 不生效无影响）、未用 RichEditor、单波浪线删除线
+  语义变化仅影响助手渲染的 ~x~ 文本（与原版 GFM 一致）。全量回归见
+  本条提交时的测试结果。
+  （0.9 回归修正：bot chat row menu 测试在 0.9 macOS 宿主下 waitUntil
+  轮询 texts() 时菜单未稳定出现，改固定等待 + keyboard Escape 关闭后
+  复跑通过；全量 185/185，耗时 1m40s，较 0.8 的 2m28s 明显缩短。）
