@@ -7850,8 +7850,10 @@ test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-c
   await app.press("label:Send to main composer");
   await app.waitUntil(() => (app.value("id:composer-input") ?? "").includes("side note alpha"));
 
-  // Close the 4 opened tabs to return to the Open panel launcher.
+  // Close the 4 opened tabs to return to the Open panel launcher. The strip
+  // re-lays out after each close, so let it settle before the next press.
   for (let i = 0; i < 4; i++) {
+    await app.wait(120);
     await app.press("label:Close tab >> nth=0");
   }
   await app.waitUntil(() => app.texts().includes("Open panel"));
@@ -7865,8 +7867,10 @@ test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-c
   await app.press("Terminal");
   await app.waitUntil(() => app.texts().some((x) => x.includes("PTY")));
   // Now openTabs is [Browser, Terminal]; closing tab 0 (Browser) once must remove Browser completely.
+  await app.wait(150);
   await app.press("label:Close tab >> nth=0");
   await app.waitUntil(() => !app.texts().includes("Browser") && app.texts().some((x) => x.includes("PTY")));
+  await app.wait(150);
   await app.press("label:Close tab >> nth=0");
   // Closing the Terminal tab asks first (confirmTerminalClose, default on).
   await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
