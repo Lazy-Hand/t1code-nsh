@@ -4496,3 +4496,14 @@ Diff 截断后的"加载完整差异"（2026-12-14）：
   不可控：NSH 的 DiffView 以整包 patch 渲染并把逐文件展开收起放在原生侧
   （ref.files/expandFile/collapseFile），TS 侧没有逐文件取数面，记偏差。
   验证：capDiffText 新参数的纯函数断言（FULL_DIFF_MAX_CHARS > DIFF_PREVIEW_MAX_CHARS）。
+
+归档页改为虚拟化列表（2026-12-14，P0 批次续）：
+  原版 ArchivedThreadsPanel 是整页虚拟化列表；NSH 此前在设置内容区的单个 Scroll 里
+  map 分组与行，既没有虚拟化也不能独立滚动。改法：设置内容区按 section 分支——
+  archived 不再走外层 Scroll，而是渲染自己的 List（testID archived-threads，
+  contentClass 保持 896px 居中与内边距），行数据扁平化为组头 + 线程行
+  （按项目分组、bot 会话排在项目之后、组内按归档时间与 id 排序），行内容与
+  行为保持不变（归档时间/创建时间描述、行右键 Unarchive/Delete、行尾两个按钮）；
+  空状态走 List 的 empty 槽（"No archived threads" 原文案）。
+  验证：新增测试 archived page is a virtualized list with an empty state；
+  既有 archive/restore 套件回归绿。

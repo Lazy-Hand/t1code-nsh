@@ -2235,6 +2235,14 @@ test("threads page: original section order, defaults and per-row resets", async 
   );
 });
 
+test("archived page is a virtualized list with an empty state", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Archive");
+  await app.waitUntil(() => app.texts().includes("No archived threads"));
+  expect(app.layout("id:archived-threads")).toBeTruthy();
+});
+
 test("archive thread from details, restore from Archived page", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
   // Archive lives in the thread context menu (the details popover has no

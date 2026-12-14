@@ -1,4 +1,4 @@
-import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef, type ViewRef } from "nsh";
+import { appInfo, Clipboard, colorScheme, effect, Image, keymap, List, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef, type ViewRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
 import { AlertDialog, Button, Checkbox, ContextMenu, DiffView, Input, Menu, MenuItem, MenuSeparator, Popover, Select, Slider, Switch } from "nsh/base";
@@ -10166,7 +10166,16 @@ const renderThreads = () => {
   );
 };
 
-const renderArchived = () => {
+/**
+ * Archived threads page (original ArchivedThreadsPanel): one virtualized
+ * list, grouped by project with bot chats after the projects. Rows keep the
+ * per-row Unarchive/Delete actions and the row menu.
+ */
+type ArchivedRow =
+  | { kind: "group"; key: string; name: string }
+  | { kind: "thread"; key: string; thread: Thread; first: boolean };
+
+const renderArchivedList = () => {
   const rel = (ms: number) => formatRelativeElapsedLabel(ms);
   const sorted = (ts: Thread[]) =>
     [...ts].sort((a, b) => {
@@ -10175,10 +10184,10 @@ const renderArchived = () => {
       if (bw !== aw) return bw - aw;
       return b.id.localeCompare(a.id);
     });
-  const groups: { projectId: string; name: string; threads: Thread[] }[] = [];
+  const groups: { name: string; threads: Thread[] }[] = [];
   for (const p of props.projects) {
     const ts = sorted(props.threads.filter((x) => x.archived && x.projectId === p.id));
-    if (ts.length) groups.push({ projectId: p.id, name: p.name, threads: ts });
+    if (ts.length) groups.push({ name: p.name, threads: ts });
   }
   const botGroups = new Map<string, Thread[]>();
   for (const x of props.threads) {
@@ -10191,107 +10200,111 @@ const renderArchived = () => {
   }
   for (const [slug, ts] of botGroups) {
     groups.push({
-      projectId: "bot:" + slug,
       name: props.bots.find((b) => b.slug === slug)?.title ?? slug,
       threads: sorted(ts),
     });
   }
-  const archivedCount = props.threads.filter((x) => x.archived).length;
+  const rows: ArchivedRow[] = [];
+  groups.forEach((group, gi) => {
+    rows.push({ kind: "group", key: "group:" + gi + ":" + group.name, name: group.name });
+    group.threads.forEach((thread, idx) =>
+      rows.push({ kind: "thread", key: "thread:" + thread.id, thread, first: idx === 0 }),
+    );
+  });
+  const scheme = props.settings.mode === "system" ? colorScheme() : props.settings.mode;
   return (
-    <View class="gap-6">
-      {archivedCount === 0 ? (
+    <List
+      class="flex-1"
+      testID="archived-threads"
+      each={rows}
+      keyExtractor={(row: ArchivedRow) => row.key}
+      contentClass="w-full max-w-[896px] self-center px-6 pt-6 pb-12 gap-2"
+      empty={
         <View class="border border-border rounded-lg px-4 py-4 gap-0.5">
           <Text class="text-sm font-medium text-foreground">{t("No archived threads")}</Text>
           <Text class="text-xs text-muted-foreground">
             {t("Archived threads will appear here.")}
           </Text>
         </View>
-      ) : null}
-      {groups.map((g) => (
-        <View class="gap-3">
-          <View class="flex-row items-center gap-2">
-            {(() => {
-              const st = projectMonogramStyle(
-                g.name,
-                props.settings.mode === "system" ? colorScheme() : props.settings.mode,
-              );
-              return (
-                <View
-                  class="size-5 shrink-0 items-center justify-center rounded"
-                  style={{ backgroundColor: st.bg }}
-                >
-                  <Text class="text-[10px] font-semibold" style={{ color: st.fg }}>
-                    {st.text}
-                  </Text>
-                </View>
-              );
-            })()}
-            <Text class="text-base font-semibold text-foreground">{g.name}</Text>
+      }
+    >
+      {(row) => {
+        const value = row();
+        if (value.kind === "group") {
+          const mono = projectMonogramStyle(value.name, scheme);
+          return (
+            <View class="flex-row items-center gap-2 pt-3 pb-1">
+              <View
+                class="size-5 shrink-0 items-center justify-center rounded"
+                style={{ backgroundColor: mono.bg }}
+              >
+                <Text class="text-[10px] font-semibold" style={{ color: mono.fg }}>
+                  {mono.text}
+                </Text>
+              </View>
+              <Text class="text-base font-semibold text-foreground">{value.name}</Text>
+            </View>
+          );
+        }
+        const x = value.thread;
+        const archMs = x.archivedAt ?? x.createdAt;
+        const createdMs = x.createdAt ?? x.archivedAt;
+        const desc =
+          archMs && createdMs
+            ? t("Archived %{when}", { when: rel(archMs) }) +
+              " " +
+              "·" +
+              " " +
+              t("Created %{when}", { when: rel(createdMs) })
+            : x.updatedAt;
+        return (
+          <View
+            class={
+              "flex-row items-center gap-2 px-4 py-3 border border-border rounded-lg " +
+              (value.first ? "" : "mt-1")
+            }
+          >
+            <View
+              class="flex-1 gap-0.5 min-w-0"
+              onContextMenu={(e) => {
+                void DesktopMenu.popup(
+                  [
+                    { label: t("Unarchive"), onSelect: () => props.onUnarchiveThread(x.id) },
+                    {
+                      label: t("Delete"),
+                      destructive: true,
+                      onSelect: () => props.onDeleteThread(x.id),
+                    },
+                  ],
+                  e.pagePosition,
+                );
+              }}
+            >
+              <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                {x.title}
+              </Text>
+              <Text class="text-xs text-muted-foreground">{desc}</Text>
+            </View>
+            <Button
+              testID={"unarchive-" + x.id}
+              class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Unarchive %{title}", { title: x.title })}
+              onPress={() => props.onUnarchiveThread(x.id)}
+            >
+              <Icon name="archive-restore" size={15} />
+            </Button>
+            <Button
+              testID={"delete-archived-" + x.id}
+              class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Delete %{title}", { title: x.title })}
+              onPress={() => props.onDeleteThread(x.id)}
+            >
+              <Icon name="trash-2" size={15} color="#dc2626" />
+            </Button>
           </View>
-          <View class="border border-border rounded-lg px-4">
-            {g.threads.map((x, idx) => {
-              const archMs = x.archivedAt ?? x.createdAt;
-              const createdMs = x.createdAt ?? x.archivedAt;
-              const desc =
-                archMs && createdMs
-                  ? t("Archived %{when}", { when: rel(archMs) }) +
-                    " \u00b7 " +
-                    t("Created %{when}", { when: rel(createdMs) })
-                  : x.updatedAt;
-              return (
-                <View
-                  class={
-                    "flex-row items-center gap-2 py-3 " +
-                    (idx === 0 ? "" : "border-t border-border/60")
-                  }
-                >
-                  <View
-                    class="flex-1 gap-0.5 min-w-0"
-                    onContextMenu={(e) => {
-                      void DesktopMenu.popup(
-                        [
-                          {
-                            label: t("Unarchive"),
-                            onSelect: () => props.onUnarchiveThread(x.id),
-                          },
-                          {
-                            label: t("Delete"),
-                            destructive: true,
-                            onSelect: () => props.onDeleteThread(x.id),
-                          },
-                        ],
-                        e.pagePosition,
-                      );
-                    }}
-                  >
-                    <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>
-                      {x.title}
-                    </Text>
-                    <Text class="text-xs text-muted-foreground">{desc}</Text>
-                  </View>
-                  <Button
-                    testID={"unarchive-" + x.id}
-                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Unarchive %{title}", { title: x.title })}
-                    onPress={() => props.onUnarchiveThread(x.id)}
-                  >
-                    <Icon name="archive-restore" size={15} />
-                  </Button>
-                  <Button
-                    testID={"delete-archived-" + x.id}
-                    class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-                    accessibilityLabel={t("Delete %{title}", { title: x.title })}
-                    onPress={() => props.onDeleteThread(x.id)}
-                  >
-                    <Icon name="trash-2" size={15} color="#dc2626" />
-                  </Button>
-                </View>
-              );
-            })}
-          </View>
-        </View>
-      ))}
-    </View>
+        );
+      }}
+    </List>
   );
 };
 const renderSourceControl = () => {
@@ -11943,6 +11956,9 @@ const renderProjects = () => {
             </Button>
       </View>
               {renderScopeSentence()}
+      {section() === "archived" ? (
+        renderArchivedList()
+      ) : (
       <Scroll class="flex-1">
         <View class="w-full max-w-[896px] self-center px-6 pt-6 pb-12 gap-6">
           {section() === "general" ? (
@@ -16217,8 +16233,6 @@ const renderProjects = () => {
             renderWorktrees()
           ) : section() === "threads" ? (
             renderThreads()
-          ) : section() === "archived" ? (
-            renderArchived()
           ) : section() === "tools" ? (
             renderTools()
           ) : section() === "scheduled-tasks" ? (
@@ -16257,6 +16271,7 @@ const renderProjects = () => {
           )}
         </View>
       </Scroll>
+      )}
       {actionFormOpen() ? (
         <SettingsModalDialog
           testID="action-editor-dialog"
