@@ -397,6 +397,31 @@ export function UsagePage(props: {
   const overrides = signal<PriceOverrides>({});
   const aggregated = signal<AggregatedUsage | null>(null);
   const loading = signal(true);
+  /** Placeholder blocks while the scan runs (original usage skeletons). */
+  const skeletonBar = (width: `${number}%`, height: number) => (
+    <View
+      class="rounded-md bg-muted"
+      style={{ width, height, opacity: 0.7 }}
+    />
+  );
+  const skeletonView = () => (
+    <View class="flex-col gap-6" testID="usage-skeleton">
+      <View class="flex-row gap-6">
+        <View class="w-72 flex-col gap-3">
+          {skeletonBar("55%", 14)}
+          {skeletonBar("80%", 30)}
+          {skeletonBar("45%", 12)}
+          {skeletonBar("70%", 12)}
+        </View>
+        <View class="flex-1 rounded-xl border border-border/60 bg-card/40 p-4 flex-col gap-3">
+          {skeletonBar("100%", 224)}
+        </View>
+      </View>
+      <View class="rounded-xl border border-border/60 bg-card/40 p-4 flex-col gap-3">
+        {[0, 1, 2, 3, 4].map(() => skeletonBar("100%", 16))}
+      </View>
+    </View>
+  );
   const loadError = signal("");
   const limitsBySource = signal<Record<string, UsageLimitSourceFetch>>({});
   const hoverBucket = signal<number | null>(null);
@@ -423,6 +448,10 @@ export function UsagePage(props: {
   };
 
   const loadAll = async (forceRates: boolean) => {
+    // The skeleton shows for at least this long, so a fast scan does not
+    // flash the placeholder row by row (original usage skeletons).
+    const SKELETON_MIN_MS = 150;
+    const startedAt = Date.now();
     loading.set(true);
     loadError.set("");
     try {
@@ -437,6 +466,10 @@ export function UsagePage(props: {
       if (!nextScan) loadError.set(t("Could not read local usage history."));
     } catch {
       loadError.set(t("Could not read local usage history."));
+    }
+    const elapsed = Date.now() - startedAt;
+    if (elapsed < SKELETON_MIN_MS) {
+      await new Promise((resolve) => setTimeout(resolve, SKELETON_MIN_MS - elapsed));
     }
     loading.set(false);
     recompute();
@@ -1265,9 +1298,7 @@ export function UsagePage(props: {
               {metric() === "limits" ? (
                 limitsView()
               ) : loading() && !agg() ? (
-                <View class="py-16 items-center">
-                  <Text class="text-sm text-muted-foreground">{t("Loading usage history...")}</Text>
-                </View>
+                skeletonView()
               ) : loadError() && !agg() ? (
                 <View class="py-16 items-center">
                   <Text class="text-sm text-muted-foreground">{loadError()}</Text>

@@ -472,6 +472,32 @@ export function ThreadView(props: {
   };
   let paneDrag: { start: number; sizes: number[]; extent: number } | null = null;
   const paneExtent = signal(0);
+  /** The terminal drawer holds the keyboard focus (original terminalFocus). */
+  const terminalFocus = signal(false);
+  let terminalBindDisposers: Array<() => void> = [];
+  const cyclePaneBy = (delta: number) => {
+    const tid = props.thread.id;
+    const state = paneStateOf(tid);
+    if (state.ids.length < 2) return;
+    const index = state.ids.indexOf(state.active);
+    const next = state.ids[(index + delta + state.ids.length) % state.ids.length];
+    if (next && next !== state.active) setPaneState(tid, { ...state, active: next });
+  };
+  effect(() => {
+    const active = terminalOpen() && terminalFocus();
+    for (const dispose of terminalBindDisposers) dispose();
+    terminalBindDisposers = [];
+    if (!active) return;
+    const tid = props.thread.id;
+    terminalBindDisposers.push(
+      keymap.bind("mod+d", () => addPane("row")),
+      keymap.bind("mod+shift+d", () => addPane("column")),
+      keymap.bind("mod+n", () => addPane(paneStateOf(tid).orientation)),
+      keymap.bind("mod+w", () => closeActivePane()),
+      keymap.bind("mod+shift+[", () => cyclePaneBy(-1)),
+      keymap.bind("mod+shift+]", () => cyclePaneBy(1)),
+    );
+  });
   // A thread that opened its drawer has live broker sessions (they persist
   // across pane unmounts and restarts), which the sidebar row shows.
   effect(() => {
@@ -2620,6 +2646,8 @@ export function ThreadView(props: {
           testID="terminal-drawer"
           class="border-t border-border"
           style={{ height: drawerHeight(), position: "relative" }}
+          onFocusIn={() => terminalFocus.set(true)}
+          onFocusOut={() => terminalFocus.set(false)}
         >
           <View
             class="h-[6px]"

@@ -1379,9 +1379,11 @@ export function PullRequestsPage(props: {
             <Input
               value={commentDraft()}
               onChange={(ev) => commentDraft.set(ev.value)}
+              multiline
+              submitBehavior="newline"
               accessibilityLabel={t("Comment")}
               placeholder={t("Leave a comment")}
-              class="h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+              class="min-h-16 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-foreground"
             />
             <View class="flex-row justify-end">
               <Button
@@ -2455,9 +2457,11 @@ export function IssuesPage(props: {
                       <Input
                         value={commentDraft()}
                         onChange={(ev) => commentDraft.set(ev.value)}
+                        multiline
+                        submitBehavior="newline"
                         accessibilityLabel={t("Comment")}
                         placeholder={t("Leave a comment")}
-                        class="h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+                        class="min-h-16 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-foreground"
                       />
                       <View class="flex-row justify-end">
                         <Button

@@ -4589,3 +4589,16 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   （t1code-nsh.terminal-panes.v1），pane 按 flexGrow 渲染。
   验证：新增测试 terminal split panes resize from the divider（拖动手柄后首格变宽、
   存储中的 sizes 不再等分）；既有终端抽屉/标签套件回归。
+
+终端聚焦快捷键、多行评论框、用量骨架屏（2026-12-14，P1 批次 2）：
+  1) 终端聚焦快捷键：抽屉根节点 onFocusIn/onFocusOut 记录 terminalFocus
+  （原版 terminalFocus），聚焦时绑定 mod+d 横向分屏、mod+shift+d 纵向分屏、
+  mod+n 新终端、mod+w 关当前 pane、mod+shift+[ / ] 循环 pane（原文
+  DEFAULT_KEYBINDINGS 的 terminal.* 键位与 when 条件），失焦或关抽屉即解绑，
+  不抢 App 的同名键（mod+n 新建线程、mod+w 关面板）。
+  2) PR/Issues 评论框改 multiline（submitBehavior newline，min-h-16），
+  原版为富文本编辑器，仍记偏差。
+  3) 用量页加载态改为骨架屏（左侧统计块 + 图表块 + 明细行占位，testID
+  usage-skeleton），并给扫描加 150ms 最短展示，避免快速失败时闪烁。
+  验证：新增 terminal shortcuts act while the drawer has the focus 与
+  usage page shows its skeleton 两个测试；nsh check 干净。

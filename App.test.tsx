@@ -2252,6 +2252,26 @@ test("thread selection store: toggle takes the open thread, range, clear", async
   expect([...Sel.bulkSelectedIds()]).toEqual([]);
 });
 
+test("usage page shows its skeleton while the scan runs", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Usage");
+  await app.waitUntil(() => app.layout("id:usage-skeleton") !== null);
+  await app.waitUntil(() => app.layout("id:usage-skeleton") === null, { timeout: 15000 });
+});
+
+test("terminal shortcuts act while the drawer has the focus", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Toggle terminal drawer");
+  await app.waitUntil(() => app.texts().includes("Terminal 1"));
+  // Focus the terminal, then the terminal-scoped shortcuts split and close.
+  await app.press("id:terminal-pane >> nth=0");
+  await app.wait(200);
+  await app.keyboard.press("mod+shift+d");
+  await app.waitUntil(() => app.texts().includes("Terminal 2"));
+  await app.keyboard.press("mod+w");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Close terminal")));
+});
+
 test("terminal split panes resize from the divider", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Toggle terminal drawer");
