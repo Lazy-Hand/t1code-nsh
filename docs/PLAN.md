@@ -4677,3 +4677,19 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   偏差（记于此）：原版基准选择器带搜索输入与本地/远程切换开关（同一 choice 选
   local 或 remote），NSH 取本地优先、无本地时用远程；no base-ref 缓存。
   验证：新增 diff base refs（配对/remote-only/过滤/解析）与 Base 子菜单 UI 两个测试。
+
+终端多分组抽屉（2026-12-14，P1-c）：
+  原版 ThreadTerminalDrawer 每个线程可有多个 terminal group，每组有自己的
+  pane/分屏；NSH 之前每组恒一个。本轮：持久化结构升级为
+  { threadId: { groups: PaneState[], activeGroup } }（单元格 ids/active/orientation/
+  sizes 不变），parseTerminalGroups 兼容旧的扁平记录（迁移为单组）、对 activeGroup
+  做夹取、sizes 仅在长度与 ids 一致时保留；ThreadView 的 pane 帮助函数改为
+  组感知（paneStateOf 取当前组、allPaneIds 跨组生成新 pane id、setPaneState 只改
+  当前组），新增 activateGroup / addGroup（最多 4 组，新组一个全新终端）/
+  closeGroup（走既有的关闭确认，逐个 kill broker 会话后删组并夹取当前组）；
+  抽屉工具栏加组切换行（数字 chip + 新建 + 关闭当前组）。侧边栏终端计数改用
+  跨组 pane 总数。
+  偏差（记于此）：原版组带名称/颜色与拖拽排序，NSH 只按序号切换；组内布局
+  仍是单一分屏方向（沿用既有实现）。
+  验证：新增 terminal groups 两个测试（解析/迁移/夹取与 sizes 规则；新建组、
+  切换组、关闭组并确认，存储中 groups 变化）。

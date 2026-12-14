@@ -2306,6 +2306,62 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => order()[0] === "p-t1code");
 });
 
+test("terminal groups: persisted shape with migration from flat panes", async () => {
+  const { parseTerminalGroups } = await import("./src/ThreadView");
+  const NUL = String.fromCharCode(0);
+  // Flat legacy record becomes one group.
+  const flat = parseTerminalGroups(
+    JSON.stringify({ t1: { ids: ["term-1", "term-2"], active: "term-2", orientation: "column" } }),
+  );
+  expect(flat["t1"]?.groups.length).toBe(1);
+  expect(flat["t1"]?.groups[0]).toMatchObject({
+    ids: ["term-1", "term-2"],
+    active: "term-2",
+    orientation: "column",
+  });
+  expect(flat["t1"]?.activeGroup).toBe(0);
+  // Grouped record keeps groups, clamps the active index and keeps sizes.
+  const grouped = parseTerminalGroups(
+    JSON.stringify({
+      t2: {
+        groups: [
+          { ids: ["term-1"], active: "term-1", orientation: "row", sizes: [1] },
+          { ids: ["term-2", "term-3"], active: "term-9", orientation: "column", sizes: [0.4] },
+        ],
+        activeGroup: 9,
+      },
+    }),
+  );
+  expect(grouped["t2"]?.groups.length).toBe(2);
+  expect(grouped["t2"]?.activeGroup).toBe(1);
+  expect(grouped["t2"]?.groups[1]?.active).toBe("term-2");
+  expect(grouped["t2"]?.groups[1]?.sizes).toBeUndefined();
+  expect(parseTerminalGroups("junk")).toEqual({});
+});
+
+test("terminal groups: the drawer switches and closes groups", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const grouped = () => {
+    const raw = app.storage()["t1code-nsh.terminal-panes.v1"] ?? "{}";
+    const data = JSON.parse(raw) as Record<string, { groups?: { ids: string[] }[] }>;
+    const first = Object.values(data)[0];
+    return first?.groups ?? [];
+  };
+  await app.press("label:Toggle terminal drawer");
+  await app.waitUntil(() => app.texts().includes("Terminal 1"));
+  await app.press("label:New terminal group");
+  await app.waitUntil(() => grouped().length === 2);
+  await app.waitUntil(() => app.texts().includes("Terminal 2"));
+  // The new group holds the new terminal; the first group still has Terminal 1.
+  expect(grouped()[1]?.ids).toEqual(["term-2"]);
+  await app.press("label:Terminal group 1");
+  await app.waitUntil(() => app.texts().includes("Terminal 1"));
+  await app.press("label:Close terminal group");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Close terminal")));
+  await app.press("Close terminal");
+  await app.waitUntil(() => grouped().length === 1);
+});
+
 test("diff base refs: pairing, remote-only entries and filtering", async () => {
   const B = await import("./src/baseRefChoices");
   const choices = B.buildBaseRefChoices(

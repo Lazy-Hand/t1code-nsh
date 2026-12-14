@@ -239,6 +239,13 @@ export interface TerminalPaneStateRecord {
   ids: string[];
   active: string;
   orientation: "row" | "column";
+  /** Split fractions along the axis (equal when absent). */
+  sizes?: number[];
+}
+
+export interface TerminalGroupsRecord {
+  groups: TerminalPaneStateRecord[];
+  activeGroup: number;
 }
 
 /** Pure: persisted per-thread drawer pane state (NSH storage). */
@@ -262,6 +269,54 @@ export function parseTerminalPanes(raw: string | null): Record<string, TerminalP
   } catch {
     return {};
   }
+}
+
+/** Pure: persisted per-thread terminal groups. A flat pane record from
+ * earlier versions migrates to a single group (original drawer groups). */
+export function parseTerminalGroups(raw: string | null): Record<string, TerminalGroupsRecord> {
+  const out: Record<string, TerminalGroupsRecord> = {};
+  try {
+    const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      for (const [tid, value] of Object.entries(data)) {
+        const rec = value as Record<string, unknown> | null;
+        if (!rec || typeof rec !== "object" || !Array.isArray(rec.groups)) continue;
+        const groups: TerminalPaneStateRecord[] = [];
+        for (const rawGroup of rec.groups) {
+          const group = rawGroup as Record<string, unknown> | null;
+          if (!group || !Array.isArray(group.ids)) continue;
+          const ids = group.ids.filter(
+            (x): x is string => typeof x === "string" && x.length > 0,
+          );
+          if (!ids.length) continue;
+          const sizes = Array.isArray(group.sizes)
+            ? group.sizes.filter((n): n is number => typeof n === "number" && n > 0)
+            : undefined;
+          groups.push({
+            ids,
+            active:
+              typeof group.active === "string" && ids.includes(group.active)
+                ? group.active
+                : ids[0]!,
+            orientation: group.orientation === "column" ? "column" : "row",
+            ...(sizes && sizes.length === ids.length ? { sizes } : {}),
+          });
+        }
+        if (!groups.length) continue;
+        const activeGroup =
+          typeof rec.activeGroup === "number"
+            ? Math.min(groups.length - 1, Math.max(0, Math.floor(rec.activeGroup)))
+            : 0;
+        out[tid] = { groups, activeGroup };
+      }
+    }
+  } catch {
+    return {};
+  }
+  for (const [tid, pane] of Object.entries(parseTerminalPanes(raw))) {
+    if (!out[tid]) out[tid] = { groups: [pane], activeGroup: 0 };
+  }
+  return out;
 }
 
 export function toolRunAt(messages: Message[], index: number): ToolRun | null {
@@ -458,10 +513,81 @@ export function ThreadView(props: {
     /** Fractions of the split along its axis (equal when absent). */
     sizes?: number[];
   };
-  const panesByThread = signal<Record<string, PaneState>>({});
-  const newPaneId = (tid: string) => nextTerminalId(paneStateOf(tid).ids);
-  const paneStateOf = (tid: string): PaneState =>
-    panesByThread()[tid] ?? { ids: ["term-1"], active: "term-1", orientation: "row" };
+  const terminalGroupsByThread = signal<Record<string, TerminalGroupsRecord>>({});
+  const groupsOf = (tid: string): TerminalGroupsRecord =>
+    terminalGroupsByThread()[tid] ?? {
+      groups: [{ ids: ["term-1"], active: "term-1", orientation: "row" }],
+      activeGroup: 0,
+    };
+  const activeGroupIndex = (tid: string): number => {
+    const state = groupsOf(tid);
+    return Math.min(state.groups.length - 1, Math.max(0, state.activeGroup));
+  };
+  const paneStateOf = (tid: string): PaneState => {
+    const state = groupsOf(tid);
+    return (
+      state.groups[activeGroupIndex(tid)] ?? {
+        ids: ["term-1"],
+        active: "term-1",
+        orientation: "row",
+      }
+    );
+  };
+  const allPaneIds = (tid: string): string[] =>
+    groupsOf(tid).groups.flatMap((group) => group.ids);
+  const newPaneId = (tid: string) => nextTerminalId(allPaneIds(tid));
+  const persistTerminalGroups = (next: Record<string, TerminalGroupsRecord>) => {
+    terminalGroupsByThread.set(next);
+    void Storage.setItem("t1code-nsh.terminal-panes.v1", JSON.stringify(next)).catch(() => {});
+  };
+  const setGroupsOf = (tid: string, state: TerminalGroupsRecord) =>
+    persistTerminalGroups({ ...terminalGroupsByThread(), [tid]: state });
+  const setPaneState = (tid: string, pane: PaneState) => {
+    const state = groupsOf(tid);
+    const index = activeGroupIndex(tid);
+    setGroupsOf(tid, {
+      ...state,
+      groups: state.groups.map((group, at) => (at === index ? pane : group)),
+    });
+  };
+  const activateGroup = (tid: string, index: number) => {
+    const state = groupsOf(tid);
+    const next = Math.min(state.groups.length - 1, Math.max(0, index));
+    if (next === activeGroupIndex(tid)) return;
+    setGroupsOf(tid, { ...state, activeGroup: next });
+  };
+  /** A new group starts with one fresh terminal (max 4 groups). */
+  const addGroup = () => {
+    const tid = props.thread.id;
+    const state = groupsOf(tid);
+    if (state.groups.length >= 4) return;
+    const id = newPaneId(tid);
+    const groups = [
+      ...state.groups,
+      { ids: [id], active: id, orientation: "row" as const },
+    ];
+    setGroupsOf(tid, { groups, activeGroup: groups.length - 1 });
+  };
+  const closeGroup = (index: number) => {
+    const tid = props.thread.id;
+    const state = groupsOf(tid);
+    if (state.groups.length <= 1) return;
+    const group = state.groups[index];
+    if (!group) return;
+    const proceed = () => {
+      for (const paneId of group.ids) {
+        void killTerminalSession(drawerTerminalSessionKey(tid, paneId));
+      }
+      const groups = state.groups.filter((_, at) => at !== index);
+      const activeGroup = Math.min(groups.length - 1, Math.max(0, index - 1));
+      setGroupsOf(tid, { groups, activeGroup });
+    };
+    if (props.confirmTerminalClose && props.onTerminalCloseRequest) {
+      props.onTerminalCloseRequest(proceed);
+    } else {
+      proceed();
+    }
+  };
   /** Pane fractions, equal when the state has none (original split sizing). */
   const paneSizesOf = (tid: string): number[] => {
     const state = paneStateOf(tid);
@@ -505,13 +631,8 @@ export function ThreadView(props: {
   // across pane unmounts and restarts), which the sidebar row shows.
   effect(() => {
     if (!terminalOpen()) return;
-    props.onTerminalPanes?.(props.thread.id, paneStateOf(props.thread.id).ids.length);
+    props.onTerminalPanes?.(props.thread.id, allPaneIds(props.thread.id).length);
   });
-  const setPaneState = (tid: string, s: PaneState) => {
-    const next = { ...panesByThread(), [tid]: s };
-    panesByThread.set(next);
-    void Storage.setItem("t1code-nsh.terminal-panes.v1", JSON.stringify(next)).catch(() => {});
-  };
   const addPane = (orientation: "row" | "column") => {
     const tid = props.thread.id;
     const cur = paneStateOf(tid);
@@ -525,7 +646,7 @@ export function ThreadView(props: {
       const cur = paneStateOf(tid);
       void killTerminalSession(drawerTerminalSessionKey(tid, paneId));
       if (cur.ids.length <= 1) {
-        const id = nextTerminalId(cur.ids);
+        const id = nextTerminalId(allPaneIds(tid));
         setPaneState(tid, { ...cur, ids: [id], active: id });
         return;
       }
@@ -556,8 +677,10 @@ export function ThreadView(props: {
         const n = raw ? parseInt(raw, 10) : NaN;
         if (Number.isFinite(n)) drawerHeight.set(clampDrawer(n));
         const rawPanes = await Storage.getItem("t1code-nsh.terminal-panes.v1");
-        const parsedPanes = parseTerminalPanes(rawPanes);
-        if (Object.keys(parsedPanes).length > 0) panesByThread.set(parsedPanes);
+        const parsedGroups = parseTerminalGroups(rawPanes);
+        if (Object.keys(parsedGroups).length > 0) {
+          terminalGroupsByThread.set(parsedGroups);
+        }
       } catch {}
     })();
   });
@@ -2687,6 +2810,41 @@ export function ThreadView(props: {
               dragState = null;
             }}
           />
+                    <View class="flex-row items-center gap-1 px-2 pt-1.5">
+            {groupsOf(props.thread.id).groups.map((_group, gi) => (
+              <Button
+                class={
+                  "h-6 min-w-6 px-1.5 items-center justify-center rounded-md border " +
+                  (gi === activeGroupIndex(props.thread.id)
+                    ? "border-border bg-accent"
+                    : "border-transparent hover:bg-accent")
+                }
+                accessibilityLabel={t("Terminal group %{number}", {
+                  number: String(gi + 1),
+                })}
+                onPress={() => activateGroup(props.thread.id, gi)}
+              >
+                <Text class="text-xs text-foreground">{String(gi + 1)}</Text>
+              </Button>
+            ))}
+            <Button
+              class="size-6 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("New terminal group")}
+              disabled={groupsOf(props.thread.id).groups.length >= 4}
+              onPress={() => addGroup()}
+            >
+              <Icon name="plus" size={11} />
+            </Button>
+            {groupsOf(props.thread.id).groups.length > 1 ? (
+              <Button
+                class="size-6 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Close terminal group")}
+                onPress={() => closeGroup(activeGroupIndex(props.thread.id))}
+              >
+                <Icon name="x" size={11} />
+              </Button>
+            ) : null}
+          </View>
                     <View class="flex-row items-center gap-1 px-2 pt-1.5 pb-1">
             {paneStateOf(props.thread.id).ids.map((id) => {
               const label = getTerminalLabel(id);

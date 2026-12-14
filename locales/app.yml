@@ -6917,3 +6917,12 @@ _version: 2
 "Base branch":
   en: "Base branch"
   zh: "基准分支"
+"Terminal group %{number}":
+  en: "Terminal group %{number}"
+  zh: "终端分组 %{number}"
+"New terminal group":
+  en: "New terminal group"
+  zh: "新建终端分组"
+"Close terminal group":
+  en: "Close terminal group"
+  zh: "关闭终端分组"
