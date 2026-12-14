@@ -41,6 +41,12 @@ import {
   toolRunSummaryParts,
 } from "./src/ThreadView";
 
+/** Opens a new right-panel tab: the strip lays out a frame after the panel
+ * changes, so pressing immediately lands on the transition (reported covered). */
+async function openPanelTab(app: Awaited<ReturnType<typeof open>>): Promise<void> {
+  await app.wait(150);
+  await app.press("label:New panel tab");
+}
 test("shows a thread and replies to a message (real or demo fallback)", async () => {
   // Desktop viewport: the default headless size is a phone (390pt), which
   // squeezes the right panel out of the three-pane layout.
@@ -88,12 +94,10 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
     { timeout: 15000 },
   );
   // The tab strip settles a frame after the diff panel opens.
-  await app.wait(150);
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("text:Terminal");
   await app.waitFor("label:Terminal");
-  await app.wait(150);
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("text:Files");
   // Real listing (project path note) or demo fallback — either proves the
   // panel loaded; which one depends on host fs/process availability.
@@ -5110,7 +5114,7 @@ test("remote project: files load attempts ssh transport; add-project dialog pers
   });
   await app.waitUntil(() => app.texts().some((t) => t.startsWith("Open in ")), { timeout: 15000 });
   await app.press("Changes");
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("text:Files");
   // ssh spawn is unavailable in the test host: the demo fallback carries
   // the platform error, proving the remote transport was attempted
@@ -5212,7 +5216,7 @@ test("files tab preview opens on file click", async () => {
   await app.waitUntil(() =>
     app.texts().some((t) => t.includes("git diff HEAD") || t.includes("Demo patch")),
   );
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("text:Files");
   await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
   // Folders start collapsed by default (t1-code alignment): nested files aren't shown until expanded.
@@ -5797,7 +5801,7 @@ test("files preview: copy contents and open in editor actions", async () => {
   await app.waitUntil(() => app.count("label:Stacked diff view") === 1, {
     timeout: 15000,
   });
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("text:Files");
   await app.waitUntil(() => app.texts().includes("App.tsx"), { timeout: 15000 });
   await app.press("text:App.tsx");
@@ -7836,15 +7840,15 @@ test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-c
   await app.press("label:Add");
   await app.waitUntil(() => app.texts().includes("#108"));
 
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("Linked items");
   await app.waitUntil(() => app.texts().includes("#108"));
 
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("Devices");
   await app.waitUntil(() => app.texts().includes("Open Devices settings"));
 
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("Side chat");
   await app.type("id:side-chat-input", "side note alpha");
   await app.press("label:Send to main composer");
@@ -7863,7 +7867,7 @@ test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-c
   await app.press("Browser");
   await app.waitUntil(() => app.texts().includes("No preview yet"));
   expect(app.texts().includes("Terminal")).toBe(false);
-  await app.press("label:New panel tab");
+  await openPanelTab(app);
   await app.press("Terminal");
   await app.waitUntil(() => app.texts().some((x) => x.includes("PTY")));
   // Now openTabs is [Browser, Terminal]; closing tab 0 (Browser) once must remove Browser completely.
