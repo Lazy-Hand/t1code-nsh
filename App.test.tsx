@@ -8793,6 +8793,43 @@ test("environment server provider: MCP config and request shapes", async () => {
   expect(H.parseProviderStart(null)).toBe(null);
 });
 
+test("environment server exec: request body and result parsing", async () => {
+  const E = await import("./src/serverExec");
+  expect(JSON.parse(E.execBody({ argv: ["/bin/echo", "hi"] }))).toEqual({
+    argv: ["/bin/echo", "hi"],
+    env: [],
+    timeoutMs: 120000,
+  });
+  expect(
+    JSON.parse(
+      E.execBody({
+        argv: ["/bin/zsh", "-lc", "gh pr list"],
+        cwd: "/tmp/repo",
+        env: [["FOO", "bar"]],
+        stdin: "y\n",
+        timeoutMs: 5000,
+      }),
+    ),
+  ).toEqual({
+    argv: ["/bin/zsh", "-lc", "gh pr list"],
+    cwd: "/tmp/repo",
+    env: [["FOO", "bar"]],
+    stdin: "y\n",
+    timeoutMs: 5000,
+  });
+  expect(
+    E.parseExecResult({
+      ok: true,
+      result: { code: 0, stdout: "out", stderr: "err", timedOut: false },
+    }),
+  ).toEqual({ code: 0, stdout: "out", stderr: "err", timedOut: false });
+  expect(
+    E.parseExecResult({ ok: true, result: { code: null, stdout: "", stderr: "", timedOut: true } }),
+  ).toEqual({ code: null, stdout: "", stderr: "", timedOut: true });
+  expect(E.parseExecResult({ ok: false, error: "unauthorized" })).toBeNull();
+  expect(E.parseExecResult(null)).toBeNull();
+});
+
 test("environment server terminal: request shapes and output parsing", async () => {
   const T = await import("./src/serverTerminal");
   const S = await import("./src/server");

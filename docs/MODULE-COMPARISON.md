@@ -42,7 +42,7 @@ nsh test App.test.tsx + macOS 截图抽查（截图只做最终健全性检查�
 | M26 | 用量与文本生成运行时 | src/UsagePage.tsx, src/usageScan.ts, src/SettingsView.tsx（存储型条目）, src/agent.ts（模型列表） | usage/*, textGenerators.ts, TextGeneratorsSettings.tsx | ◐ |
 | M27 | 持久化与数据模型 | src/persistence.ts, src/data.ts | packages/contracts/src/settings.ts, server.ts, model.ts | ◐ |
 | M28 | 主题 token 与图标 | src/theme.ts, src/Icon.tsx, nsh.json theme | index.css（token 定义）, Icons.tsx（lucide） | ◐ |
-| M31 | 环境服务（本地 sidecar） | server/ (Rust, axum: readiness/RPC、终端 PTY、provider、usage 扫描), src/server.ts, src/providerHost.ts, src/serverTerminal.ts, src/usageScan.ts | apps/server, apps/desktop/src/backend/DesktopBackendManager.ts | ◐ |
+| M31 | 环境服务（本地 sidecar） | server/ (Rust, axum: readiness/RPC、终端 PTY、provider、usage 扫描、exec), src/server.ts, src/providerHost.ts, src/serverTerminal.ts, src/serverExec.ts, src/usageScan.ts | apps/server, apps/desktop/src/backend/DesktopBackendManager.ts | ◐ |
 | M29 | i18n 文案全量 | locales/app.yml, src/i18n.ts | apps/web/src/i18n/translations/zh.json | ◐ |
 | M30 | 快捷键总表 | App.tsx, src/ThreadView.tsx, src/ModelPicker.tsx keymap | packages/shared/src/keybindings.ts, KeybindingsSettings | ◐ |
 | M31 | 原生模块（Rust crate） | ext/t1code-nsh-native/src/lib.rs | NSH 文档（原生能力优先于自研） | ◐ |

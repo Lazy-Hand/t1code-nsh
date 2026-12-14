@@ -443,6 +443,7 @@ async fn terminal_output(
 
 #[cfg(unix)]
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ProviderStartRequest {
     key: String,
     argv: Vec<String>,
@@ -635,6 +636,104 @@ async fn usage_scan(
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecRequest {
+    argv: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    env: Vec<(String, String)>,
+    #[serde(default)]
+    stdin: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+/// Runs one command for the app (source: the server runs gh/git and other
+/// long tasks). The output is capped like the app's own process module.
+async fn exec(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<ExecRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "unauthorized" })));
+    }
+    state.touch();
+    if request.argv.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "an empty command" })));
+    }
+    let timeout = std::time::Duration::from_millis(request.timeout_ms.unwrap_or(120_000).min(600_000));
+    let mut command = tokio::process::Command::new(&request.argv[0]);
+    command
+        .args(&request.argv[1..])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .stdin(if request.stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .kill_on_drop(true);
+    if let Some(dir) = request.cwd.as_ref() {
+        command.current_dir(dir);
+    } else {
+        command.current_dir(&state.config.data_dir);
+    }
+    for (name, value) in &request.env {
+        command.env(name, value);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": format!("cannot start {}: {error}", request.argv[0]) })),
+            )
+        }
+    };
+    if let Some(input) = request.stdin.as_ref() {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(input.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
+    const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => {
+            let mut stdout = output.stdout;
+            let mut stderr = output.stderr;
+            stdout.truncate(MAX_OUTPUT);
+            stderr.truncate(MAX_OUTPUT);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "result": {
+                        "code": output.status.code(),
+                        "stdout": String::from_utf8_lossy(&stdout),
+                        "stderr": String::from_utf8_lossy(&stderr),
+                        "timedOut": false,
+                    },
+                })),
+            )
+        }
+        Ok(Err(error)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("the command failed to run: {error}") })),
+        ),
+        Err(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "result": { "code": null, "stdout": "", "stderr": "", "timedOut": true },
+            })),
+        ),
+    }
+}
+
 /// The router, with the state it needs.
 pub fn app(state: Arc<AppState>) -> Router {
     let router = Router::new()
@@ -652,7 +751,9 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/provider/start", post(provider_start))
         .route("/api/provider/status", get(provider_status))
         .route("/api/provider/stop", post(provider_stop));
-    let router = router.route("/api/usage/scan", post(usage_scan));
+    let router = router
+        .route("/api/usage/scan", post(usage_scan))
+        .route("/api/exec", post(exec));
     router.with_state(state)
 }
 
@@ -732,6 +833,7 @@ mod tests {
 
     fn test_state() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!("nsh-server-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok();
         AppState::new(ServerConfig::new(dir, 0), "secret-token".to_string())
     }
 
@@ -917,6 +1019,58 @@ mod tests {
             .unwrap();
         assert_eq!(kill.status(), StatusCode::OK);
         assert_eq!(body_json(kill).await["killed"], true);
+    }
+
+    #[tokio::test]
+    async fn exec_runs_commands_with_env_cwd_and_a_timeout() {
+        let state = test_state();
+        let router = app(state);
+        let auth = |request: axum::http::request::Builder| {
+            request.header(header::AUTHORIZATION, "Bearer secret-token")
+        };
+        let run = |body: Value| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(
+                        auth(Request::post("/api/exec"))
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                body_json(response).await
+            }
+        };
+        let echoed = run(json!({ "argv": ["/bin/echo", "hi"] })).await;
+        assert_eq!(echoed["result"]["code"], 0);
+        assert_eq!(echoed["result"]["stdout"], "hi\n");
+
+        // pwd prints the resolved path (macOS /var is a link to /private/var).
+        let dir = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let with_env = run(json!({
+            "argv": ["/bin/sh", "-c", "printf '%s:%s' \"$FOO\" \"$(pwd)\""],
+            "env": [["FOO", "bar"]],
+            "cwd": dir.to_string_lossy(),
+        }))
+        .await;
+        assert_eq!(
+            with_env["result"]["stdout"].as_str().unwrap_or(""),
+            format!("bar:{}", dir.display())
+        );
+
+        let failed = run(json!({ "argv": ["/bin/sh", "-c", "echo boom >&2; exit 3"] })).await;
+        assert_eq!(failed["result"]["code"], 3);
+        assert_eq!(failed["result"]["stderr"], "boom\n");
+
+        let timed_out = run(json!({
+            "argv": ["/bin/sh", "-c", "sleep 5"],
+            "timeoutMs": 200,
+        }))
+        .await;
+        assert_eq!(timed_out["result"]["timedOut"], true);
     }
 
     #[cfg(unix)]

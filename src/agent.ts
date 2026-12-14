@@ -9,6 +9,7 @@ import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
 import { environmentServerReady } from "./server";
 import { startProviderOnServer, stopProviderOnServer } from "./providerHost";
+import { execViaServer } from "./serverExec";
 import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, McpServerConfig, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
@@ -2027,6 +2028,17 @@ export async function ghRun(
   const fullArgs = /^(api|pr|issue)\s/.test(args) ? "gh " + args : args;
   try {
     if (!env) {
+      // The environment server runs the long gh tasks when it is up (the
+      // source's server boundary); the app falls back to its own shell.
+      if (environmentServerReady()) {
+        const viaServer = await execViaServer({
+          argv: ["/bin/zsh", "-lc", fullArgs],
+          timeoutMs,
+        });
+        if (viaServer && !viaServer.timedOut) {
+          return viaServer.code === 0 ? viaServer.stdout : null;
+        }
+      }
       return await runQuiet("/bin/zsh", ["-lc", fullArgs], timeoutMs);
     }
     const remoteCmd = (cwdPath ? "cd " + shellQuote(expandHome(cwdPath)) + " && " : "") + fullArgs;

@@ -5065,3 +5065,15 @@ PR checks 摘要（2026-12-14，P1-f）：
   用户反馈右上角详情卡右侧有滚动条。DetailsCard 的 Scroll 改为 scrollbar={false}
   （NSH Scroll 支持关闭平台滚动指示），内容超出仍可滚轮滚动，但不再画滚动条；
   卡片高度仍按内容/可用高度收敛。验证：macOS 测试宿主截图确认右缘干净，nsh check 0。
+
+exec 原语进 sidecar（2026-12-14）：
+  源码里 gh/git 这类长任务由 apps/server 执行，客户端只走 RPC；NSH 之前是客户端自己 spawn。
+  新增 POST /api/exec（server/src/lib.rs）：argv/cwd/env/stdin/timeoutMs，stdout/stderr
+  各截断 8MB，超时返回 timedOut=true，未授权 401，空 argv 400，启动失败 502；
+  ExecRequest 加 serde camelCase（与其它端点一致）。客户端 src/serverExec.ts 提供
+  execBody / parseExecResult（纯函数）与 execViaServer；src/agent.ts 的 ghRun 在
+  sidecar 就绪时走 /api/exec（非零退出与超时按失败处理），否则回退本地 zsh。
+  git diff/status 仍是本地快进程，未改（差异极小、避免每次 diff 走一次 HTTP）。
+  验证：cargo test（server/）16 passed（新增 exec_runs_commands_with_env_cwd_and_a_timeout：
+  回显、env+cwd、退出码 3/stderr、200ms 超时）；TS 新增 environment server exec 测试；
+  nsh check 0。
