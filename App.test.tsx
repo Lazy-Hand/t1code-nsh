@@ -635,6 +635,11 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     enableDeviceSupport: false,
     enableAgentDeviceAccess: false,
     speechPostProcessingModel: null,
+    speechLanguage: "",
+    readAloudProvider: "off",
+    readAloudVoice: "",
+    readAloudSpeed: 1,
+    readAloudSkipCodeBlocks: true,
   });
   expect(
     parseGeneralSettings(
@@ -683,6 +688,11 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
     enableDeviceSupport: false,
     enableAgentDeviceAccess: false,
     speechPostProcessingModel: null,
+    speechLanguage: "",
+    readAloudProvider: "off",
+    readAloudVoice: "",
+    readAloudSpeed: 1,
+    readAloudSkipCodeBlocks: true,
   });
   expect(parseGeneralSettings("not json").notificationMode).toBe("off");
   expect(parseGeneralSettings(null).followUpBehavior).toBe("steer");
