@@ -579,6 +579,29 @@ export function Sidebar(props: {
         icon: "circle-check",
         onSelect: () => props.onSettleGroup(group.id, !allSettled),
       },
+      ...(members.some((m) => isThreadSnoozed(m, Date.now()))
+        ? [
+            {
+              label: t("Wake group"),
+              icon: "alarm-clock-off",
+              onSelect: () => members.forEach((m) => props.onWakeThread(m.id)),
+            },
+          ]
+        : [
+            {
+              label: t("Snooze group"),
+              icon: "clock",
+              onSelect: () => {},
+              submenu: resolveSnoozePresets(
+                props.snoozePresetsForProject(members[0]?.projectId ?? ""),
+                Date.now(),
+              ).map((preset) => ({
+                label: preset.label,
+                onSelect: () =>
+                  members.forEach((m) => props.onSnoozeThread(m.id, preset.snoozedUntil)),
+              })),
+            },
+          ]),
       {
         label: t("Rename group"),
         icon: "square-pen",

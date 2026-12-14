@@ -3531,6 +3531,13 @@ function SettingsContent(props: SettingsContentProps) {
   ]);
   const singleEnvPage = () =>
     section() === "providers" || section() === "tools" || section() === "secrets";
+  /** Sections whose rows are stored per project (original SettingsScopeNotice:
+   * a page outside these ignores the project scope, so the sentence says so). */
+  const PROJECT_SCOPED_SECTIONS = new Set(["source-control", "worktrees", "threads", "projects"]);
+  const scopeIgnoredHere = () =>
+    props.settingsScopeProject !== "" &&
+    !PROJECT_SCOPED_SECTIONS.has(section()) &&
+    !SETTINGS_DEVICE_ONLY_SECTIONS.has(section());
   const scopeEnvValue = (): string => {
     const v = props.settingsScopeEnv;
     if (singleEnvPage()) return v === "all" ? LOCAL_ENVIRONMENT_ID : v;
@@ -3549,7 +3556,23 @@ function SettingsContent(props: SettingsContentProps) {
   const tdMixed = (key: string) => props.settingsMixed[`threadDefaults.${key}`] === true;
   const renderScopeSentence = () => {
     if (SETTINGS_DEVICE_ONLY_SECTIONS.has(section())) return null;
+    const projectScope = () => (
+      <View class="w-full max-w-[896px] self-center px-6 pb-1 flex-row items-center gap-2">
+        <Icon name="info" size={13} color={token("muted-foreground")} />
+        <Text class="flex-1 text-xs text-muted-foreground">
+          {t("This page applies to the whole environment, not a single project.")}
+        </Text>
+        <Button
+          class="h-7 items-center justify-center rounded-md border border-border bg-background px-2 hover:bg-accent"
+          accessibilityLabel={t("Apply to all projects")}
+          onPress={() => props.onSettingsScopeChange(props.settingsScopeEnv, "")}
+        >
+          <Text class="text-xs text-foreground">{t("All projects")}</Text>
+        </Button>
+      </View>
+    );
     return (
+      <>
         <View class="w-full max-w-[896px] self-center px-6 py-2 flex-row flex-wrap items-center gap-x-1.5">
           <Text class="text-sm text-muted-foreground shrink-0">{t("Applying settings for")}</Text>
           <Menu
@@ -3638,6 +3661,8 @@ function SettingsContent(props: SettingsContentProps) {
             ))}
           </Menu>
         </View>
+        {scopeIgnoredHere() ? projectScope() : null}
+      </>
     );
   };
   const navVisibleCount = () =>
@@ -10941,18 +10966,47 @@ const renderWorktrees = () => {
                 )
               : null}
           </View>
-        ) : props.settingsMixed["worktree.cleanup"] ? (
-          <View class="border border-border rounded-lg px-4">
-            <SettingRow
-              first
-              label={t("Cleanup rules")}
-              description={t("Cleanup rules differ across environments.")}
-            >
-              <MixedSelectBox label={t("Cleanup rules")} />
-            </SettingRow>
-          </View>
         ) : (
-          cleanupRows(props.worktree.cleanup, (patch) => setWt({ cleanup: { ...props.worktree.cleanup, ...patch } }), true)
+          <View class="gap-3">
+            <View class="border border-border rounded-lg px-4">
+              <SettingRow
+                first
+                label={t("Automatic worktree cleanup")}
+                description={
+                  props.settingsMixed["worktree.cleanup"]
+                    ? t("Cleanup rules differ across environments.")
+                    : props.worktree.cleanupMode === "off"
+                      ? t("Keep worktrees until you delete them manually.")
+                      : t("Use these cleanup rules on every environment.")
+                }
+              >
+                <MiniSelect
+                  value={
+                    props.settingsMixed["worktree.cleanup"]
+                      ? null
+                      : (props.worktree.cleanupMode ?? "inherit")
+                  }
+                  placeholder={t("Mixed")}
+                  options={[
+                    { value: "inherit", label: t("Inherit") },
+                    { value: "off", label: t("Off") },
+                    { value: "custom", label: t("Custom") },
+                  ]}
+                  accessibilityLabel={t("Automatic worktree cleanup")}
+                  onChange={(v) =>
+                    setWt({ cleanupMode: v === "off" ? "off" : v === "custom" ? "custom" : null })
+                  }
+                />
+              </SettingRow>
+            </View>
+            {!props.settingsMixed["worktree.cleanup"] && props.worktree.cleanupMode !== "off"
+              ? cleanupRows(
+                  props.worktree.cleanup,
+                  (patch) => setWt({ cleanup: { ...props.worktree.cleanup, ...patch } }),
+                  true,
+                )
+              : null}
+          </View>
         )}
       </View>
       <Text class="text-xs text-muted-foreground">

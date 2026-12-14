@@ -6710,3 +6710,21 @@ _version: 2
 "Open check details":
   en: "Open check details"
   zh: "打开检查详情"
+"This page applies to the whole environment, not a single project.":
+  en: "This page applies to the whole environment, not a single project."
+  zh: "此页作用于整个环境，而不是单个项目。"
+"Apply to all projects":
+  en: "Apply to all projects"
+  zh: "应用到所有项目"
+"Keep worktrees until you delete them manually.":
+  en: "Keep worktrees until you delete them manually."
+  zh: "保留工作树直到你手动删除。"
+"Use these cleanup rules on every environment.":
+  en: "Use these cleanup rules on every environment."
+  zh: "在每个环境上使用这些清理规则。"
+"Snooze group":
+  en: "Snooze group"
+  zh: "休眠分组"
+"Wake group":
+  en: "Wake group"
+  zh: "唤醒分组"

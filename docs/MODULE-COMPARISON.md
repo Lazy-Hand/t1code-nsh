@@ -58,7 +58,9 @@ KEYBINDING_SEARCH_ITEMS；src/keybindingSearchData.ts 由设置页表格生成�
 特性开关隐藏，NSH 无服务端配置面，隐藏会使唯一管理入口不可达，记偏差）、
 T3 Connect 页脚、归档页已改单一虚拟化列表（List，原版 ArchivedThreadsPanel 同形：
 按项目分组、bot 会话在后、行内 Unarchive/Delete 与行菜单）。
-- [x] M10 常规组：General（确认行无障碍标签、Quit shortcut、Show usage consumed 新增）、Chat（mod 修饰键标签按平台）、Diffs（分区标题、逐行重置、Pull requests 区新增）、Appearance（核对无缺行；Colors & themes 原版为 hideTitle 与 NSH 一致）已对齐（见 PLAN）。本轮补：混合作用域行改为真实控件（MiniSelect 支持 null→Mixed，ModelSelect 触发处
+- [x] M10 常规组：General（确认行无障碍标签、Quit shortcut、Show usage consumed 新增）、Chat（mod 修饰键标签按平台）、Diffs（分区标题、逐行重置、Pull requests 区新增）、Appearance（核对无缺行；Colors & themes 原版为 hideTitle 与 NSH 一致）已对齐（见 PLAN）。本轮补：作用域提示行（环境级页面在选中项目作用域时提示并提供"All projects"）、
+工作树清理模式选择（Inherit/Off/Custom，Off 隐藏规则行）、分组休眠/唤醒（分组菜单
+Snooze group 预设 + Wake group）。混合作用域行改为真实控件（MiniSelect 支持 null→Mixed，ModelSelect 触发处
 Mixed，RetentionInput placeholder），选中即写入所有已选目标（13 行）；面板动画时长已
 生效。余项：cleanup 规则集选择面、自定义主题编辑器/ artwork 说明未移植（早轮已记）。
 - [x] M11 输入组：Keybindings 页扩为 NSH 实际绑定的全部分组只读列表（原版分组与命令标题，remap 未实现见 PLAN）；Voice 对齐听写模式行（其余转写目的地/麦克风/模型/云/朗读无 NSH 数据面，记偏差）；SnapShot 描述/可见标题/三选一声音/启用门控对齐原版（录制器与捕获运行时未移植）。

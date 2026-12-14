@@ -4526,3 +4526,23 @@ PR checks 行可点开（2026-12-14）：
   "Open check details"、点击用系统浏览器打开该 run 页面）。
   未做：popover 详情与 fix-check（需 checks API 与写权限动作），记偏差。
   验证：nsh check 干净；PR/Issues 套件回归绿。
+
+P0 收尾三项（2026-12-14）：
+  1) 设置搜索/页面作用域提示：新增 scopeIgnoredHere()——当前作用域选了某个项目、
+  但该页（providers/tools/secrets/browser/devices/labs/maintenance 等，非
+  source-control/worktrees/threads/projects，也非设备专属页）本身按环境存储时，
+  在"Applying settings for"下显示提示行"This page applies to the whole environment,
+  not a single project."并给"All projects"按钮一键切回（原版 SettingsScopeNotice 的
+  同义提示；原版是按 scope 需求给出候选列表，NSH 是单机作用域故选按钮形式）。
+  2) 工作树清理模式：WorktreeSettings 增 cleanupMode（null=inherit / "off" /
+  "custom"，出处 contracts settings.ts 的 WorktreeCleanup = null | {mode:"off"} |
+  {mode:"custom",rules}）；Worktrees 页环境作用域新增"Automatic worktree cleanup"
+  选择行（Inherit/Off/Custom，混合时触发处显示 Mixed 并可点选），Off 时隐藏规则行；
+  项目作用域沿用既有的 per-project override 行。偏差：该选择行在环境作用域也显示
+  （原版仅项目作用域显示，环境作用域直接用服务端值），因为 NSH 的模式按环境存储，
+  不给入口就无法撤销 Off。
+  3) 分组休眠/唤醒：分组菜单补"Snooze group"子菜单（休眠预设列表，逐成员写入
+  snoozedUntil，预设来自 snoozePresetsForProject）与任一成员已休眠时的
+  "Wake group"（全部唤醒），出处 sidebar/SidebarThreadGroup.tsx 的同名项。
+  验证：新增 settings scope notice / worktree cleanup mode / thread group menu
+  snooze 三个测试；nsh check 干净。

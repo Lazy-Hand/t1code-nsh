@@ -728,6 +728,9 @@ export const DEFAULT_WORKTREE_CLEANUP_RULES: WorktreeCleanupRules = {
 
 export type BranchNamingMode = "static" | "semantic" | "custom";
 
+/** Original WorktreeCleanup modes: inherit (null), off, custom (with rules). */
+export type WorktreeCleanupMode = "off" | "custom" | null;
+
 export interface WorktreeSettings {
   worktreesDirectory: string;
   startFromOrigin: boolean;
@@ -735,6 +738,7 @@ export interface WorktreeSettings {
   branchNamingMode: BranchNamingMode;
   branchNamePrefix: string;
   branchNameInstructions: string;
+  cleanupMode: WorktreeCleanupMode;
   cleanup: WorktreeCleanupRules;
 }
 
@@ -745,6 +749,7 @@ export const DEFAULT_WORKTREE_SETTINGS: WorktreeSettings = {
   branchNamingMode: "static",
   branchNamePrefix: "t3",
   branchNameInstructions: "",
+  cleanupMode: null,
   cleanup: { ...DEFAULT_WORKTREE_CLEANUP_RULES },
 };
 
@@ -973,6 +978,8 @@ export function parseWorktreeSettings(raw: string | null): WorktreeSettings {
       branchNamePrefix: typeof r.branchNamePrefix === "string" ? r.branchNamePrefix : "t3",
       branchNameInstructions:
         typeof r.branchNameInstructions === "string" ? r.branchNameInstructions : "",
+      cleanupMode:
+        r.cleanupMode === "off" || r.cleanupMode === "custom" ? r.cleanupMode : null,
       cleanup: parseCleanupRules(r.cleanup),
     };
   } catch {

@@ -2235,6 +2235,87 @@ test("threads page: original section order, defaults and per-row resets", async 
   );
 });
 
+test("thread group menu: snooze group applies a preset to every member", async () => {
+  const A = await import("./src/agent");
+  const firstPreset = A.resolveSnoozePresets(undefined, Date.now())[0]!;
+  const grouped = (id: string, title: string) => ({
+    id,
+    projectId: "p-t1code",
+    title,
+    status: "idle",
+    createdAt: Date.now() - 60000,
+    updatedAt: "now",
+    branch: "main",
+    model: "opencode (demo)",
+    group: { id: "g-1", name: "Release" },
+    messages: [{ id: id + "-m", role: "user", text: "hi", createdAt: 1700000000000 }],
+  });
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [grouped("t-g1", "First group thread"), grouped("t-g2", "Second group thread")],
+        selectedId: "t-g1",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Release"));
+  await app.press("label:Group actions for Release");
+  await app.waitUntil(() => app.texts().includes("Snooze group"));
+  await app.press("Snooze group");
+  await app.waitUntil(() => app.texts().includes(firstPreset.label));
+  await app.press(firstPreset.label);
+  await app.waitUntil(() => {
+    const raw = JSON.parse(app.storage()[STORAGE_KEY] ?? "{}") as {
+      threads?: { id: string; snoozedUntil?: number }[];
+    };
+    const list = raw.threads ?? [];
+    return list.every((th) => (th.snoozedUntil ?? 0) > Date.now());
+  });
+});
+
+test("worktree cleanup mode: inherit/off/custom switches the rule rows", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Worktrees");
+  await app.waitUntil(() => app.texts().includes("Automatic worktree cleanup"));
+  expect(app.texts()).toContain("Delete worktrees with deleted threads");
+  await app.press("label:Automatic worktree cleanup");
+  await app.press("Off");
+  await app.waitUntil(
+    () => !app.texts().includes("Delete worktrees with deleted threads"),
+  );
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.worktree-settings.v1"] ?? "").includes('"cleanupMode":"off"'),
+  );
+  await app.press("label:Automatic worktree cleanup");
+  await app.press("Custom");
+  await app.waitUntil(() => app.texts().includes("Delete worktrees with deleted threads"));
+  await app.waitUntil(() =>
+    (app.storage()["t1code-nsh.worktree-settings.v1"] ?? "").includes('"cleanupMode":"custom"'),
+  );
+});
+
+test("settings scope notice: an environment-wide page names the scope and offers all projects", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().includes("Applying settings for"));
+  // Narrow the scope to one project, then open an environment-wide page.
+  await app.press("label:Project: All projects");
+  await app.press("label:t1-code");
+  await app.press("Providers");
+  await app.waitUntil(() =>
+    app.texts().includes("This page applies to the whole environment, not a single project."),
+  );
+  await app.press("label:Apply to all projects");
+  await app.waitUntil(
+    () => !app.texts().includes("This page applies to the whole environment, not a single project."),
+  );
+});
+
 test("archived page is a virtualized list with an empty state", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");
