@@ -55,7 +55,14 @@ import {
   type BuiltInThemeId,
   type ThemeId,
   exportThemeJson,
+  isThemeColorValue,
+  paletteForScheme,
   parseThemeImport,
+  THEME_COLOR_SCHEMES,
+  THEME_TOKEN_KEYS,
+  themeColorLabel,
+  withThemeColor,
+  type ThemeColorScheme,
 } from "./theme";
 import {
   insertSidebarRowSpacer,
@@ -3561,6 +3568,60 @@ function SettingsContent(props: SettingsContentProps) {
     });
     themeImportError.set("");
     themeImportOpen.set(false);
+    themeNote.set(t("Custom theme applied."));
+  };
+  // Per-color theme editor (original ThemeColorPicker over the palette
+  // roles). The settings scroll owns pointer gestures, so colors are typed
+  // instead of picked from a hue plane.
+  const themeColorScheme = signal<ThemeColorScheme>("light");
+  const themeColorDrafts = signal<Record<string, string>>({});
+  const themeColorKey = (token: string) => themeColorScheme() + ":" + token;
+  const themeColorValue = (token: string) =>
+    themeColorDrafts()[themeColorKey(token)] ??
+    paletteForScheme(props.settings, themeColorScheme())[token] ??
+    "";
+  const themeColorInvalid = () =>
+    Object.entries(themeColorDrafts()).some(
+      ([key, value]) =>
+        key.startsWith(themeColorScheme() + ":") &&
+        value.trim() !== "" &&
+        !isThemeColorValue(value),
+    );
+  const themeColorOverridden = (token: string) =>
+    Boolean(props.settings.customTheme?.[themeColorScheme()][token]);
+  const themeColorSwatch = (token: string) => {
+    const value = themeColorValue(token).trim();
+    if (isThemeColorValue(value)) return value;
+    return paletteForScheme(props.settings, themeColorScheme())[token] ?? "transparent";
+  };
+  const applyThemeColor = (token: string, raw: string) => {
+    themeColorDrafts.set({ ...themeColorDrafts(), [themeColorKey(token)]: raw });
+    const trimmed = raw.trim();
+    if (trimmed !== "" && !isThemeColorValue(trimmed)) return;
+    set({
+      customTheme: withThemeColor(props.settings, themeColorScheme(), token, trimmed),
+    });
+  };
+  const resetThemeColor = (token: string) => {
+    const next = { ...themeColorDrafts() };
+    delete next[themeColorKey(token)];
+    themeColorDrafts.set(next);
+    set({ customTheme: withThemeColor(props.settings, themeColorScheme(), token, "") });
+  };
+  /** Seed a custom palette from the selected built-in theme (original
+   * "edit this theme" entry). */
+  const startCustomThemeColors = () => {
+    const entry =
+      BUILT_IN_THEME_PALETTES.find((t) => t.id === props.settings.themeId) ??
+      BUILT_IN_THEME_PALETTES[0];
+    const current = props.settings.customTheme;
+    set({
+      themeId: "custom",
+      customTheme: {
+        light: { ...(current?.light ?? entry.light) },
+        dark: { ...(current?.dark ?? entry.dark) },
+      },
+    });
     themeNote.set(t("Custom theme applied."));
   };
   // The settings scroll owns pointer gestures, so the order is moved with
@@ -15745,6 +15806,16 @@ const renderProjects = () => {
                     <Icon name="upload" size={13} />
                     <Text class="text-sm text-foreground">{t("Import theme…")}</Text>
                   </Button>
+                  {props.settings.themeId === "custom" ? null : (
+                    <Button
+                      class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                      accessibilityLabel={t("Edit theme colors")}
+                      onPress={startCustomThemeColors}
+                    >
+                      <Icon name="palette" size={13} />
+                      <Text class="text-sm text-foreground">{t("Edit theme colors")}</Text>
+                    </Button>
+                  )}
                   <Button
                     class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
                     accessibilityLabel={t("Restore defaults")}
@@ -16419,7 +16490,7 @@ const renderProjects = () => {
                   </AdvancedSettings>
                 </View>
                 <Text class="text-xs text-muted-foreground pt-3">
-                  {t("Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.")}
+                  {t("Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet.")}
                 </Text>
               </View>
               {rowLayoutOpen() ? (
@@ -16734,6 +16805,86 @@ const renderProjects = () => {
                   >
                     <Text class="text-xs text-foreground">{t("Remove")}</Text>
                   </Button>
+                </View>
+              ) : null}
+              {props.settings.themeId === "custom" ? (
+                <View class="gap-2 rounded-xl border border-border/70 bg-card/40 p-3">
+                  <View class="flex-row items-center gap-2">
+                    <Text class="flex-1 text-sm font-semibold text-foreground">
+                      {t("Theme colors")}
+                    </Text>
+                    {THEME_COLOR_SCHEMES.map((variant) => {
+                      const picked = themeColorScheme() === variant;
+                      const variantLabel = variant === "light" ? t("Light") : t("Dark");
+                      return (
+                        <Button
+                          class={
+                            "h-7 px-2.5 items-center justify-center rounded-md border " +
+                            (picked
+                              ? "border-primary/60 bg-accent/40"
+                              : "border-border hover:bg-accent")
+                          }
+                          accessibilityLabel={variantLabel + " " + t("Theme colors")}
+                          onPress={() => themeColorScheme.set(variant)}
+                        >
+                          <Text class="text-xs text-foreground">{variantLabel}</Text>
+                        </Button>
+                      );
+                    })}
+                  </View>
+                  {Array.from(
+                    { length: Math.ceil(THEME_TOKEN_KEYS.length / 2) },
+                    (_, row) => THEME_TOKEN_KEYS.slice(row * 2, row * 2 + 2),
+                  ).map((pair) => (
+                    <View class="flex-row gap-2">
+                      {pair.map((token) => (
+                        <View class="flex-1 gap-1">
+                          <View class="flex-row items-center gap-1.5">
+                            <View
+                              class="size-3.5 rounded border border-border"
+                              style={{ backgroundColor: themeColorSwatch(token) }}
+                            />
+                            <Text
+                              class="flex-1 text-xs text-muted-foreground"
+                              style={{ numberOfLines: 1 }}
+                            >
+                              {t(themeColorLabel(token))}
+                            </Text>
+                            {themeColorOverridden(token) ? (
+                              <Button
+                                class="size-5 items-center justify-center rounded hover:bg-accent"
+                                accessibilityLabel={t("Reset %{token} color", {
+                                  token: t(themeColorLabel(token)),
+                                })}
+                                onPress={() => resetThemeColor(token)}
+                              >
+                                <Icon name="rotate-ccw" size={10} />
+                              </Button>
+                            ) : null}
+                          </View>
+                          <Input
+                            value={themeColorValue(token)}
+                            onChange={(e) => applyThemeColor(token, e.value)}
+                            accessibilityLabel={t("%{token} color", {
+                              token: t(themeColorLabel(token)),
+                            })}
+                            placeholder="#000000"
+                            class="h-7 rounded-md border border-border bg-background px-2 text-xs font-mono text-foreground"
+                          />
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                  <Text class="text-xs text-muted-foreground">
+                    {t(
+                      "Color values accept hex, rgb(), hsl() or oklch(), or a named color.",
+                    )}
+                  </Text>
+                  {themeColorInvalid() ? (
+                    <Text class="text-xs" style={{ color: "#dc2626" }}>
+                      {t("That is not a color.")}
+                    </Text>
+                  ) : null}
                 </View>
               ) : null}
               {themeNote() ? (

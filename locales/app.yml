@@ -3632,9 +3632,6 @@ _version: 2
 "A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.":
   en: "A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."
   zh: "线程的状态（例如“工作中”或“完成”）显示在时间的位置。隐藏时间后，状态会留在第一行末尾。"
-"Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices.":
-  en: "Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet. Custom theme import/editor from the original is not ported — accent presets above cover the built-in color choices."
-  zh: "面板动画时长和字体平滑仅作存储，NSH 尚无全局开关。原版的自定义主题导入/编辑器未移植——上方强调色预设即内置配色。"
 "Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it.":
   en: "Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it."
   zh: "选择线程详情卡片显示的内容。在卡片上右键可打开此列表，拖动某项即可移动它。"
@@ -6926,3 +6923,126 @@ _version: 2
 "Close terminal group":
   en: "Close terminal group"
   zh: "关闭终端分组"
+"Background":
+  en: "Background"
+  zh: "背景"
+"Text":
+  en: "Text"
+  zh: "文本"
+"Card":
+  en: "Card"
+  zh: "卡片"
+"Card text":
+  en: "Card text"
+  zh: "卡片文本"
+"Popover":
+  en: "Popover"
+  zh: "弹出层"
+"Popover text":
+  en: "Popover text"
+  zh: "弹出层文本"
+"Primary":
+  en: "Primary"
+  zh: "主色"
+"Primary text":
+  en: "Primary text"
+  zh: "主色文本"
+"Muted":
+  en: "Muted"
+  zh: "弱化"
+"Muted text":
+  en: "Muted text"
+  zh: "弱化文本"
+"Accent":
+  en: "Accent"
+  zh: "强调"
+"Accent text":
+  en: "Accent text"
+  zh: "强调文本"
+"Border":
+  en: "Border"
+  zh: "边框"
+"Input border":
+  en: "Input border"
+  zh: "输入框边框"
+"Focus ring":
+  en: "Focus ring"
+  zh: "焦点环"
+"Sidebar text":
+  en: "Sidebar text"
+  zh: "侧边栏文本"
+"Sidebar accent":
+  en: "Sidebar accent"
+  zh: "侧边栏强调"
+"Sidebar accent text":
+  en: "Sidebar accent text"
+  zh: "侧边栏强调文本"
+"Sidebar border":
+  en: "Sidebar border"
+  zh: "侧边栏边框"
+"Sidebar row hover":
+  en: "Sidebar row hover"
+  zh: "侧边栏行悬停"
+"Sidebar row active":
+  en: "Sidebar row active"
+  zh: "侧边栏行激活"
+"Sidebar row selected":
+  en: "Sidebar row selected"
+  zh: "侧边栏行选中"
+"Secondary text":
+  en: "Secondary text"
+  zh: "次级文本"
+"Success":
+  en: "Success"
+  zh: "成功"
+"Success text":
+  en: "Success text"
+  zh: "成功文本"
+"User message":
+  en: "User message"
+  zh: "用户消息"
+"User message text":
+  en: "User message text"
+  zh: "用户消息文本"
+"Info text":
+  en: "Info text"
+  zh: "信息文本"
+"Destructive":
+  en: "Destructive"
+  zh: "破坏性"
+"Destructive text":
+  en: "Destructive text"
+  zh: "破坏性文本"
+"Error":
+  en: "Error"
+  zh: "错误"
+"Error text":
+  en: "Error text"
+  zh: "错误文本"
+"Warning":
+  en: "Warning"
+  zh: "警告"
+"Warning text":
+  en: "Warning text"
+  zh: "警告文本"
+"Theme colors":
+  en: "Theme colors"
+  zh: "主题颜色"
+"Edit theme colors":
+  en: "Edit theme colors"
+  zh: "编辑主题颜色"
+"%{token} color":
+  en: "%{token} color"
+  zh: "%{token}颜色"
+"Reset %{token} color":
+  en: "Reset %{token} color"
+  zh: "重置%{token}颜色"
+"That is not a color.":
+  en: "That is not a color."
+  zh: "这不是一个有效颜色。"
+"Color values accept hex, rgb(), hsl() or oklch(), or a named color.":
+  en: "Color values accept hex, rgb(), hsl() or oklch(), or a named color."
+  zh: "颜色值支持 hex、rgb()、hsl()、oklch() 或颜色名。"
+"Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet.":
+  en: "Panel animation duration and font smoothing are stored, but NSH has no global switch for them yet."
+  zh: "面板动画时长与字体平滑已保存，但 NSH 目前还没有全局开关。"

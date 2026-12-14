@@ -2510,6 +2510,95 @@ test("branch picker: the details branch opens the picker and the new branch dial
   );
 });
 
+test("theme colors: value validation, labels and override merge", async () => {
+  const T = await import("./src/theme");
+  const base = { ...T.DEFAULT_APPEARANCE };
+  for (const ok of [
+    "#fff",
+    "#11223344",
+    "rgb(1 2 3)",
+    "hsl(1 2% 3%)",
+    "oklch(0.5 0.1 200)",
+    "var(--x)",
+    "ReD",
+    "color(srgb 1 0 0)",
+    "transparent",
+  ]) {
+    expect(T.isThemeColorValue(ok)).toBe(true);
+  }
+  for (const bad of [
+    "",
+    "   ",
+    "#12",
+    "#12345",
+    "rgb()",
+    "url(x)",
+    "red;",
+    "background: red",
+    "nope",
+    "rgb(abc)",
+    "var(x)",
+  ]) {
+    expect(T.isThemeColorValue(bad)).toBe(false);
+  }
+  expect(T.themeColorLabel("background")).toBe("Background");
+  expect(T.themeColorLabel("sidebar-row-hover")).toBe("Sidebar row hover");
+  expect(T.THEME_TOKEN_KEYS.includes("primary")).toBe(true);
+  expect(T.THEME_TOKEN_KEYS.length > 20).toBe(true);
+  const custom = {
+    ...base,
+    themeId: "custom" as const,
+    customTheme: { light: { background: "#111" }, dark: { background: "#222" } },
+  };
+  expect(T.paletteForScheme(custom, "light").background).toBe("#111");
+  expect(T.paletteForScheme(custom, "dark").background).toBe("#222");
+  expect(Boolean(T.paletteForScheme(custom, "light").foreground)).toBe(true);
+  const withLight = T.withThemeColor(base, "light", "background", "#333");
+  expect(withLight.light.background).toBe("#333");
+  expect(T.withThemeColor(base, "dark", "primary", "red").dark.primary).toBe("red");
+  const cleared = T.withThemeColor(
+    { ...base, customTheme: withLight },
+    "light",
+    "background",
+    "  ",
+  );
+  expect(cleared.light.background).toBeUndefined();
+});
+
+test("theme colors: edit, reject invalid values and reset one token", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  type Stored = {
+    themeId?: string;
+    customTheme?: { light: Record<string, string>; dark: Record<string, string> };
+  };
+  const appearance = () =>
+    JSON.parse(app.storage()["t1code-nsh.appearance.v1"] ?? "{}") as Stored;
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().includes("Themes"));
+  await app.press("label:Edit theme colors");
+  await app.waitUntil(() => app.texts().includes("Theme colors"));
+  await app.waitUntil(() => appearance().themeId === "custom");
+  // The editor seeds both schemes from the selected built-in theme.
+  expect(Object.keys(appearance().customTheme?.light ?? {}).length > 20).toBe(true);
+  await app.clear("label:Background color");
+  await app.paste("label:Background color", { text: "#123456" });
+  await app.waitUntil(() => appearance().customTheme?.light.background === "#123456");
+  // Invalid values are reported and never committed.
+  await app.type("label:Background color", "nope");
+  await app.waitUntil(() => app.texts().includes("That is not a color."));
+  expect(appearance().customTheme?.light.background).toBe("#123456");
+  // Each scheme edits its own tokens.
+  await app.press("label:Dark Theme colors");
+  await app.clear("label:Background color");
+  await app.paste("label:Background color", { text: "#0a0a0a" });
+  await app.waitUntil(() => appearance().customTheme?.dark.background === "#0a0a0a");
+  expect(appearance().customTheme?.light.background).toBe("#123456");
+  // Resetting clears the current scheme only.
+  await app.press("label:Reset Background color");
+  await app.waitUntil(() => appearance().customTheme?.dark.background === undefined);
+  expect(appearance().customTheme?.light.background).toBe("#123456");
+});
+
 test("custom themes: parse, import errors and export round-trip", async () => {
   const T = await import("./src/theme");
   const valid = { light: { background: "#101010" }, dark: { background: "#202020" } };

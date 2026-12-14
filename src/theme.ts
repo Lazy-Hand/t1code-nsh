@@ -1,4 +1,5 @@
 import { colorScheme, setTheme, Storage } from "nsh";
+import type { TranslationKey } from "./i18n";
 
 // Appearance settings — every field mirrors the original's
 // packages/contracts/src/settings.ts (ranges/defaults verbatim) and
@@ -149,6 +150,155 @@ export function parseThemeImport(
   return palette ? { palette } : { error: "shape" };
 }
 
+/** The token order of the per-color theme editor (palette keys). */
+export const THEME_COLOR_SCHEMES = ["light", "dark"] as const;
+export type ThemeColorScheme = (typeof THEME_COLOR_SCHEMES)[number];
+
+const TOKEN_LABELS: Record<string, TranslationKey> = {
+  background: "Background",
+  foreground: "Text",
+  card: "Card",
+  "card-foreground": "Card text",
+  popover: "Popover",
+  "popover-foreground": "Popover text",
+  primary: "Primary",
+  "primary-foreground": "Primary text",
+  muted: "Muted",
+  "muted-foreground": "Muted text",
+  accent: "Accent",
+  "accent-foreground": "Accent text",
+  border: "Border",
+  input: "Input border",
+  ring: "Focus ring",
+  sidebar: "Sidebar",
+  "sidebar-foreground": "Sidebar text",
+  "sidebar-accent": "Sidebar accent",
+  "sidebar-accent-foreground": "Sidebar accent text",
+  "sidebar-border": "Sidebar border",
+  "sidebar-row-hover": "Sidebar row hover",
+  "sidebar-row-active": "Sidebar row active",
+  "sidebar-row-selected": "Sidebar row selected",
+  "secondary-label": "Secondary text",
+  success: "Success",
+  "success-foreground": "Success text",
+  message: "User message",
+  "message-foreground": "User message text",
+  "info-foreground": "Info text",
+  destructive: "Destructive",
+  "destructive-foreground": "Destructive text",
+  error: "Error",
+  "error-foreground": "Error text",
+  warning: "Warning",
+  "warning-foreground": "Warning text",
+};
+
+/** Pure: human label for a palette token (original role labels). */
+export function themeColorLabel(token: string): TranslationKey {
+  const known = TOKEN_LABELS[token];
+  if (known) return known;
+  const words = token.split("-");
+  return words
+    .map((word, index) => (index === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(" ") as TranslationKey;
+}
+
+const NAMED_COLORS = new Set([
+  "transparent",
+  "currentcolor",
+  "black",
+  "white",
+  "red",
+  "green",
+  "blue",
+  "gray",
+  "grey",
+  "orange",
+  "yellow",
+  "purple",
+  "pink",
+  "teal",
+  "cyan",
+  "magenta",
+  "brown",
+  "navy",
+  "olive",
+  "maroon",
+  "silver",
+  "lime",
+  "aqua",
+  "fuchsia",
+  "gold",
+  "indigo",
+  "violet",
+  "crimson",
+  "seagreen",
+  "tomato",
+  "slategray",
+  "rebeccapurple",
+]);
+
+const COLOR_FUNCTIONS = new Set([
+  "rgb",
+  "rgba",
+  "hsl",
+  "hsla",
+  "hwb",
+  "lab",
+  "lch",
+  "oklab",
+  "oklch",
+  "color",
+  "var",
+]);
+
+/** Pure: a CSS color the theme editor accepts (hex, function, named, var). */
+export function isThemeColorValue(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > 80) return false;
+  if (/[;{}<>]/.test(value)) return false;
+  if (/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) return true;
+  if (NAMED_COLORS.has(value.toLowerCase())) return true;
+  const match = /^([a-z]+)\(([^()]*)\)$/i.exec(value);
+  if (!match) return false;
+  const fn = (match[1] ?? "").toLowerCase();
+  const body = match[2] ?? "";
+  if (!COLOR_FUNCTIONS.has(fn) || !body.trim()) return false;
+  return fn === "var" ? body.trim().startsWith("--") : /[0-9]/.test(body);
+}
+
+/** Pure: the palette shown for a scheme (custom overrides over the built-in). */
+export function paletteForScheme(
+  settings: AppearanceSettings,
+  scheme: ThemeColorScheme,
+): Record<string, string> {
+  const custom =
+    settings.themeId === "custom" && settings.customTheme ? settings.customTheme : null;
+  if (custom) {
+    return scheme === "dark"
+      ? { ...DARK_VARS, ...custom.dark }
+      : { ...LIGHT_VARS, ...custom.light };
+  }
+  const entry =
+    BUILT_IN_THEME_PALETTES.find((t) => t.id === settings.themeId) ??
+    BUILT_IN_THEME_PALETTES[0];
+  return scheme === "dark" ? { ...entry.dark } : { ...entry.light };
+}
+
+/** Pure: set or clear one token override in a scheme (empty clears it). */
+export function withThemeColor(
+  settings: AppearanceSettings,
+  scheme: ThemeColorScheme,
+  token: string,
+  value: string,
+): CustomThemePalette {
+  const base = settings.customTheme ?? { light: {}, dark: {} };
+  const next: CustomThemePalette = { light: { ...base.light }, dark: { ...base.dark } };
+  const trimmed = value.trim();
+  if (!trimmed) delete next[scheme][token];
+  else next[scheme][token] = trimmed;
+  return next;
+}
+
 /** Comfortable 46rem, wide 72rem, full = no cap (original CSS values). */
 export const CHAT_WIDTH_PX: Record<ChatWidth, number | undefined> = {
   comfortable: 736,
@@ -243,6 +393,9 @@ const DARK_VARS: Record<string, string> = {
   warning: "#f59e0b",
   "warning-foreground": "#fbbf24",
 };
+
+/** Palette tokens in editor order (the original lists roles in this order). */
+export const THEME_TOKEN_KEYS: readonly string[] = Object.keys(LIGHT_VARS);
 
 export type BuiltInThemeLabel = "T3 Code" | "T3 Chat" | "Grove" | "Ocean" | "Ember" | "Iris";
 

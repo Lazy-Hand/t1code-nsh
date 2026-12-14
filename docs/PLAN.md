@@ -4713,3 +4713,20 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   验证：新增 terminal titles 测试（多标题剥离、跨 chunk 半截 magic、未换行标题
   暂存、标签回退）；另用真实 broker 在本机跑 attach 验证：空闲 "" → sleep 作业
   "sleep" → 结束后回 ""（三段 TITLE 行，输出中无残留 RS）。
+
+逐颜色主题编辑器（2026-12-14，P1-d）：
+  原版 Appearance 的主题编辑器（ThemeEditorPanel + ThemeColorPicker + themeInspector）按
+  颜色角色逐项调色，颜色来自内置主题的 custom 副本。NSH 之前只有导入/导出。本轮：
+  theme.ts 增 THEME_COLOR_SCHEMES、THEME_TOKEN_KEYS（LIGHT_VARS 顺序）、
+  themeColorLabel（TOKEN_LABELS 覆盖 34 个 token，英文文案入 locales）、
+  isThemeColorValue（hex 3/4/6/8、rgb/rgba/hsl/hsla/hwb/lab/lch/oklab/oklch/color/var(--x)、
+  常用颜色名；拒绝 ; { } < > 与无数字的函数体）、paletteForScheme（custom 覆盖叠在
+  LIGHT/DARK_VARS 上）、withThemeColor（写入/清空单个 token，不动另一套）；
+  设置外观页主题行加 "Edit theme colors"（非 custom 时可见，从当前内置主题派生
+  customTheme 并切到 custom），custom 横幅下加编辑卡：Light/Dark 切换、两列 token
+  行（色块 + 标签 + 覆盖时出现重置钮 + 文本输入），非法输入显示 "That is not a color."
+  且不提交（草稿按 scheme:token 暂存，避免输入过程被回写），合法值即时 setTheme。
+  偏差（记于此）：原版是 HSV 色轮/滑块 + 透明度与角色高亮，NSH 用文本输入（与
+  设置 Scroll 抢占指针手势一致）；无 CSS 编辑器与 VS Code 主题导入。
+  验证：新增 theme colors 两个测试（校验/标签/合并/写入清空；从内置主题派生、编辑
+  light 与 dark、非法值报错不落库、逐 token 重置只影响当前 scheme）。
