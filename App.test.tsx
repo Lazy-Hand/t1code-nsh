@@ -2336,7 +2336,7 @@ test("branch picker: parse, ranking and name validation", async () => {
   expect(B.branchNameProblem("")).toBe("empty");
   expect(B.branchNameProblem("feat/ok")).toBeNull();
   for (const bad of ["-x", "/x", "x/", "x..y", "x y", "a~b", "a^", "a:b", "a?", "a*", "a[", "a//b"]) {
-    expect(B.branchNameProblem(bad), bad).toBe("invalid");
+    expect(B.branchNameProblem(bad)).toBe("invalid");
   }
 });
 
