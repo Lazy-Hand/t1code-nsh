@@ -7139,3 +7139,12 @@ _version: 2
 "Manage usage":
   en: "Manage usage"
   zh: "管理用量"
+"%{passed} of %{total} checks passed":
+  en: "%{passed} of %{total} checks passed"
+  zh: "%{total} 项检查中 %{passed} 项通过"
+"1 failing":
+  en: "1 failing"
+  zh: "1 项失败"
+"%{count} failing":
+  en: "%{count} failing"
+  zh: "%{count} 项失败"

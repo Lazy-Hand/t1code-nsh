@@ -46,6 +46,7 @@ import {
   type IssueDetail,
   type IssueListItem,
   type PullRequestDetail,
+  type PullRequestDetailCheck,
   type PullRequestListItem,
 } from "./agent";
 
@@ -818,6 +819,41 @@ export function parsePullRequestWebUrl(
   return null;
 }
 
+export interface PullRequestChecksSummary {
+  total: number;
+  passed: number;
+  failing: number;
+  pending: number;
+  actionRequired: number;
+  skipped: number;
+  cancelled: number;
+}
+
+/** Pure: check counts for the Checks section's summary line. */
+export function pullRequestChecksSummary(
+  checks: readonly { status: string }[],
+): PullRequestChecksSummary | null {
+  if (!checks.length) return null;
+  const summary: PullRequestChecksSummary = {
+    total: checks.length,
+    passed: 0,
+    failing: 0,
+    pending: 0,
+    actionRequired: 0,
+    skipped: 0,
+    cancelled: 0,
+  };
+  for (const check of checks) {
+    if (check.status === "success") summary.passed += 1;
+    else if (check.status === "failure") summary.failing += 1;
+    else if (check.status === "pending") summary.pending += 1;
+    else if (check.status === "action-required") summary.actionRequired += 1;
+    else if (check.status === "skipped") summary.skipped += 1;
+    else if (check.status === "cancelled") summary.cancelled += 1;
+  }
+  return summary;
+}
+
 /** Pure: the prompt a "fix failing checks" run starts with (original fix
  * findings: the failing checks and where their logs are). */
 export function fixChecksPrompt(
@@ -1241,6 +1277,28 @@ export function PullRequestsPage(props: {
               : status === "cancelled"
                 ? t("Cancelled")
                 : t("Skipped");
+    const checksSummaryText = (checks: PullRequestDetailCheck[]): string | null => {
+      const summary = pullRequestChecksSummary(checks);
+      if (!summary) return null;
+      if (
+        summary.failing === 0 &&
+        summary.pending === 0 &&
+        summary.actionRequired === 0
+      ) {
+        return t("All checks have passed");
+      }
+      const counts = t("%{passed} of %{total} checks passed", {
+        passed: String(summary.passed),
+        total: String(summary.total),
+      });
+      const failing =
+        summary.failing === 0
+          ? ""
+          : summary.failing === 1
+            ? " · " + t("1 failing")
+            : " · " + t("%{count} failing", { count: String(summary.failing) });
+      return counts + failing;
+    };
     const summaryView = () =>
       detailLoading() ? (
         <Text class="text-sm text-muted-foreground">{t("Loading...")}</Text>
@@ -1385,6 +1443,11 @@ export function PullRequestsPage(props: {
             )}
           </DetailSection>
           <DetailSection title={t("Checks")}>
+            {checksSummaryText(d.checks) ? (
+              <Text class="text-xs text-muted-foreground">
+                {checksSummaryText(d.checks)}
+              </Text>
+            ) : null}
             {d.checks.length ? (
               <View class="flex-col gap-1">
                 {d.checks.map((c) => (

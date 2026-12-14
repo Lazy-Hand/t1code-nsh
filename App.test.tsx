@@ -7302,6 +7302,24 @@ test("fix failing checks: the prompt lists failures and their logs", async () =>
   expect(G.fixChecksPrompt({ url: "", checks: [] })).toBe(null);
   // Without a number the prompt still names the change request by URL.
   expect(G.fixChecksPrompt(detail)?.includes("this pull request")).toBe(true);
+  // The Checks summary counts every state.
+  expect(G.pullRequestChecksSummary(detail.checks)).toEqual({
+    total: 3,
+    passed: 1,
+    failing: 1,
+    pending: 0,
+    actionRequired: 1,
+    skipped: 0,
+    cancelled: 0,
+  });
+  expect(
+    G.pullRequestChecksSummary([
+      { status: "skipped" },
+      { status: "cancelled" },
+      { status: "pending" },
+    ]),
+  ).toMatchObject({ skipped: 1, cancelled: 1, pending: 1, total: 3 });
+  expect(G.pullRequestChecksSummary([])).toBe(null);
 });
 
 test("auto-merge: gh command and autoMergeRequest parsing", async () => {

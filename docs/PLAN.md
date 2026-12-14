@@ -4905,3 +4905,12 @@ Limits 的 ChatGPT 用量入口（2026-12-14，P1-f）：
   偏差（记于此）：原版还出现在 Codex 设置区与线程用量错误横幅，NSH 只在用量页；
   不内嵌 ChatGPT 页面。验证：池化测试断言常量值（headless 下 limits 源不可达，
   按钮出现条件无法端到端验证）。
+
+PR checks 摘要（2026-12-14，P1-f）：
+  原版 checks 弹层带通过/失败计数与 fix-check。NSH 在 Checks 段顶部补一行摘要：
+  GitHubPages 导出 pullRequestChecksSummary（纯函数，统计 total/passed/failing/
+  pending/actionRequired/skipped/cancelled，空列表返回 null），detailPanel 用
+  checksSummaryText 渲染 "N of M checks passed · K failing"，全部通过时用原版
+  "All checks have passed" 文案。
+  偏差（记于此）：仍是段落内联摘要而非 hover 弹层；无 required checks 标记与
+  逐行分组折叠。验证：fix failing checks 测试补充计数（各状态、空列表）。
