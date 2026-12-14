@@ -7148,3 +7148,27 @@ _version: 2
 "%{count} failing":
   en: "%{count} failing"
   zh: "%{count} 项失败"
+"Environment server":
+  en: "Environment server"
+  zh: "环境服务"
+"Local environment server":
+  en: "Local environment server"
+  zh: "本地环境服务"
+"Running v%{version} on 127.0.0.1:%{port}.":
+  en: "Running v%{version} on 127.0.0.1:%{port}."
+  zh: "正在运行 v%{version}（127.0.0.1:%{port}）。"
+"Starting…":
+  en: "Starting…"
+  zh: "正在启动…"
+"Stopped.":
+  en: "Stopped."
+  zh: "已停止。"
+"Unavailable: %{reason}":
+  en: "Unavailable: %{reason}"
+  zh: "不可用：%{reason}"
+"Restart environment server":
+  en: "Restart environment server"
+  zh: "重启环境服务"
+"Trace diagnostics need a trace store; the local environment server does not record traces yet. Live Processes reads this app's opencode serve process tree on this machine.":
+  en: "Trace diagnostics need a trace store; the local environment server does not record traces yet. Live Processes reads this app's opencode serve process tree on this machine."
+  zh: "Trace 诊断需要 trace 存储；本地环境服务目前还不记录 trace。Live Processes 读取的是本机 opencode serve 的进程树。"

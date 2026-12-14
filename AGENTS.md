@@ -93,6 +93,16 @@ explicitly instead of implying coverage.
   desktop rendering with `nsh test --target macos` (+ `app.screenshot()`),
   not only headless tests, which pass on setups that white-screen on macOS.
 - `App.test.tsx` — the only test file; imports `nsh/test`, `open("./App.tsx")`.
+- `server/` — the local environment server (Rust, axum): the source's
+  `apps/server` boundary as a supervised sidecar. `src/server.ts` copies its
+  binary into the app data dir and spawns it through zsh, discovers the port and
+  bearer token in `<dataDir>/run/server.json`, and talks loopback HTTP
+  (`/.well-known/t3/environment`, `/api/health`, `/api/rpc`). Slice 1 carries
+  readiness/health/RPC + idle exit; terminal, provider, pull-request and usage
+  modules move behind it next. Build it with
+  `cargo build --release --manifest-path server/Cargo.toml` (binary at
+  `server/target/release/t1code-nsh-server`); `nsh test` cannot spawn, so the
+  client reports "Unavailable" there and the diagnostics row says why.
 - `ext/t1code-nsh-native/` — the app's sole Rust crate (`src/lib.rs`,
   `Cargo.toml` with its own empty `[workspace]`, edition 2024). It exports
   `Badge` (component), `Format` (module), `Counter` (class) to TSX as
@@ -107,6 +117,8 @@ nsh check                              # cargo-checks/builds the Rust crate, reg
 nsh test                               # headless App.test.tsx
 nsh test App.test.tsx --filter "counts presses"   # single file / tests whose name contains the filter
 cargo test --manifest-path ext/t1code-nsh-native/Cargo.toml   # Rust tests only (crate is standalone)
+cargo build --release --manifest-path server/Cargo.toml     # local environment server (sidecar)
+cargo test --manifest-path server/Cargo.toml                # sidecar protocol tests (offline)
 nsh run                                # dev host on this machine, hot reload (--target ios|android|web|macos|linux|windows|gpui|tui|...)
 nsh package --target web               # or ios|android|macos|linux|windows; output in .nsh/out/
 nsh add --path ext/<name>              # after `cargo new --lib ext/<name>`; updates nsh.json + nsh.lock, don't hand-wire a new crate

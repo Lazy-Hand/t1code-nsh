@@ -4914,3 +4914,41 @@ PR checks 摘要（2026-12-14，P1-f）：
   "All checks have passed" 文案。
   偏差（记于此）：仍是段落内联摘要而非 hover 弹层；无 required checks 标记与
   逐行分组折叠。验证：fix failing checks 测试补充计数（各状态、空列表）。
+
+环境服务（Rust sidecar，2026-12-14）：
+  架构决定：源码是「桌面壳 + 本地 server 进程」的客户端/服务端模型
+  （apps/desktop 用 DesktopBackendManager 拉起并守护 apps/server；web/移动端都是同一
+  server 的客户端）。NSH 之前是单壳 + 直连 opencode serve。本轮开始按源码边界补上
+  本地环境服务：
+  1) server/ 新 Rust crate（axum 0.7 + tokio + serde，独立 [workspace]）：
+     - CLI：--data-dir / --port(0=临时) / --parent-pid；
+     - 启动后写 <dataDir>/run/server.json {pid,port,token,version,protocol,started_at_ms}
+       （0600），SIGTERM 或 /api/shutdown 或 30s 无认证请求（客户端 5s 心跳）即退出并
+       删除运行时文件；
+     - 协议 slice 1：GET /.well-known/t3/environment（免认证，环境 id/name/version/
+       protocol）、GET /api/health（Bearer）、POST /api/rpc（{method,params} →
+       {ok,result|error}；已有 environment.info、echo）、POST /api/shutdown；
+     - token 从 /dev/urandom 取 16 字节；单测覆盖免认证就绪、Bearer 校验、RPC 回显与
+       未知方法、参数解析。
+  2) src/server.ts 客户端：解析候选二进制（数据目录副本 → 仓库 server/target/release
+     → debug），复制进 <dataDir>/server/（chmod +x），用
+     /bin/zsh -c 'bin=$1; shift; exec "$bin" "$@"' 启动（避开动态可执行路径的
+     capability 限制），读运行时文件、校验 protocol，health 探活后置 ready，5s 心跳，
+     连续 3 次失败或子进程退出置 unavailable；提供 callEnvironmentServer、
+     stop/restart。
+  3) App：启动时 startEnvironmentServer，退出路径先 stopEnvironmentServer 再清扫终端
+     与退出；设置 → Maintenance → Diagnostics 新增「Environment server」行
+     （Running v… on 127.0.0.1:… / Starting… / Stopped. / Unavailable: 原因）与重启按钮；
+     Diagnostics 底部说明改为 trace 存储缺失而非“NSH 不跑 server”。
+  4) nsh.json：fs.read/write 增加开发用数据目录
+     homeDir/Library/Application Support/com.example.t1codensh（dev/测试宿主没有
+     dataDir，process.dataDir 为 null，授予后复制与运行时文件可写）。
+  验证：cargo test（5 项协议测试）；本机真实进程冒烟：端口/令牌文件、就绪、401/200、
+  echo、environment.info、未知方法、shutdown 退出与运行时文件删除；含空格路径的
+  zsh exec 形式（/bin/zsh -c 'bin=$1; shift; exec "$bin" "$@"'）同样通过；NSH 侧新增
+  environment server 两个测试（运行时文件/URL/RPC 纯函数；Diagnostics 行 headless 报
+  Unavailable）。
+  偏差（记于此）：nsh test 与 macOS 测试宿主都不能 spawn，端到端 spawn/fetch 仅真实
+  nsh run/打包应用可验证；打包产物尚未包含 sidecar 二进制（当前从仓库构建复制，
+  打包需另加资源步骤）；环境 id 为 pid+启动时间（源码是随机 id）；只有 slice 1 协议，
+  终端/provider/PR/usage 模块尚未迁入。

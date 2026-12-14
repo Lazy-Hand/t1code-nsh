@@ -237,6 +237,7 @@ import {
   TerminalPane,
 } from "./src/TerminalPane";
 import { SettingsView } from "./src/SettingsView";
+import { startEnvironmentServer, stopEnvironmentServer } from "./src/server";
 import {
   languageSetting,
   applyLanguageSetting,
@@ -352,11 +353,14 @@ function App() {
   };
   /** Quit: broker shells die with the app (original terminal shutdown). */
   const quitApplication = () => {
-    void sweepTerminalSessions().finally(() => {
-      try {
-        Application.quit();
-      } catch {}
-    });
+    void stopEnvironmentServer()
+      .catch(() => {})
+      .then(() => sweepTerminalSessions())
+      .finally(() => {
+        try {
+          Application.quit();
+        } catch {}
+      });
   };
   const handleQuitRequest = () => {
     const mode = general().confirmQuit;
@@ -2265,6 +2269,8 @@ function App() {
     snapShotSettings.set(await loadSnapShotSettings());
     // A sweep marker left by the last quit must not kill this run's shells.
     void clearTerminalSweepMarker();
+    // The local environment server (source: a supervised backend process).
+    void startEnvironmentServer();
     browserSettings.set(await loadBrowserSettings());
     if (browserSettings().agentBrowserAccess) {
       void ensureBrowserSidecar();

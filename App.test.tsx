@@ -8630,6 +8630,50 @@ test("tools page: unlisted turned-off agent server shows Turn on and persists", 
   );
 });
 
+test("environment server: runtime file, URLs and RPC helpers", async () => {
+  const S = await import("./src/server");
+  const runtime = {
+    pid: 7,
+    port: 45678,
+    token: "0123456789abcdef0123456789abcdef",
+    version: "0.1.0",
+    protocol: 1,
+    started_at_ms: 1700,
+  };
+  expect(S.parseRuntimeInfo(JSON.stringify(runtime))).toEqual(runtime);
+  expect(S.parseRuntimeInfo(null)).toBe(null);
+  expect(S.parseRuntimeInfo("junk")).toBe(null);
+  expect(S.parseRuntimeInfo(JSON.stringify({ ...runtime, port: 0 }))).toBe(null);
+  expect(S.parseRuntimeInfo(JSON.stringify({ ...runtime, token: "short" }))).toBe(null);
+  expect(S.serverRuntimePath("/d")).toBe("/d/run/server.json");
+  expect(S.serverBinaryPath("/d")).toBe("/d/server/t1code-nsh-server");
+  const candidates = S.serverBinaryCandidates("/h", "/d");
+  expect(candidates[0]).toBe("/d/server/t1code-nsh-server");
+  expect(
+    candidates.some((candidate) =>
+      candidate.includes("/h/workspace/project/t1code-nsh/server/target/release/"),
+    ),
+  ).toBe(true);
+  expect(S.serverUrl(45678, "/api/health")).toBe("http://127.0.0.1:45678/api/health");
+  expect(S.authHeader("t")).toEqual({ Authorization: "Bearer t" });
+  expect(JSON.parse(S.rpcBody("echo", { a: 1 }))).toEqual({
+    method: "echo",
+    params: { a: 1 },
+  });
+  expect(JSON.parse(S.rpcBody("x"))).toEqual({ method: "x", params: null });
+  expect(S.SERVER_PROTOCOL).toBe(1);
+});
+
+test("environment server: the diagnostics row reports the local server", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Maintenance");
+  await app.press("label:View diagnostics");
+  await app.waitUntil(() => app.texts().includes("Local environment server"));
+  await app.waitUntil(() => app.texts().some((x) => x.startsWith("Unavailable:")));
+  expect(app.texts().includes("Environment server")).toBe(true);
+});
+
 test("quit sweep: a direct quit writes the broker sweep marker path", async () => {
   const T = await import("./src/TerminalPane");
   expect(T.terminalSweepMarkerPath("/data/pty")).toBe("/data/pty/.terminals-sweep");

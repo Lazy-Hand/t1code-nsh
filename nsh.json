@@ -108,6 +108,7 @@
     "fs": {
       "read": [
         "${dataDir}",
+        "${homeDir}/Library/Application Support/com.example.t1codensh",
         "${homeDir}/.opencode/bin",
         "${homeDir}/.local/bin",
         "${homeDir}/.bun/bin",
@@ -124,6 +125,7 @@
       ],
       "write": [
         "${dataDir}",
+        "${homeDir}/Library/Application Support/com.example.t1codensh",
         "${homeDir}/workspace/project/t1code-nsh",
         "${homeDir}/workspace/t1-code",
         "${homeDir}/.config/opencode",

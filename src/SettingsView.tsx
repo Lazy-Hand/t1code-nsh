@@ -160,6 +160,7 @@ import type { CachedProviderProbe, CustomModelDefinition, CustomModelDescriptor,
 import { sourceIdFromUrl } from "./persistence";
 import { PROJECT_ICON_COLORS, projectIconColorHex, projectMonogramStyle, type Project, type ProjectIconColor, type ProjectIconOverride, type Thread } from "./data";
 import { botIconUri, filterKubaiIconNames } from "./kubaiIcons";
+import { environmentServer, restartEnvironmentServer } from "./server";
 import {
   BROWSER_SETTINGS_KEY,
   DEFAULT_BROWSER_SETTINGS,
@@ -5575,6 +5576,40 @@ const renderDiagnostics = () => {
   return (
     <View class="gap-6">
       <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">
+          {t("Environment server")}
+        </Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Local environment server")}
+            description={
+              environmentServer().phase === "ready"
+                ? t("Running v%{version} on 127.0.0.1:%{port}.", {
+                    version: environmentServer().version ?? "",
+                    port: String(environmentServer().port ?? 0),
+                  })
+                : environmentServer().phase === "starting"
+                  ? t("Starting…")
+                  : environmentServer().phase === "stopped"
+                    ? t("Stopped.")
+                    : t("Unavailable: %{reason}", {
+                        reason: environmentServer().error ?? "",
+                      })
+            }
+          >
+            <Button
+              class="size-8 items-center justify-center rounded-md hover:bg-accent"
+              accessibilityLabel={t("Restart environment server")}
+              tooltip={t("Restart environment server")}
+              onPress={() => void restartEnvironmentServer()}
+            >
+              <Icon name="rotate-cw" size={14} />
+            </Button>
+          </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
         <View class="flex-row items-center gap-2">
           <Text class="flex-1 text-base font-semibold text-foreground">
             {t("Live Processes")}
@@ -5715,7 +5750,7 @@ const renderDiagnostics = () => {
       </View>
       <Text class="text-xs text-muted-foreground">
         {t(
-          "Trace diagnostics need the T3 server's trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.",
+          "Trace diagnostics need a trace store; the local environment server does not record traces yet. Live Processes reads this app's opencode serve process tree on this machine.",
         )}
       </Text>
     </View>

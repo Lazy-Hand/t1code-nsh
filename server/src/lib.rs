@@ -1,0 +1,432 @@
+//! The local environment server the NSH app talks to. The source architecture
+//! (apps/server) is a separate process the desktop shell supervises; this crate
+//! is the same boundary for the NSH rewrite.
+//!
+//! Protocol slice 1: readiness (unauthenticated), health, and an RPC envelope
+//! authenticated with the token in the runtime file. Later slices add the
+//! terminal, provider, pull-request and usage modules behind the same envelope.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Bumped when the wire shapes change; the client refuses an unknown one.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// How long the server may go without an authenticated request before it ends
+/// itself (the client heartbeats every few seconds).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub data_dir: PathBuf,
+    pub port: u16,
+    pub version: String,
+}
+
+impl ServerConfig {
+    pub fn new(data_dir: PathBuf, port: u16) -> Self {
+        Self {
+            data_dir,
+            port,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
+
+    pub fn runtime_path(&self) -> PathBuf {
+        self.data_dir.join("run").join("server.json")
+    }
+}
+
+/// The file the client reads to find the port and the token.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeInfo {
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+    pub version: String,
+    pub protocol: u32,
+    pub started_at_ms: u64,
+}
+
+/// What readiness (/.well-known/t3/environment) answers, as the source's
+/// desktop backend readiness check does.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnvironmentInfo {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub protocol: u32,
+}
+
+pub struct AppState {
+    pub config: ServerConfig,
+    pub token: String,
+    pub environment: EnvironmentInfo,
+    pub started_at_ms: u64,
+    pub last_seen_ms: AtomicU64,
+    /// Notified when the server should stop (client request or idle).
+    pub shutdown: tokio::sync::Notify,
+}
+
+impl AppState {
+    pub fn new(config: ServerConfig, token: String) -> Arc<Self> {
+        let started_at_ms = now_ms();
+        let environment = EnvironmentInfo {
+            id: format!("env-{}-{}", std::process::id(), started_at_ms),
+            name: hostname(),
+            version: config.version.clone(),
+            protocol: PROTOCOL_VERSION,
+        };
+        Arc::new(Self {
+            config,
+            token,
+            environment,
+            started_at_ms,
+            last_seen_ms: AtomicU64::new(started_at_ms),
+            shutdown: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn touch(&self) {
+        self.last_seen_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// How long since the last authenticated request.
+    pub fn idle_for(&self) -> Duration {
+        let seen = self.last_seen_ms.load(Ordering::Relaxed);
+        Duration::from_millis(now_ms().saturating_sub(seen))
+    }
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn hostname() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "this machine".to_string())
+}
+
+/// A 128-bit token from /dev/urandom (the client sends it as a bearer token);
+/// a time- and pid-derived fallback where that file is unreadable.
+pub fn new_token() -> String {
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let mut bytes = [0u8; 16];
+        if file.read_exact(&mut bytes).is_ok() {
+            return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        }
+    }
+    format!("{:016x}{:08x}", now_ms(), std::process::id())
+}
+
+fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    let Some(value) = headers.get(header::AUTHORIZATION) else {
+        return false;
+    };
+    let Ok(value) = value.to_str() else {
+        return false;
+    };
+    let Some(token) = value.strip_prefix("Bearer ") else {
+        return false;
+    };
+    token == state.token
+}
+
+async fn readiness(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(state.environment.clone())
+}
+
+async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "version": state.config.version,
+            "protocol": PROTOCOL_VERSION,
+            "uptimeMs": now_ms().saturating_sub(state.started_at_ms),
+            "environmentId": state.environment.id,
+        })),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct RpcRequest {
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+fn rpc_result(state: &AppState, method: &str, params: &Value) -> Result<Value, String> {
+    match method {
+        "environment.info" => Ok(json!({
+            "environment": state.environment,
+            "startedAtMs": state.started_at_ms,
+        })),
+        "echo" => Ok(params.clone()),
+        other => Err(format!("unknown method: {other}")),
+    }
+}
+
+async fn rpc(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<RpcRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    match rpc_result(&state, &request.method, &request.params) {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        ),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": error })),
+        ),
+    }
+}
+
+async fn shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false })));
+    }
+    state.touch();
+    state.shutdown.notify_one();
+    (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+/// The router, with the state it needs.
+pub fn app(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/.well-known/t3/environment", get(readiness))
+        .route("/api/health", get(health))
+        .route("/api/rpc", post(rpc))
+        .route("/api/shutdown", post(shutdown))
+        .with_state(state)
+}
+
+/// Writes the runtime file the client discovers the server by.
+pub fn write_runtime_file(config: &ServerConfig, runtime: &RuntimeInfo) -> std::io::Result<()> {
+    let path = config.runtime_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(runtime).unwrap_or_default();
+    std::fs::write(&path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Reads the runtime file (the client side of the same contract).
+pub fn read_runtime_file(config: &ServerConfig) -> Option<RuntimeInfo> {
+    let text = std::fs::read_to_string(config.runtime_path()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Removes the runtime file when the server ends.
+pub fn remove_runtime_file(config: &ServerConfig) {
+    let _ = std::fs::remove_file(config.runtime_path());
+}
+
+/// Parses PATH-style args: --data-dir <path> --port <n> [--parent-pid <n>].
+pub fn parse_args(args: &[String]) -> Result<(PathBuf, u16, Option<u32>), String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let key = &args[index];
+        if !key.starts_with("--") {
+            return Err(format!("unexpected argument: {key}"));
+        }
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("missing value for {key}"))?;
+        map.insert(key.trim_start_matches("--").to_string(), value.clone());
+        index += 2;
+    }
+    let data_dir = map
+        .get("data-dir")
+        .map(PathBuf::from)
+        .ok_or_else(|| "missing --data-dir".to_string())?;
+    let port = map
+        .get("port")
+        .map(|value| {
+            value
+                .parse::<u16>()
+                .map_err(|_| "invalid --port".to_string())
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let parent_pid = map
+        .get("parent-pid")
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .map_err(|_| "invalid --parent-pid".to_string())
+        })
+        .transpose()?;
+    Ok((data_dir, port, parent_pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn test_state() -> Arc<AppState> {
+        let dir = std::env::temp_dir().join(format!("nsh-server-test-{}", std::process::id()));
+        AppState::new(ServerConfig::new(dir, 0), "secret-token".to_string())
+    }
+
+    async fn body_json(response: axum::response::Response) -> Value {
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    #[tokio::test]
+    async fn readiness_needs_no_token() {
+        let response = app(test_state())
+            .oneshot(
+                Request::get("/.well-known/t3/environment")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["protocol"], PROTOCOL_VERSION);
+        assert!(body["id"].as_str().unwrap_or("").starts_with("env-"));
+    }
+
+    #[tokio::test]
+    async fn health_requires_the_bearer_token() {
+        let state = test_state();
+        let router = app(state.clone());
+        let unauthorized = router
+            .clone()
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let authorized = router
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), StatusCode::OK);
+        let body = body_json(authorized).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["protocol"], PROTOCOL_VERSION);
+    }
+
+    #[tokio::test]
+    async fn rpc_echoes_and_rejects_unknown_methods() {
+        let state = test_state();
+        let router = app(state);
+        let echo = router
+            .clone()
+            .oneshot(
+                Request::post("/api/rpc")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "method": "echo", "params": { "text": "hi" } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(echo.status(), StatusCode::OK);
+        assert_eq!(body_json(echo).await["result"]["text"], "hi");
+
+        let unknown = router
+            .oneshot(
+                Request::post("/api/rpc")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "method": "nope" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body_json(unknown).await["ok"], false);
+    }
+
+    #[tokio::test]
+    async fn rpc_rejects_a_missing_token() {
+        let response = app(test_state())
+            .oneshot(
+                Request::post("/api/rpc")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "method": "echo" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn args_parse_data_dir_port_and_parent() {
+        let args: Vec<String> = [
+            "--data-dir",
+            "/tmp/x",
+            "--port",
+            "14196",
+            "--parent-pid",
+            "42",
+        ]
+        .iter()
+        .map(|value| value.to_string())
+        .collect();
+        let (dir, port, parent) = parse_args(&args).unwrap();
+        assert_eq!(dir, PathBuf::from("/tmp/x"));
+        assert_eq!(port, 14196);
+        assert_eq!(parent, Some(42));
+        assert!(parse_args(&["--nope".to_string()]).is_err());
+    }
+}
