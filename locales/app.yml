@@ -7100,3 +7100,21 @@ _version: 2
 "Usage environment filter":
   en: "Usage environment filter"
   zh: "用量环境筛选"
+"Auto-merge enabled.":
+  en: "Auto-merge enabled."
+  zh: "已开启自动合并。"
+"Auto-merge disabled.":
+  en: "Auto-merge disabled."
+  zh: "已关闭自动合并。"
+"Enable auto-merge":
+  en: "Enable auto-merge"
+  zh: "开启自动合并"
+"Disable auto-merge":
+  en: "Disable auto-merge"
+  zh: "关闭自动合并"
+"Confirm auto-merge?":
+  en: "Confirm auto-merge?"
+  zh: "确认开启自动合并？"
+"Auto-merge is on (%{method}).":
+  en: "Auto-merge is on (%{method})."
+  zh: "自动合并已开启（%{method}）。"

@@ -2036,9 +2036,21 @@ export interface PullRequestDetail {
   headRefName: string;
   baseRefName: string;
   reviewDecision: "approved" | "changes-requested" | "review-required" | null;
+  /** Armed auto-merge method (autoMergeRequest), null when off. */
+  autoMerge: "merge" | "squash" | "rebase" | null;
   checks: PullRequestDetailCheck[];
   comments: PullRequestDetailComment[];
   reviews: PullRequestDetailReview[];
+}
+
+/** Pure: `gh pr view`'s autoMergeRequest to the armed merge method. */
+export function parseAutoMergeMethod(
+  raw: unknown,
+): "merge" | "squash" | "rebase" | null {
+  const record = asRecord(raw);
+  const method = typeof record?.mergeMethod === "string" ? record.mergeMethod : "";
+  const lower = method.toLowerCase();
+  return lower === "merge" || lower === "squash" || lower === "rebase" ? lower : null;
 }
 
 export async function fetchPullRequestDetail(
@@ -2050,7 +2062,7 @@ export async function fetchPullRequestDetail(
   try {
     const payload = await ghJsonRun(
       "pr view " + String(number) + " --repo " + shellQuote(repo) +
-        " --json title,body,state,isDraft,author,labels,additions,deletions,createdAt,updatedAt,url,headRefName,baseRefName,reviewDecision,statusCheckRollup,comments,reviews",
+        " --json title,body,state,isDraft,author,labels,additions,deletions,createdAt,updatedAt,url,headRefName,baseRefName,reviewDecision,autoMergeRequest,statusCheckRollup,comments,reviews",
       env,
       cwdPath,
       45000,
@@ -2129,6 +2141,7 @@ export async function fetchPullRequestDetail(
       baseRefName: typeof r.baseRefName === "string" ? r.baseRefName : "",
       reviewDecision:
         decisionRaw === "APPROVED" ? "approved" : decisionRaw === "CHANGES_REQUESTED" ? "changes-requested" : decisionRaw === "REVIEW_REQUIRED" ? "review-required" : null,
+      autoMerge: parseAutoMergeMethod(r.autoMergeRequest),
       checks,
       comments,
       reviews,
@@ -2248,6 +2261,35 @@ export async function reviewPullRequest(
     "pr review " + String(number) + " --repo " + shellQuote(repo) + " " + flag +
       (body.trim() ? " --body " + shellQuote(body) : ""),
     env, cwdPath, 45000,
+  );
+  return out !== null;
+}
+
+/** Pure: the `gh pr merge` line arming or cancelling auto-merge. */
+export function autoMergeCommand(repo: string, number: number, enabled: boolean): string {
+  return (
+    "pr merge " +
+    String(number) +
+    " --repo " +
+    shellQuote(repo) +
+    (enabled ? " --auto" : " --disable-auto")
+  );
+}
+
+/** Arm auto-merge (merges when checks pass) or cancel it (original
+ * enable-auto-merge / disable-auto-merge actions). */
+export async function setPullRequestAutoMerge(
+  repo: string,
+  number: number,
+  enabled: boolean,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+): Promise<boolean> {
+  const out = await ghRun(
+    autoMergeCommand(repo, number, enabled),
+    env,
+    cwdPath,
+    60000,
   );
   return out !== null;
 }

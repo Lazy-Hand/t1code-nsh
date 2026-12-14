@@ -40,6 +40,7 @@ import {
   postPullRequestComment,
   reviewPullRequest,
   setIssueState,
+  setPullRequestAutoMerge,
   type GhEnvInput,
   type GhLabel,
   type IssueDetail,
@@ -951,8 +952,10 @@ export function PullRequestsPage(props: {
     }
   };
 
+  /** Second press on "Enable auto-merge" confirms (original inline confirm). */
+  const autoMergeConfirm = signal(false);
   const runAction = async (
-    kind: "approve" | "request-changes" | "merge",
+    kind: "approve" | "request-changes" | "merge" | "auto-merge" | "disable-auto-merge",
     mergeMethod: "merge" | "squash" | "rebase" = "merge",
   ) => {
     const item = selected();
@@ -964,15 +967,26 @@ export function PullRequestsPage(props: {
     const ok =
       kind === "merge"
         ? await mergePullRequest(item.repository, item.number, env, cwd, mergeMethod)
-        : await reviewPullRequest(item.repository, item.number, kind, kind === "request-changes" ? commentDraft() : "", env, cwd);
+        : kind === "auto-merge" || kind === "disable-auto-merge"
+          ? await setPullRequestAutoMerge(
+              item.repository,
+              item.number,
+              kind === "auto-merge",
+              env,
+              cwd,
+            )
+          : await reviewPullRequest(item.repository, item.number, kind, kind === "request-changes" ? commentDraft() : "", env, cwd);
+    autoMergeConfirm.set(false);
     actionBusy.set(false);
     actionNote.set(
       ok
         ? kind === "merge"
           ? t("Pull request merged.")
-          : kind === "approve"
-            ? t("Review submitted.")
-            : t("Review submitted.")
+          : kind === "auto-merge"
+            ? t("Auto-merge enabled.")
+            : kind === "disable-auto-merge"
+              ? t("Auto-merge disabled.")
+              : t("Review submitted.")
         : t("Could not complete that action."),
     );
     if (ok) {
@@ -1280,6 +1294,31 @@ export function PullRequestsPage(props: {
               }
               popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
             >
+              {d.autoMerge ? (
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                  onSelect={() => void runAction("disable-auto-merge")}
+                >
+                  <Text class="flex-1">{t("Disable auto-merge")}</Text>
+                  <Text class="text-xs text-muted-foreground">{d.autoMerge}</Text>
+                </MenuItem>
+              ) : (
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                  onSelect={() =>
+                    autoMergeConfirm()
+                      ? void runAction("auto-merge")
+                      : autoMergeConfirm.set(true)
+                  }
+                >
+                  <Text>
+                    {autoMergeConfirm()
+                      ? t("Confirm auto-merge?")
+                      : t("Enable auto-merge")}
+                  </Text>
+                </MenuItem>
+              )}
+              <MenuSeparator class="my-1 h-px bg-border" />
               <MenuItem
                 class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
                 onSelect={() => void runAction("merge", "merge")}
@@ -1300,6 +1339,11 @@ export function PullRequestsPage(props: {
               </MenuItem>
             </Menu>
           </View>
+          {d.autoMerge ? (
+            <Text class="text-xs text-muted-foreground">
+              {t("Auto-merge is on (%{method}).", { method: d.autoMerge })}
+            </Text>
+          ) : null}
           {actionNote() ? <Text class="text-xs text-muted-foreground">{actionNote()}</Text> : null}
           <DetailSection title={t("Description")}>
             {d.body.trim() ? (

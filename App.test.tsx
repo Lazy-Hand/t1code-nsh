@@ -7076,6 +7076,22 @@ test("github graphql pages parse nodes and cursors", async () => {
   expect(A.parseGhGraphqlPrPage({}, ctx)).toEqual({ items: [], endCursor: null, hasNextPage: false });
 });
 
+test("auto-merge: gh command and autoMergeRequest parsing", async () => {
+  const A = await import("./src/agent");
+  expect(A.autoMergeCommand("owner/repo", 12, true)).toBe(
+    "pr merge 12 --repo 'owner/repo' --auto",
+  );
+  expect(A.autoMergeCommand("owner/repo", 12, false)).toBe(
+    "pr merge 12 --repo 'owner/repo' --disable-auto",
+  );
+  expect(A.parseAutoMergeMethod({ mergeMethod: "SQUASH" })).toBe("squash");
+  expect(A.parseAutoMergeMethod({ mergeMethod: "REBASE" })).toBe("rebase");
+  expect(A.parseAutoMergeMethod({ mergeMethod: "MERGE" })).toBe("merge");
+  expect(A.parseAutoMergeMethod(null)).toBe(null);
+  expect(A.parseAutoMergeMethod({})).toBe(null);
+  expect(A.parseAutoMergeMethod({ mergeMethod: "MERGE_QUEUE" })).toBe(null);
+});
+
 test("pull requests and issues pages degrade when gh is unavailable", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Pull requests");

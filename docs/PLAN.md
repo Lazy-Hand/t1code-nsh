@@ -4791,3 +4791,20 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   菜单交互有测试）。
   验证：新增 usage merge（合并/空值/hourly 与）与 usage page 环境筛选
   （菜单列出本机、可选、headless 下报告无法读取）两个测试。
+
+PR 自动合并（2026-12-14，P1-f）：
+  原版详情动作有 enable-auto-merge/disable-auto-merge（服务端 GraphQL 设置
+  autoMergeRequest，菜单二次确认，启用后主按钮显示 Auto-merge）。NSH 之前只有
+  三种合并方式。本轮：agent.ts 的 pr view JSON 增 autoMergeRequest，
+  parseAutoMergeMethod 归一为 merge/squash/rebase（未知/null → null）；
+  新增 autoMergeCommand（"pr merge <n> --repo <repo> --auto" / "--disable-auto"，
+  纯函数）与 setPullRequestAutoMerge（ghRun 60s）；GitHubPages 合并菜单在自动合并
+  开启时显示 Disable auto-merge（附当前方式），关闭时显示 Enable auto-merge →
+  第二次点击变 Confirm auto-merge? 才执行（原版 inline confirm），动作提示
+  "已开启/已关闭自动合并"，成功刷新详情与列表；动作行下显示
+  "自动合并已开启（{method}）"。
+  偏差（记于此）：不传所选合并方式（原版把菜单选中的 method 传给 GraphQL；
+  gh CLI 的 --auto 用仓库默认方式）；不区分 merge queue（原版 Remove from queue）；
+  无权限预检提示；headless 无 gh，菜单/动作仅桌面可验证（命令构造与解析有测试）。
+  验证：新增 auto-merge 测试（--auto/--disable-auto 命令文本、autoMergeRequest
+  三种方式与空值解析）。
