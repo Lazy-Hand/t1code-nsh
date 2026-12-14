@@ -4409,3 +4409,17 @@ PR/Issues 对齐补强（2026-12-14，承接上条，消除行为偏差）：
   （每组触发行=图标+组名+当前选择+右箭头，选项在子菜单内，带 Back 行），
   Issues 筛选按 IssueListFilterPickers.tsx 同样处理。仍待改：命令面板的线程/项目
   动作与主题选择子菜单（面板行结构需重构）。
+
+P0 小项批次（2026-12-14，承接偏差清零轮）：
+  面板动画时长生效：右侧面板切换前对面板内容 `ViewRef.animateLayout({duration: panelAnimationMs})`，
+  终端抽屉开合前 `LayoutAnimation.configureNext({duration, create/update/delete})`（同轮动画，
+  出处 settings.panelAnimationMs 与 NSH 类型 types.d.ts:1738 / index.d.ts:1817）；命令面板补主题与
+  配色动作（Theme: {name} 六套内置、Color scheme: System/Light/Dark，改外观存储，出处
+  CommandPalette 主题源 + theme.select）；mod+shift+m 开模型选择器（原版 DEFAULT_KEYBINDINGS
+  modelPicker.toggle）；远程未跟踪文件改用 `ls-files -z` + `read -d ""`（原版 git 走 NUL 分隔，
+  换行文件名可用）；详情卡机器负载改为显示期间每 5s 重新采样（原版为服务端 host resources 推送，
+  NSH 自采样）。判定不作：`Auto` 访问等级属 MCP 客户端配对（contracts/auth.ts AuthMcpClientAccess
+  read-only/approval-required/auto-accept-edits/auto/full-access），NSH 无配对访问等级面，记阻塞；
+  设置页自定义模型本就未按 hidden 过滤（无需改）。仍在 P1：归档页 List 虚拟化、Mixed 三态可点选择器、
+  项目默认 workspace 的 inherit 空值（数据模型改动）。
+  验证：nsh check 干净；新增命令面板主题/配色与 mod+shift+m 测试；全量见提交记录。

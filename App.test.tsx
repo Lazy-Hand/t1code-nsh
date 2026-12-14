@@ -7495,6 +7495,31 @@ test("hold mode keeps the app open on one quit request and hints the shortcut", 
   );
 });
 
+test("command palette: theme and color scheme actions, mod+shift+m opens the picker", async () => {
+  const { APPEARANCE_STORAGE_KEY } = await import("./src/theme");
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Color scheme")));
+  await app.type("label:Command palette", "color scheme: dark");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Color scheme: Dark")));
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    (app.storage()[APPEARANCE_STORAGE_KEY] ?? "").includes('"mode":"dark"'),
+  );
+  // The themes are palette actions too (original theme.select source).
+  await app.keyboard.press("mod+k");
+  await app.type("label:Command palette", "theme: grove");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Theme: Grove")));
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    (app.storage()[APPEARANCE_STORAGE_KEY] ?? "").includes('"themeId":"grove"'),
+  );
+  // modelPicker.toggle (original DEFAULT_KEYBINDINGS mod+shift+m).
+  await app.keyboard.press("mod+shift+m");
+  await app.waitUntil(() => app.texts().includes("Showcase"));
+});
+
 test("palette search tolerates one typo per word but never in numbers", async () => {
   const { scorePaletteLabel, foldSearchQuery } = await import("./src/paletteSearch");
   const score = (query: string, label: string) => {

@@ -1,4 +1,4 @@
-import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, token, View } from "nsh";
+import { appInfo, colorScheme, effect, keymap, LayoutAnimation, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, token, View, type ViewRef } from "nsh";
 import { Button, Checkbox, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
 import { Application, Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
@@ -243,6 +243,7 @@ import {
 import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import {
   applyAppearance,
+  BUILT_IN_THEME_PALETTES,
   CHAT_WIDTH_PX,
   DEFAULT_APPEARANCE,
   loadAppearance,
@@ -1534,7 +1535,7 @@ function App() {
     Application.quit();
   });
   keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
-  keymap.bind("mod+j", () => bottomTerminalOpen.set(!bottomTerminalOpen()));
+  keymap.bind("mod+j", () => toggleBottomTerminal());
   keymap.bind("mod+d", () => {
     if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
     else openRightTab("diff");
@@ -1708,6 +1709,17 @@ function App() {
   // or switched since the turn started wins over the automatic one.
   const panelUserActionRev = signal(0);
   const notePanelUserAction = () => panelUserActionRev.set(panelUserActionRev() + 1);
+  // Panel open/close motion (original settings.panelAnimationMs): NSH has
+  // no animated resizable panels, so the frames the change moves are
+  // animated for that duration before the toggle commits.
+  let rightPanelRef: ViewRef | null = null;
+  const animatePanelFrames = () => {
+    const ms = appearance().panelAnimationMs;
+    if (!ms || !rightPanelRef) return;
+    try {
+      rightPanelRef.animateLayout({ duration: ms });
+    } catch {}
+  };
   const openRightTab = (tab: RightTab) => {
     if (!openRightTabs().includes(tab)) {
       openRightTabs.set([...openRightTabs(), tab]);
@@ -1842,10 +1854,28 @@ function App() {
   // Mirror the original updateThread transitions: opening the right panel
   // clears the popover flag; closing it promotes a popover-only request
   // back to a resident inline card.
+  /** The terminal drawer's open/close motion at the panel animation
+   * duration (settings.panelAnimationMs); LayoutAnimation animates the
+   * insertion/removal the toggle causes. */
+  const toggleBottomTerminal = () => {
+    const ms = appearance().panelAnimationMs;
+    if (ms) {
+      try {
+        LayoutAnimation.configureNext({
+          duration: ms,
+          create: { duration: ms, property: "opacity" },
+          update: { duration: ms },
+          delete: { duration: ms, property: "opacity" },
+        });
+      } catch {}
+    }
+    bottomTerminalOpen.set(!bottomTerminalOpen());
+  };
   const setColumnOpen = (next: boolean) => {
     const cur = columnOpen();
     if (cur === next) return;
     notePanelUserAction();
+    animatePanelFrames();
     columnOpen.set(next);
     const vis = detailsVisFor(selectedId());
     if (!cur && next && vis.popoverOpen) {
@@ -3606,7 +3636,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         label: t("Toggle terminal"),
         hint: "mod+j",
         icon: "terminal",
-        run: () => bottomTerminalOpen.set(!bottomTerminalOpen()),
+        run: () => toggleBottomTerminal(),
       },
       {
         label: t("Toggle diff"),
@@ -3626,6 +3656,20 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
           else openRightTab("preview");
         },
       },
+      ...BUILT_IN_THEME_PALETTES.map((theme) => ({
+        label: t("Theme: %{name}", { name: t(theme.label) }),
+        hint: "",
+        icon: "palette",
+        run: () => appearance.set({ ...appearance(), themeId: theme.id, accent: theme.accent }),
+      })),
+      ...(["system", "light", "dark"] as const).map((mode) => ({
+        label: t("Color scheme: %{mode}", {
+          mode: t(mode === "system" ? "System" : mode === "light" ? "Light" : "Dark"),
+        }),
+        hint: "mod+alt+a",
+        icon: "sun",
+        run: () => appearance.set({ ...appearance(), mode }),
+      })),
       { label: t("Go back"), hint: "mod+[", icon: "chevron-left", run: () => navGo(-1) },
       { label: t("Go forward"), hint: "mod+]", icon: "chevron-right", run: () => navGo(1) },
       ...(sel
@@ -4090,7 +4134,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 confirmTerminalClose={general().confirmTerminalClose}
                 onTerminalCloseRequest={requestTerminalClose}
                 terminalOpen={bottomTerminalOpen()}
-                onToggleTerminal={() => bottomTerminalOpen.set(!bottomTerminalOpen())}
+                onToggleTerminal={toggleBottomTerminal}
                 projectActions={activeProjectActions()}
                 onRunProjectAction={(a) => runProjectAction(selected().projectId, a)}
                 onOpenProjectActions={() => openSettingsAt("projects")}
@@ -4391,6 +4435,12 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
             visible={columnOpen()}
             class="border-l border-border"
           >
+            <View
+              ref={(r) => {
+                rightPanelRef = r;
+              }}
+              class="flex-1 min-h-0"
+            >
             <RightColumn
               tab={surfaceTab()}
               openTabs={openRightTabs()}
@@ -4501,6 +4551,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               onTerminalCloseRequest={requestTerminalClose}
               onClose={() => setColumnOpen(false)}
             />
+            </View>
           </ResizablePanel>
         </ResizablePanelGroup>
       {usageOpen() ? (

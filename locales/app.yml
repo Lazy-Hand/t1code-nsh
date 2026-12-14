@@ -6677,3 +6677,9 @@ _version: 2
 "Anyone":
   en: "Anyone"
   zh: "任何人"
+"Theme: %{name}":
+  en: "Theme: %{name}"
+  zh: "主题：%{name}"
+"Color scheme: %{mode}":
+  en: "Color scheme: %{mode}"
+  zh: "配色方案：%{mode}"

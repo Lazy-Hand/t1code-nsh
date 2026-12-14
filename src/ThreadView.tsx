@@ -1277,6 +1277,8 @@ export function ThreadView(props: {
   // header search button was removed to match the original's header
   // (find lives in the thread action menu + this shortcut).
   keymap.bind("mod+f", () => toggleFind(), { when: "always" });
+  // modelPicker.toggle (original DEFAULT_KEYBINDINGS).
+  keymap.bind("mod+shift+m", () => pickerOpen.set(true), { when: "always" });
   keymap.bind(
     "escape",
     () => {

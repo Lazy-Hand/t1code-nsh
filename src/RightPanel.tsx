@@ -266,12 +266,21 @@ export function DetailsCard(props: {
   };
   effect(() => {
     if (!vis("machineLoad")) return;
+    // Kept fresh while the row shows (original reads the server's pushed
+    // host resources continuously); NSH samples the machine itself, so it
+    // re-probes on an interval instead of once.
+    const MACHINE_LOAD_REFRESH_MS = 5000;
     let live = true;
-    void probeMachineLoad().then((snap) => {
-      if (live && snap) loadSnap.set(snap);
-    });
+    const sample = () => {
+      void probeMachineLoad().then((snap) => {
+        if (live && snap) loadSnap.set(snap);
+      });
+    };
+    sample();
+    const timer = setInterval(sample, MACHINE_LOAD_REFRESH_MS);
     return () => {
       live = false;
+      clearInterval(timer);
     };
   });
   const showEnv = () => density() === "full" && vis("environment");

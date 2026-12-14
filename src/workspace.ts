@@ -334,7 +334,7 @@ export function buildRemoteDiffCommandWithUntracked(cwd: string): string {
   return (
     REMOTE_PATH_PREFIX +
     remotePathResolveSnippet(cwd) +
-    'git -C "$p" diff HEAD; git -C "$p" ls-files --others --exclude-standard | while IFS= read -r f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
+    'git -C "$p" diff HEAD; git -C "$p" ls-files --others --exclude-standard -z | while IFS= read -r -d "" f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
   );
 }
 
@@ -344,7 +344,7 @@ export function buildRemoteBranchDiffCommand(cwd: string): string {
   return (
     REMOTE_PATH_PREFIX +
     remotePathResolveSnippet(cwd) +
-    'base=$(git -C "$p" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed "s/^origin\///"); [ -n "$base" ] || base=main; mb=$(git -C "$p" merge-base HEAD "origin/$base" 2>/dev/null) || mb="origin/$base"; git -C "$p" diff "$mb"; git -C "$p" ls-files --others --exclude-standard | while IFS= read -r f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
+    'base=$(git -C "$p" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed "s/^origin\///"); [ -n "$base" ] || base=main; mb=$(git -C "$p" merge-base HEAD "origin/$base" 2>/dev/null) || mb="origin/$base"; git -C "$p" diff "$mb"; git -C "$p" ls-files --others --exclude-standard -z | while IFS= read -r -d "" f; do git -C "$p" diff --no-index -- /dev/null -- "$f"; done; true'
   );
 }
 
