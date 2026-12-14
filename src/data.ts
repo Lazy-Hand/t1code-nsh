@@ -74,6 +74,9 @@ export interface Thread {
   autoSettleDisabled?: boolean;
   /** Unread completion marker: cleared when the thread is selected. */
   unread?: boolean;
+  /** Last turn's failure message (original thread.runtime.lastError), cleared
+   * by the next successful turn; the sidebar hover card reports it. */
+  lastError?: string;
   /** Thread environment (original ThreadEnvMode): local checkout or a linked worktree. */
   envMode?: "local" | "worktree";
   /** Linked worktree path for worktree threads (display style, ~/...), set once created. */
@@ -102,6 +105,12 @@ export interface Thread {
 }
 
 /** Pending permission approval on this thread (approval message not yet resolved). */
+/** Whether a failure was a provider usage/rate limit (original
+ * lastErrorClass "usage_limit": the hover card says "Usage limit reached"). */
+export function isUsageLimitError(message: string | undefined): boolean {
+  return /usage limit|rate limit|quota|too many requests|429/i.test(message ?? "");
+}
+
 export function threadPendingApproval(thread: Thread): boolean {
   return thread.messages.some(
     (m) => m.role === "approval" && (!m.approvalState || m.approvalState === "pending"),

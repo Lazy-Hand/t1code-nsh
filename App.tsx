@@ -471,6 +471,21 @@ function App() {
     return pid ? (projectSettings()[pid] ?? null) : null;
   };
   const threadDefaults = signal<ThreadDefaults>({ ...DEFAULT_THREAD_DEFAULTS });
+  /** Remember the last failure for the sidebar hover card (original
+   * thread.runtime.lastError); a successful turn clears it. */
+  const setThreadError = (threadId: string, message: string | null) => {
+    threads.set(
+      threads().map((t) => {
+        if (t.id !== threadId) return t;
+        if (message === null) {
+          if (t.lastError === undefined) return t;
+          const { lastError: _drop, ...rest } = t;
+          return rest;
+        }
+        return { ...t, lastError: message };
+      }),
+    );
+  };
   const updateThreadDefaults = (patch: Partial<ThreadDefaults>) => {
     let rest: Partial<ThreadDefaults> = { ...patch };
     const pid = settingsScopeProject();
@@ -2683,6 +2698,7 @@ function App() {
           );
       if (!availability.ok) {
         turnError = availability.reason;
+        setThreadError(threadId, availability.reason);
         agentNote.set(t("OpenCode unavailable: %{reason}", { reason: availability.reason }));
         finalizeReasoning();
         landAssistant(
@@ -2856,11 +2872,13 @@ function App() {
         });
         finalizeReasoning();
         landAssistant(reply || "(empty response)");
+        setThreadError(threadId, null);
         autoTitle();
       } catch (e) {
         botDeliveryRollback?.();
         turnFailed = true;
         turnError = errorText(e);
+        setThreadError(threadId, errorText(e));
         finalizeReasoning();
         closeSegment();
         landAssistant(

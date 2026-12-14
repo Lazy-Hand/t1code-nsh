@@ -6698,3 +6698,9 @@ _version: 2
 "%{count} terminals running":
   en: "%{count} terminals running"
   zh: "%{count} 个终端运行中"
+"Usage limit reached":
+  en: "Usage limit reached"
+  zh: "已达用量上限"
+"Error occurred":
+  en: "Error occurred"
+  zh: "发生错误"

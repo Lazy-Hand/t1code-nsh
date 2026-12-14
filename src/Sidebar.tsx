@@ -13,7 +13,7 @@ import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persis
 import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { terminalThreads } from "./terminalSessions";
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { projectIconColorHex, projectMonogramStyle, type Project, type Thread } from "./data";
+import { isUsageLimitError, projectIconColorHex, projectMonogramStyle, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { formatWorkingDuration, t } from "./i18n";
 
@@ -803,6 +803,7 @@ export function Sidebar(props: {
     );
     const rowView = (
       <View
+        testID={"sidebar-thread-" + thread.id}
         class={`group rounded-md px-2.5 py-2 border ${
           selected
             ? activeScheme === "light"
@@ -902,6 +903,18 @@ export function Sidebar(props: {
               </Text>
             </View>
           ) : null}
+          {(terminalThreads()[thread.id] ?? 0) > 0 ? (
+            <View class="flex-row items-center gap-2">
+              <Icon name="terminal" size={12} color={token("muted-foreground")} />
+              <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
+                {(terminalThreads()[thread.id] ?? 0) === 1
+                  ? t("Terminal running")
+                  : t("%{count} terminals running", {
+                      count: String(terminalThreads()[thread.id]),
+                    })}
+              </Text>
+            </View>
+          ) : null}
           {!thread.workspacePath &&
           thread.branch &&
           currentBranchByProject()[project.id] &&
@@ -928,6 +941,24 @@ export function Sidebar(props: {
               )}
               <Text class="flex-1 text-xs text-foreground/75" style={{ numberOfLines: 1 }}>
                 {thread.model}
+              </Text>
+            </View>
+          ) : null}
+          {thread.lastError ? (
+            <View class="flex-row items-center gap-2">
+              <Icon
+                name="circle-alert"
+                size={12}
+                color={isUsageLimitError(thread.lastError) ? token("warning") : "#dc2626"}
+              />
+              <Text
+                class="flex-1 text-xs"
+                style={{
+                  numberOfLines: 1,
+                  color: isUsageLimitError(thread.lastError) ? token("warning") : "#dc2626",
+                }}
+              >
+                {isUsageLimitError(thread.lastError) ? t("Usage limit reached") : t("Error occurred")}
               </Text>
             </View>
           ) : null}

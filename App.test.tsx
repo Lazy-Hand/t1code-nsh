@@ -7014,6 +7014,44 @@ test("sidebar thread hover card appears after rest", async () => {
   expect(app.texts().includes("fix/sidebar-grouping")).toBe(true);
 });
 
+test("sidebar hover card: last error and running terminals rows", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    platform: "macos",
+    storage: {
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-err",
+            projectId: "p-t1code",
+            title: "Errored thread",
+            status: "idle",
+            createdAt: Date.now() - 60000,
+            updatedAt: "now",
+            settled: false,
+            pinned: false,
+            archived: false,
+            branch: "main",
+            model: "opencode (demo)",
+            lastError: "provider usage limit exceeded",
+            messages: [{ id: "m1", role: "user", text: "hi", createdAt: 1700000000000 }],
+          },
+        ],
+        selectedId: "t-err",
+        sessions: {},
+      }),
+      "t1code-nsh.terminal-threads.v1": JSON.stringify({ "t-err": 2 }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Errored thread"));
+  await app.hover("text:Errored thread >> nth=0");
+  await app.wait(900);
+  // Usage-limit failures read as such, and the terminal count is shown.
+  await app.waitUntil(() => app.texts().includes("Usage limit reached"), { timeout: 15000 });
+  expect(app.texts().includes("2 terminals running")).toBe(true);
+});
+
 test("thread menu: auto-settle, filter by project, continue on another machine", async () => {
   const app = await open("./App.tsx", {
     width: 1600,

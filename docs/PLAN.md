@@ -4472,3 +4472,17 @@ Mixed 行改为可点选择器（2026-12-14，P0 批次续）：
   terminals 令牌，无需改默认布局。issues/subagents 令牌仍无数据源（NSH 无关联
   issue 与子代理模型），记偏差。
   验证：新增测试 sidebar terminals glyph（开抽屉后记录 pane 数，关抽屉保留）。
+
+侧边栏悬停卡：上次错误与终端行（2026-12-14）：
+  原版 sidebar/SidebarThreadRow.tsx 的悬停卡在分支/模型之外还有终端行
+  （terminalProcessLabel(terminalProcessCount)）与上次错误行
+  （thread.runtime.lastError → "Error occurred" 或 usage_limit 时的
+  "Usage limit reached"，红色/警告色）。NSH：Thread 增 lastError 字段（回合失败
+  写入 availability 原因或 catch 的错误文本，成功回合清除；持久化随线程记录往返），
+  data.ts 加 isUsageLimitError（/usage limit|rate limit|quota|too many requests|429/i）
+  判定展示形态；悬停卡在 worktree 行后插入终端行（复用 terminalThreads 记录与
+  "Terminal running"/"%{count} terminals running" 文案）、在模型行后插入错误行。
+  移交来源（handed off from）无数据模型（NSH 无 provider handoff），继续记偏差。
+  为可测试性给侧边栏行加 testID=sidebar-thread-<id>。
+  验证：新增测试 sidebar hover card: last error and running terminals rows
+  （usage limit 文案 + 终端计数）。
