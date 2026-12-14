@@ -4952,3 +4952,18 @@ PR checks 摘要（2026-12-14，P1-f）：
   nsh run/打包应用可验证；打包产物尚未包含 sidecar 二进制（当前从仓库构建复制，
   打包需另加资源步骤）；环境 id 为 pid+启动时间（源码是随机 id）；只有 slice 1 协议，
   终端/provider/PR/usage 模块尚未迁入。
+
+环境服务 sidecar：终端 PTY 核心（2026-12-14）：
+  slice 2 前半：终端会话归属迁到 Rust 服务（源码 apps/server/src/terminal/Manager.ts
+  的边界）。server/src/terminal.rs：nix openpty + Command pre_exec（setsid、TIOCSCTTY、
+  dup2 0/1/2）拉起 shell，会话按客户端 key 复用（同 key 同进程），512KB 环形回放缓冲 +
+  字节序号；读线程阻塞读 master，EIO/EOF 置 exited 并回收退出码；write_input / resize
+  （TIOCSWINSZ）/ kill（进程组 SIGKILL + wait）。HTTP 端点（均 Bearer）：
+  POST /api/terminal/create {key,argv?,cwd?,cols?,rows?}、/input {key,data}、
+  /resize {key,cols,rows}、/kill {key}、GET /api/terminal/output?key&after。
+  验证：cargo test 8 项（含新增 HTTP 层 create→input→output→resize→kill 流程与
+  cat 回显/回放游标）；真实进程冒烟（release server + curl）：创建 sh+cat 会话、
+  输出 session-up、写入 ping-through-pty 出现两次（tty echo + cat）、resize、kill 后
+  会话 404、shutdown 退出。
+  下一步：TerminalPane 客户端改走 sidecar（轮询 output 或 WS 流），python broker 保留
+  回退；之后迁移 provider stdio 会话与 MCP 注入。

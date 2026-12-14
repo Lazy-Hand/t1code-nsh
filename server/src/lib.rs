@@ -21,6 +21,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[cfg(unix)]
+pub mod terminal;
+
 /// Bumped when the wire shapes change; the client refuses an unknown one.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -78,6 +81,9 @@ pub struct AppState {
     pub last_seen_ms: AtomicU64,
     /// Notified when the server should stop (client request or idle).
     pub shutdown: tokio::sync::Notify,
+    /// PTY sessions this server owns (the source's terminal Manager).
+    #[cfg(unix)]
+    pub terminals: terminal::TerminalRegistry,
 }
 
 impl AppState {
@@ -96,6 +102,8 @@ impl AppState {
             started_at_ms,
             last_seen_ms: AtomicU64::new(started_at_ms),
             shutdown: tokio::sync::Notify::new(),
+            #[cfg(unix)]
+            terminals: terminal::TerminalRegistry::new(),
         })
     }
 
@@ -227,14 +235,219 @@ async fn shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> imp
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct TerminalCreateRequest {
+    key: String,
+    #[serde(default)]
+    argv: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct TerminalInputRequest {
+    key: String,
+    data: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct TerminalResizeRequest {
+    key: String,
+    cols: u16,
+    rows: u16,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct TerminalKeyRequest {
+    key: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct TerminalOutputQuery {
+    key: String,
+    #[serde(default)]
+    after: u64,
+}
+
+#[cfg(unix)]
+fn default_shell_argv() -> Vec<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    vec![shell, "-i".to_string()]
+}
+
+#[cfg(unix)]
+async fn terminal_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<TerminalCreateRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let argv = if request.argv.is_empty() {
+        default_shell_argv()
+    } else {
+        request.argv
+    };
+    match state.terminals.ensure(
+        &request.key,
+        argv,
+        request.cwd.map(PathBuf::from),
+        request.cols.unwrap_or(80),
+        request.rows.unwrap_or(24),
+    ) {
+        Ok(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "result": { "id": session.id, "pid": session.pid, "key": session.key },
+            })),
+        ),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": error.to_string() })),
+        ),
+    }
+}
+
+#[cfg(unix)]
+async fn terminal_input(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<TerminalInputRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let Some(session) = state.terminals.get(&request.key) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no session" })),
+        );
+    };
+    match session.write_input(&request.data) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": error.to_string() })),
+        ),
+    }
+}
+
+#[cfg(unix)]
+async fn terminal_resize(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<TerminalResizeRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let Some(session) = state.terminals.get(&request.key) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no session" })),
+        );
+    };
+    match session.resize(request.cols, request.rows) {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": error.to_string() })),
+        ),
+    }
+}
+
+#[cfg(unix)]
+async fn terminal_kill(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<TerminalKeyRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let killed = state.terminals.kill(&request.key);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "killed": killed })),
+    )
+}
+
+#[cfg(unix)]
+async fn terminal_output(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<TerminalOutputQuery>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let Some(session) = state.terminals.get(&query.key) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no session" })),
+        );
+    };
+    let snapshot = session.output_after(query.after);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "result": {
+                "seq": snapshot.seq,
+                "data": snapshot.data,
+                "exited": snapshot.exited,
+                "exitCode": snapshot.exit_code,
+            },
+        })),
+    )
+}
+
 /// The router, with the state it needs.
 pub fn app(state: Arc<AppState>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/.well-known/t3/environment", get(readiness))
         .route("/api/health", get(health))
         .route("/api/rpc", post(rpc))
-        .route("/api/shutdown", post(shutdown))
-        .with_state(state)
+        .route("/api/shutdown", post(shutdown));
+    #[cfg(unix)]
+    let router = router
+        .route("/api/terminal/create", post(terminal_create))
+        .route("/api/terminal/input", post(terminal_input))
+        .route("/api/terminal/resize", post(terminal_resize))
+        .route("/api/terminal/kill", post(terminal_kill))
+        .route("/api/terminal/output", get(terminal_output));
+    router.with_state(state)
 }
 
 /// Writes the runtime file the client discovers the server by.
@@ -408,6 +621,96 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_routes_create_input_and_stream_output() {
+        let state = test_state();
+        let router = app(state);
+        let auth = |request: axum::http::request::Builder| {
+            request.header(header::AUTHORIZATION, "Bearer secret-token")
+        };
+        let create = router
+            .clone()
+            .oneshot(
+                auth(Request::post("/api/terminal/create"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "key": "drawer:t1:term-1", "argv": ["/bin/cat"], "cols": 80, "rows": 24 })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::OK);
+        let created = body_json(create).await;
+        assert_eq!(created["ok"], true);
+        assert_eq!(created["result"]["key"], "drawer:t1:term-1");
+
+        let input = router
+            .clone()
+            .oneshot(
+                auth(Request::post("/api/terminal/input"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "key": "drawer:t1:term-1", "data": "route hello\n" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(input.status(), StatusCode::OK);
+
+        let mut seen = String::new();
+        for _ in 0..100 {
+            let output = router
+                .clone()
+                .oneshot(
+                    auth(Request::get(
+                        "/api/terminal/output?key=drawer:t1:term-1&after=0",
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.status(), StatusCode::OK);
+            let body = body_json(output).await;
+            seen = body["result"]["data"].as_str().unwrap_or("").to_string();
+            if seen.contains("route hello") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(seen.contains("route hello"), "output was {seen:?}");
+
+        let resize = router
+            .clone()
+            .oneshot(
+                auth(Request::post("/api/terminal/resize"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "key": "drawer:t1:term-1", "cols": 120, "rows": 40 }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resize.status(), StatusCode::OK);
+
+        let kill = router
+            .oneshot(
+                auth(Request::post("/api/terminal/kill"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "key": "drawer:t1:term-1" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(kill.status(), StatusCode::OK);
+        assert_eq!(body_json(kill).await["killed"], true);
     }
 
     #[test]
