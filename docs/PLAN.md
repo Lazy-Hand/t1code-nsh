@@ -4630,3 +4630,20 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   偏差（记于此）：原版有逐颜色编辑的主题编辑器面板，NSH 只做导入/导出（编辑器留待
   后续）；自定义主题的侧边栏/预览缩略图按标准色显示。
   验证：新增 custom themes（解析/错误/导出回环）与 appearance import 两个测试。
+
+分支选择器（2026-12-14，P1-a）：
+  原版分支工具栏/BranchPicker 列出本地分支并可新建，切到有未提交改动的分支前
+  BranchRestoreConfirm 二次确认。NSH 此前详情卡分支行是静态文本。本轮：
+  src/branchPicker.ts（parseLocalBranches 解析 for-each-ref 的 name+HEAD、
+  filterBranches 精确/前缀/包含排序且当前分支优先、branchNameProblem 覆盖
+  check-ref-format 的常见拒绝规则）；workspace.ts 增 listLocalBranches、
+  workingTreeDirty（status --porcelain）、checkoutBranch（checkout / checkout -b，
+  本地与 SSH 两路）；详情卡分支行改为菜单：搜索框 + 分支列表（当前打勾）+
+  "New branch…"对话框（名称校验内联提示），选中后 App 先查脏状态，脏则弹
+  "Switch to X?" 确认（文案沿原版），确认后 checkout、更新线程 branch、
+  刷新 diff 与分支列表。
+  偏差（记于此）：原版选择器带上游 ahead/behind 与 worktree 归属，NSH 只列本地
+  分支名；切换走当前 checkout（不创建/切换 worktree）；headless 不能 spawn git，
+  切换路径仅在真实桌面可验证（纯解析/排序/校验与 UI 菜单有测试）。
+  验证：新增 branch picker 两个测试（解析/排序/名称校验；菜单打开、搜索框存在、
+  新建分支对话框的空名与非法名提示）。

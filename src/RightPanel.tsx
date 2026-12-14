@@ -16,6 +16,7 @@ import { Icon } from "./Icon";
 import { t, type TranslationKey } from "./i18n";
 import { PROJECT_ACTION_ICON_NAMES, type DeviceHostsState, type EnvironmentRecord, type ProjectAction, type ScheduledTask, type SshDeviceHost } from "./persistence";
 import { panelTerminalSessionKey, TerminalPane } from "./TerminalPane";
+import { branchNameProblem, filterBranches, type BranchInfo } from "./branchPicker";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import {
   diffStats,
@@ -243,8 +244,19 @@ export function DetailsCard(props: {
   onToggleDetailsItem?: (id: ThreadDetailsItemId, visible: boolean) => void;
   onResetDetailsItems?: () => void;
   detailsIsDefault?: boolean;
+  /** Branch picker (original BranchPicker): branches of this checkout. */
+  branches?: BranchInfo[];
+  branchesLoading?: boolean;
+  branchesError?: string | null;
+  onLoadBranches?: () => void;
+  /** Switch to (or create) a branch; the app confirms on uncommitted changes. */
+  onSwitchBranch?: (name: string, create?: boolean) => void;
 }) {
   const prsExpanded = signal(true);
+  const branchQuery = signal("");
+  const newBranchOpen = signal(false);
+  const newBranchName = signal("");
+  const newBranchProblem = () => branchNameProblem(newBranchName());
   const vis = (id: ThreadDetailsItemId) =>
     props.visibility?.[id] ??
     THREAD_DETAILS_ITEMS.find((item) => item.id === id)?.defaultVisible ??
@@ -577,12 +589,83 @@ export function DetailsCard(props: {
           ) : null}
           {showBranch() ? (
             <>
-              <View class="flex-row items-center gap-2.5 rounded-md px-2 h-8">
-                <Icon name="git-branch" size={15} />
-                <Text class="flex-1 text-sm text-foreground">
-                  {props.branch || t("(detached HEAD)")}
-                </Text>
-              </View>
+              {props.onSwitchBranch ? (
+                <Menu
+                  trigger={
+                    <View
+                      class="flex-row items-center gap-2.5 rounded-md px-2 h-8 hover:bg-accent"
+                      accessibilityLabel={t("Branch: %{branch}", {
+                        branch: props.branch || t("(detached HEAD)"),
+                      })}
+                    >
+                      <Icon name="git-branch" size={15} />
+                      <Text class="flex-1 text-sm text-foreground">
+                        {props.branch || t("(detached HEAD)")}
+                      </Text>
+                      <Icon name="chevron-down" size={13} color={token("muted-foreground")} />
+                    </View>
+                  }
+                  onOpenChange={(event: { open: boolean }) => {
+                    if (event.open) {
+                      branchQuery.set("");
+                      props.onLoadBranches?.();
+                    }
+                  }}
+                  popupClass="min-w-56 rounded-lg bg-popover border border-border p-1 shadow-lg"
+                >
+                  <View class="px-1.5 py-1">
+                    <Input
+                      value={branchQuery()}
+                      onChange={(e) => branchQuery.set(e.value)}
+                      placeholder={t("Search branches")}
+                      accessibilityLabel={t("Search branches")}
+                      class="h-7 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    />
+                  </View>
+                  {props.branchesLoading ? (
+                    <MenuItem disabled class="px-2.5 py-1.5">
+                      <Text class="text-sm text-muted-foreground">{t("Loading branches…")}</Text>
+                    </MenuItem>
+                  ) : props.branchesError ? (
+                    <MenuItem disabled class="px-2.5 py-1.5">
+                      <Text class="text-sm text-muted-foreground">{props.branchesError}</Text>
+                    </MenuItem>
+                  ) : (
+                    filterBranches(props.branches ?? [], branchQuery()).map((branch) => (
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        accessibilityLabel={branch.name}
+                        onSelect={() => props.onSwitchBranch?.(branch.name)}
+                      >
+                        <Icon name="git-branch" size={13} />
+                        <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                          {branch.name}
+                        </Text>
+                        {branch.current ? <Icon name="check" size={13} /> : null}
+                      </MenuItem>
+                    ))
+                  )}
+                  <MenuSeparator class="my-1 h-px bg-border" />
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                    accessibilityLabel={t("New branch…")}
+                    onSelect={() => {
+                      newBranchName.set("");
+                      newBranchOpen.set(true);
+                    }}
+                  >
+                    <Icon name="git-branch-plus" size={13} />
+                    <Text>{t("New branch…")}</Text>
+                  </MenuItem>
+                </Menu>
+              ) : (
+                <View class="flex-row items-center gap-2.5 rounded-md px-2 h-8">
+                  <Icon name="git-branch" size={15} />
+                  <Text class="flex-1 text-sm text-foreground">
+                    {props.branch || t("(detached HEAD)")}
+                  </Text>
+                </View>
+              )}
               {prsExpanded()
                 ? props.prs.map((pr) => (
                     <DetailRow
@@ -905,6 +988,59 @@ export function DetailsCard(props: {
           ) : null}
         </View>
       </Scroll>
+      {newBranchOpen() ? (
+        <View class="fixed inset-0 items-center justify-center" style={{ zIndex: 90 }}>
+          <View
+            class="absolute inset-0 bg-background/60"
+            onPress={() => newBranchOpen.set(false)}
+          />
+          <View
+            class="w-[440px] max-w-[94%] rounded-2xl border border-border bg-background shadow-2xl p-6 gap-3"
+            style={{ zIndex: 91 }}
+          >
+            <Text class="text-base font-semibold text-foreground">{t("New branch")}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("Creates the branch from the current HEAD and switches to it.")}
+            </Text>
+            <Input
+              value={newBranchName()}
+              onChange={(e) => newBranchName.set(e.value)}
+              accessibilityLabel={t("Branch name")}
+              placeholder="feat/my-change"
+              class="h-9 w-full rounded-md border border-border bg-background px-2.5 text-sm text-foreground"
+            />
+            {newBranchProblem() ? (
+              <Text class="text-xs" style={{ color: "#dc2626" }}>
+                {newBranchProblem() === "empty"
+                  ? t("Enter a branch name.")
+                  : t("That branch name is not valid.")}
+              </Text>
+            ) : null}
+            <View class="flex-row justify-end gap-2">
+              <Button
+                class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => newBranchOpen.set(false)}
+              >
+                <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 items-center justify-center rounded-md bg-primary px-3 disabled:opacity-40"
+                accessibilityLabel={t("Create branch")}
+                disabled={newBranchProblem() !== null}
+                onPress={() => {
+                  const name = newBranchName().trim();
+                  if (!name || branchNameProblem(name) !== null) return;
+                  props.onSwitchBranch?.(name, true);
+                  newBranchOpen.set(false);
+                }}
+              >
+                <Text class="text-xs font-medium text-primary-foreground">{t("Create")}</Text>
+              </Button>
+            </View>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }

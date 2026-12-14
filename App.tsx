@@ -243,6 +243,7 @@ import {
 } from "./src/i18n";
 import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import { loadTerminalThreads, noteTerminalThread } from "./src/terminalSessions";
+import type { BranchInfo } from "./src/branchPicker";
 import { bulkTargetsFor, clearBulkSelection } from "./src/threadSelection";
 import {
   keybindingKey,
@@ -266,6 +267,9 @@ import {
   loadBranchDiffResult,
   loadGitDiffResult,
   loadGitDiffSinceResult,
+  checkoutBranch,
+  listLocalBranches,
+  workingTreeDirty,
   listRecentCommits,
   FULL_DIFF_MAX_CHARS,
   loadProjectFiles,
@@ -835,6 +839,57 @@ function App() {
         diffTotals.set({ additions: result.additions, deletions: result.deletions });
       })
       .catch(() => {});
+  };
+  /** Branch picker state (original BranchPicker): loaded when the menu opens. */
+  const branches = signal<BranchInfo[]>([]);
+  const branchesLoading = signal(false);
+  const branchesError = signal<string | null>(null);
+  const branchSwitchTarget = signal<string | null>(null);
+  const branchRoot = () => lastRootDir || selectedProjectPath();
+  const branchEnv = () =>
+    lastWorkspaceEnv ?? workspaceEnvForProject(selected().projectId);
+  const loadBranches = () => {
+    const root = branchRoot();
+    if (!root) return;
+    branchesLoading.set(true);
+    branchesError.set(null);
+    void listLocalBranches(root, branchEnv())
+      .then((list) => {
+        branches.set(list);
+        branchesLoading.set(false);
+      })
+      .catch((e) => {
+        branches.set([]);
+        branchesError.set(errorText(e));
+        branchesLoading.set(false);
+      });
+  };
+  const switchBranchNow = (name: string, create = false) => {
+    const root = branchRoot();
+    if (!root) return;
+    void checkoutBranch(root, name, { create, env: branchEnv() })
+      .then(() => {
+        threads.set(
+          threads().map((t) => (t.id === selectedId() ? { ...t, branch: name } : t)),
+        );
+        void refreshGit();
+        loadBranches();
+      })
+      .catch((e) => agentNote.set(errorText(e)));
+  };
+  const requestSwitchBranch = (name: string, create = false) => {
+    const root = branchRoot();
+    if (!root) return;
+    if (create) {
+      switchBranchNow(name, true);
+      return;
+    }
+    void workingTreeDirty(root, branchEnv())
+      .then((dirty) => {
+        if (dirty) branchSwitchTarget.set(name);
+        else switchBranchNow(name);
+      })
+      .catch(() => switchBranchNow(name));
   };
   const refreshGit = async () => {
     if (!lastRootDir) return;
@@ -4506,6 +4561,11 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                       }
                     }}
                     onResetDetailsItems={() => updateGeneral({ threadDetailsItems: {} })}
+                    branches={branches()}
+                    branchesLoading={branchesLoading()}
+                    branchesError={branchesError()}
+                    onLoadBranches={loadBranches}
+                    onSwitchBranch={requestSwitchBranch}
                     detailsIsDefault={isDefaultThreadDetailsVisibility(
                       resolveThreadDetailsVisibility(general().threadDetailsItems),
                     )}
@@ -4659,6 +4719,49 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
             </View>
           </ResizablePanel>
         </ResizablePanelGroup>
+      {branchSwitchTarget() ? (
+        <View class="fixed inset-0 items-center justify-center" style={{ zIndex: 92 }}>
+          <View
+            class="absolute inset-0 bg-background/60"
+            onPress={() => branchSwitchTarget.set(null)}
+          />
+          <View
+            class="w-[440px] max-w-[94%] rounded-2xl border border-border bg-background shadow-2xl p-6 gap-3"
+            style={{ zIndex: 93 }}
+          >
+            <Text class="text-base font-semibold text-foreground">
+              {t("Switch to %{branch}?", { branch: branchSwitchTarget() ?? "" })}
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              {t(
+                "You have uncommitted changes. They carry over to the other branch, or block the switch if they conflict.",
+              )}
+            </Text>
+            <View class="flex-row justify-end gap-2">
+              <Button
+                class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+                accessibilityLabel={t("Cancel")}
+                onPress={() => branchSwitchTarget.set(null)}
+              >
+                <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+              </Button>
+              <Button
+                class="h-8 items-center justify-center rounded-md bg-primary px-3"
+                accessibilityLabel={t("Switch branch")}
+                onPress={() => {
+                  const name = branchSwitchTarget();
+                  branchSwitchTarget.set(null);
+                  if (name) switchBranchNow(name);
+                }}
+              >
+                <Text class="text-xs font-medium text-primary-foreground">
+                  {t("Switch branch")}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        </View>
+      ) : null}
       {usageOpen() ? (
         <UsagePage
           limitsShowUsed={general().usageLimitsShowUsed === true}

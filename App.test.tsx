@@ -2306,6 +2306,57 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => order()[0] === "p-t1code");
 });
 
+test("branch picker: parse, ranking and name validation", async () => {
+  const B = await import("./src/branchPicker");
+  const parsed = B.parseLocalBranches(
+    "main" + String.fromCharCode(0) + "*" + String.fromCharCode(10) +
+      "feat/a" + String.fromCharCode(0) + " " + String.fromCharCode(10) +
+      "fix/b" + String.fromCharCode(0) + String.fromCharCode(10),
+  );
+  expect(parsed).toEqual([
+    { name: "main", current: true },
+    { name: "feat/a", current: false },
+    { name: "fix/b", current: false },
+  ]);
+  const list = [
+    { name: "feature/login", current: false },
+    { name: "main", current: true },
+    { name: "feat/login-timeout", current: false },
+  ];
+  expect(B.filterBranches(list, "").map((b) => b.name)[0]).toBe("main");
+  expect(B.filterBranches(list, "login").map((b) => b.name)).toEqual([
+    "feat/login-timeout",
+    "feature/login",
+  ]);
+  expect(B.filterBranches(list, "FEAT").map((b) => b.name)).toEqual([
+    "feat/login-timeout",
+    "feature/login",
+  ]);
+  expect(B.filterBranches(list, "zzz")).toEqual([]);
+  expect(B.branchNameProblem("")).toBe("empty");
+  expect(B.branchNameProblem("feat/ok")).toBeNull();
+  for (const bad of ["-x", "/x", "x/", "x..y", "x y", "a~b", "a^", "a:b", "a?", "a*", "a[", "a//b"]) {
+    expect(B.branchNameProblem(bad), bad).toBe("invalid");
+  }
+});
+
+test("branch picker: the details branch opens the picker and the new branch dialog", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("feat/nsh-rewrite"));
+  await app.press("label:Branch: feat/nsh-rewrite");
+  await app.waitUntil(() => app.texts().includes("New branch…"));
+  expect(app.layout("label:Search branches")).toBeTruthy();
+  await app.press("label:New branch…");
+  await app.waitUntil(() => app.texts().includes("Creates the branch from the current HEAD and switches to it."));
+  await app.waitUntil(() => app.texts().includes("Enter a branch name."));
+  await app.type("label:Branch name", "bad name");
+  await app.waitUntil(() => app.texts().includes("That branch name is not valid."));
+  await app.press("label:Cancel");
+  await app.waitUntil(
+    () => !app.texts().includes("Creates the branch from the current HEAD and switches to it."),
+  );
+});
+
 test("custom themes: parse, import errors and export round-trip", async () => {
   const T = await import("./src/theme");
   const valid = { light: { background: "#101010" }, dark: { background: "#202020" } };

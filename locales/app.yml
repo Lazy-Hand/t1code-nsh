@@ -6860,3 +6860,45 @@ _version: 2
 "Remove custom theme":
   en: "Remove custom theme"
   zh: "移除自定义主题"
+"Branch: %{branch}":
+  en: "Branch: %{branch}"
+  zh: "分支：%{branch}"
+"Search branches":
+  en: "Search branches"
+  zh: "搜索分支"
+"Loading branches…":
+  en: "Loading branches…"
+  zh: "正在加载分支…"
+"New branch…":
+  en: "New branch…"
+  zh: "新建分支…"
+"New branch":
+  en: "New branch"
+  zh: "新建分支"
+"Creates the branch from the current HEAD and switches to it.":
+  en: "Creates the branch from the current HEAD and switches to it."
+  zh: "从当前 HEAD 创建分支并切换过去。"
+"Branch name":
+  en: "Branch name"
+  zh: "分支名"
+"Enter a branch name.":
+  en: "Enter a branch name."
+  zh: "请输入分支名。"
+"That branch name is not valid.":
+  en: "That branch name is not valid."
+  zh: "该分支名不合法。"
+"Create branch":
+  en: "Create branch"
+  zh: "创建分支"
+"Create":
+  en: "Create"
+  zh: "创建"
+"Switch to %{branch}?":
+  en: "Switch to %{branch}?"
+  zh: "切换到 %{branch}？"
+"You have uncommitted changes. They carry over to the other branch, or block the switch if they conflict.":
+  en: "You have uncommitted changes. They carry over to the other branch, or block the switch if they conflict."
+  zh: "你有未提交的改动。它们会带到另一个分支；若冲突则会阻止切换。"
+"Switch branch":
+  en: "Switch branch"
+  zh: "切换分支"

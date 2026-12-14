@@ -5,6 +5,11 @@ import {
   type EnvironmentRecord,
   type ProjectAction,
 } from "./persistence";
+import {
+  branchNameProblem,
+  parseLocalBranches,
+  type BranchInfo,
+} from "./branchPicker";
 
 // Real workspace reads (Milestone 2 of docs/PLAN.md), with demo fallback.
 // fs reads and the git child's cwd need capabilities.fs roots for the
@@ -432,6 +437,61 @@ export async function loadGitDiffSinceResult(
   const { stdout, stderr } = await run("git", ["diff", base], { cwd, timeoutMs: 15000 });
   if (!stdout.trim() && stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
   return finishDiffResult(stdout);
+}
+
+/** Local branches, the current one flagged (branch picker). */
+export async function listLocalBranches(
+  cwd: string,
+  env?: EnvironmentRecord,
+): Promise<BranchInfo[]> {
+  const format = "%(refname:short)%00%(HEAD)";
+  if (env) {
+    const r = await runRemote(
+      env,
+      'git -C "$p" for-each-ref --format=' + shellQuote(format) + ' refs/heads | cat',
+    );
+    if (r.code !== 0) throw remoteError(r.stderr, r.code, "git branches failed");
+    return parseLocalBranches(r.stdout);
+  }
+  const { stdout } = await run(
+    "git",
+    ["for-each-ref", "--format=" + format, "refs/heads"],
+    { cwd, timeoutMs: 10000 },
+  );
+  return parseLocalBranches(stdout);
+}
+
+/** Whether the checkout has uncommitted changes (original BranchRestoreConfirm). */
+export async function workingTreeDirty(cwd: string, env?: EnvironmentRecord): Promise<boolean> {
+  if (env) {
+    const r = await runRemote(env, 'git -C "$p" status --porcelain 2>/dev/null | head -n 1 | cat');
+    return r.stdout.trim().length > 0;
+  }
+  const { stdout } = await run("git", ["status", "--porcelain"], { cwd, timeoutMs: 10000 });
+  return stdout.trim().length > 0;
+}
+
+/** Switch to an existing branch, or create and switch to a new one. */
+export async function checkoutBranch(
+  cwd: string,
+  name: string,
+  options?: { create?: boolean; env?: EnvironmentRecord },
+): Promise<void> {
+  const problem = branchNameProblem(name);
+  if (problem) throw new Error(problem === "empty" ? "branch name is empty" : "invalid branch name");
+  const args = options?.create ? ["checkout", "-b", name] : ["checkout", name];
+  const env = options?.env;
+  if (env) {
+    const r = await runRemote(
+      env,
+      "git -C " + shellQuote(cwd) + " " + args.map((a) => shellQuote(a)).join(" ") + " 2>&1 | cat",
+    );
+    if (r.code !== 0) throw remoteError(r.stdout || r.stderr, r.code, "git checkout failed");
+    return;
+  }
+  const { stderr, stdout } = await run("git", args, { cwd, timeoutMs: 20000 });
+  const text = (stderr || stdout).trim();
+  if (text && /error:|fatal:/i.test(text)) throw new Error(text.slice(0, 300));
 }
 
 /** Branch-range diff result (original Changes scope). */
