@@ -7031,6 +7031,8 @@ test("usage limits: accounts pool per window weighted by plan capacity", async (
       { id: "g", driver: "claudeAgent", windows: [win("session", "s", 10)] },
     ])[0]?.resetCredits,
   ).toBeUndefined();
+  // Codex limits are managed on ChatGPT (original CHATGPT_USAGE_URL).
+  expect(L.CHATGPT_USAGE_URL).toBe("https://chatgpt.com/#settings/Usage");
 });
 
 test("usage page: the environment filter lists this machine", async () => {

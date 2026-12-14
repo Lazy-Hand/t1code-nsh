@@ -7136,3 +7136,6 @@ _version: 2
 "%{count} resets available":
   en: "%{count} resets available"
   zh: "有 %{count} 次重置额度"
+"Manage usage":
+  en: "Manage usage"
+  zh: "管理用量"

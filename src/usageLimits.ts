@@ -8,6 +8,9 @@
 import type { UsageLimitAccount, UsageLimitWindow } from "./agent";
 import { clampPercent } from "./agent";
 
+/** Where ChatGPT's own plan usage lives (original CHATGPT_USAGE_URL). */
+export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";
+
 const CODEX_PLAN_CAPACITY: Record<string, number> = {
   "ChatGPT Plus Subscription": 1,
   "ChatGPT Pro 100 Subscription": 5,

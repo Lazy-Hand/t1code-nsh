@@ -41,12 +41,17 @@ import {
 } from "./usageScan";
 import {
   fetchUsageLimitSource,
+  openExternalUrl,
   type UsageLimitAccount,
   type UsageLimitSourceFetch,
   type UsageLimitWindow,
 } from "./agent";
 import type { EnvironmentRecord, UsageSource } from "./persistence";
-import { limitPoolDetail, poolLimitAccounts } from "./usageLimits";
+import {
+  CHATGPT_USAGE_URL,
+  limitPoolDetail,
+  poolLimitAccounts,
+} from "./usageLimits";
 
 export const USAGE_PAGE_PREFS_KEY = "t1code-nsh.usage-page-prefs.v1";
 
@@ -452,6 +457,11 @@ export function UsagePage(props: {
     }
     return list.find((entry) => entry.id === selectedEnv())?.scan ?? null;
   };
+  /** Limits loaded for at least one Codex account (ChatGPT manages them). */
+  const limitsHasCodex = () =>
+    Object.values(limitsBySource()).some((snapshot) =>
+      snapshot.accounts.some((account) => account.driver === "codex"),
+    );
   const envFilterLabel = () => {
     const id = selectedEnv();
     if (id === "all") return t("All environments");
@@ -1357,6 +1367,16 @@ export function UsagePage(props: {
                 onPress: () => selectMetric(o.value),
               })),
             )}
+            {metric() === "limits" && limitsHasCodex() ? (
+              <Button
+                class="h-7 px-2 flex-row items-center gap-1 rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Manage usage")}
+                onPress={() => void openExternalUrl(CHATGPT_USAGE_URL)}
+              >
+                <Text class="text-xs text-foreground">{t("Manage usage")}</Text>
+                <Icon name="external-link" size={12} />
+              </Button>
+            ) : null}
             <Button
               class="size-7 items-center justify-center rounded-md hover:bg-accent"
               accessibilityLabel={metric() === "limits" ? t("Refresh limits") : t("Refresh usage")}

@@ -4896,3 +4896,12 @@ Limits 重置额度提示（2026-12-14，P1-f）：
   偏差（记于此）：只展示不兑换（原版 ResetCreditDialog 需服务端 consume 接口）；
   无到期倒计时文案；headless 下 hub 源不可达（池化聚合有测试）。
   验证：usage limits 池化测试补充额度求和与最早到期、无额度时字段缺省。
+
+Limits 的 ChatGPT 用量入口（2026-12-14，P1-f）：
+  原版在 Codex 设置区与用量上限错误横幅放 ChatGptUsageButton（"Manage usage"），
+  打开 https://chatgpt.com/#settings/Usage（CHATGPT_USAGE_URL）。NSH 本轮在用量页
+  Limits 工具行加同一按钮：仅当已加载的 limits 快照里有 codex 账号时出现，
+  点击走 openExternalUrl 打开外部链接；常量 ported 到 src/usageLimits.ts。
+  偏差（记于此）：原版还出现在 Codex 设置区与线程用量错误横幅，NSH 只在用量页；
+  不内嵌 ChatGPT 页面。验证：池化测试断言常量值（headless 下 limits 源不可达，
+  按钮出现条件无法端到端验证）。
