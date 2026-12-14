@@ -5092,3 +5092,12 @@ exec 原语进 sidecar（2026-12-14）：
   真起 loopback 服务 + tokio-tungstenite 读帧、terminal_stream_refuses_a_wrong_token 401）；
   TS 新增 terminalStreamPath/parseTerminalStreamFrame/serverSocketUrl 用例；
   nsh check 0。桌面端（真实 sidecar + WS）需在 nsh run 手动确认。
+
+sidecar 分发与更新（2026-12-14）：
+  NSH 打包只收图片/字体/声音，可执行文件不能随 .app 分发，所以 sidecar 需要后置安装：
+  新增 server/install.sh（把 release 二进制拷到 ~/.local/bin/t1code-nsh-server 并 chmod +x，
+  也可传入自定义二进制路径），与 serverBinaryCandidates 的查找顺序（data dir → ~/.local/bin
+  → 仓库 target/release|debug）配套。
+  同时修 ensureServerBinary：之前只要 data dir 里有副本就直接返回，重新构建的 sidecar 会被
+  旧副本遮住；现在比较候选的 mtime，更新更晚就替换副本（安装升级也会生效）。
+  验证：nsh check 0；sh -n install.sh；全量 250 tests。

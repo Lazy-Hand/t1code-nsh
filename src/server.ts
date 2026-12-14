@@ -146,14 +146,22 @@ async function chmodExecutable(path: string): Promise<void> {
   });
 }
 
-/** Copy the built server into the data dir when it is missing or stale. */
+/** Copy the built server into the data dir when it is missing or stale. A
+ * newer candidate (a rebuild, an installed upgrade) replaces the copy, so a
+ * development build is never shadowed by yesterday's binary. */
 export async function ensureServerBinary(): Promise<string | null> {
   const dataDir = appDataDir();
   const home = homedir() ?? "";
   const target = serverBinaryPath(dataDir);
-  // stat first: a copy already in place is the common case and is 2 MB.
   const existing = await stat(target).catch(() => null);
-  if (existing && existing.size >= SERVER_BINARY_MIN_BYTES) return target;
+  if (existing && existing.size >= SERVER_BINARY_MIN_BYTES) {
+    const newer = await Promise.all(
+      serverBinaryCandidates(home, dataDir)
+        .filter((candidate) => candidate !== target)
+        .map((candidate) => stat(candidate).then((info) => info?.mtimeMs ?? 0, () => 0)),
+    );
+    if (!newer.some((at) => at > (existing.mtimeMs ?? 0))) return target;
+  }
   for (const candidate of serverBinaryCandidates(home, dataDir)) {
     if (candidate === target) continue;
     const info = await stat(candidate).catch(() => null);
