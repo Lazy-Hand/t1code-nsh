@@ -4442,3 +4442,20 @@ P0 小项批次（2026-12-14，承接偏差清零轮）：
   Delete view（破坏性行，删除后清空选择）；触发按钮沿用"最后选中视图"而非仅
   按筛选相等推导，筛选改动后仍显示视图名并带 * 修改标记（原版 modified）。
   验证：新增测试 saved views: save, rename and delete from the views menu。
+
+Mixed 行改为可点选择器（2026-12-14，P0 批次续）：
+  原版混合作用域下设置控件本身仍可操作：Select 的 value 为 null、触发处显示
+  Mixed，选中项即写入所有已选目标（ProjectDefaultsSettings.tsx 的 SelectValue
+  渲染与 updateSettings 语义）。NSH 此前是静态 MixedSelectBox（点了没反应）。
+  本轮：MiniSelect 支持 value: string | null + placeholder（null 时显示 Mixed），
+  ModelSelect 增 triggerLabel（混合时触发处显示 Mixed、选项不含 Mixed），
+  RetentionInput 增 placeholder；逐处替换 13 个混合行（Agents 的 Agent feedback、
+  Background activity profile、Threads 的 Model/Fallback model/Permissions/
+  Workspace/Text generation model/Response streaming、Source control 的写作方式/
+  Review guide model/writer model、Worktrees 的 Submodules/分支命名、Labs 的
+  Skipped runs kept），混合时隐藏 effort 选择器（原版同样不显示 traits）。
+  Cleanup rules 仍为静态 Mixed 行（该行原版是整块规则集而非单一选择器，留待
+  cleanup 规则集选择面）。另：项目默认 workspace 的 Inherit 选项此前已实现
+  （Projects 页 envMode 选择器含 __inherit → null，见 11684 行），无需改动。
+  验证：新增测试 mixed select rows: choosing a value applies to every scoped target
+  （本地 full vs build-box supervised → 显示 Mixed → 选择 Full access 后写入所有环境）。

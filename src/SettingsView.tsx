@@ -1176,10 +1176,12 @@ const PEER_ACCESS_META: Record<
   },
 };
 function MiniSelect(props: {
-  value: string;
+  /** null shows the placeholder (the original "Mixed" trigger label). */
+  value: string | null;
   options: { value: string; label: string }[];
   onChange: (value: string) => void;
   accessibilityLabel: string;
+  placeholder?: string;
 }) {
   return (
     <Select
@@ -1193,14 +1195,16 @@ function MiniSelect(props: {
       trigger={
         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
           <Text class="flex-1 text-sm text-foreground">
-            {props.options.find((o) => o.value === props.value)?.label ??
-              props.options[0]?.label ??
-              ""}
+            {props.value === null
+              ? (props.placeholder ?? "")
+              : (props.options.find((o) => o.value === props.value)?.label ??
+                props.options[0]?.label ??
+                "")}
           </Text>
           <Icon name="chevron-down" size={14} />
         </View>
       }
-      value={props.value}
+      value={props.value ?? undefined}
       onChange={(e) => {
         if (e.value != null) props.onChange(e.value);
       }}
@@ -1216,6 +1220,8 @@ function ModelSelect(props: {
   value: ModelSelection | null;
   onChange: (sel: ModelSelection | null) => void;
   noneLabel?: string;
+  /** Shown in the trigger instead of the value (the original "Mixed"). */
+  triggerLabel?: string;
   accessibilityLabel: string;
 }) {
   const entries: { value: string; label: string; sel: ModelSelection }[] = [];
@@ -1249,7 +1255,9 @@ function ModelSelect(props: {
       trigger={
         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
           <Text class="flex-1 text-sm text-foreground">
-            {props.value
+            {props.triggerLabel !== undefined
+              ? props.triggerLabel
+              : props.value
               ? (entries.find(
                   (e) =>
                     e.value === `${props.value!.providerID}::${props.value!.modelID}`,
@@ -1362,6 +1370,8 @@ function RetentionInput(props: {
   value: number | null;
   min: number;
   onChange: (n: number | null) => void;
+  /** Shown while the targets differ (the original "Mixed" label). */
+  placeholder?: string;
 }) {
   const draft = signal(props.value == null ? "" : String(props.value));
   let lastSent = props.value;
@@ -1374,7 +1384,7 @@ function RetentionInput(props: {
   return (
     <Input
       value={draft()}
-      placeholder={t("Never")}
+      placeholder={props.placeholder ?? t("Never")}
       onChange={(e) => {
         draft.set(e.value);
         const raw = e.value.trim();
@@ -5205,16 +5215,19 @@ const renderLabs = () => {
               }
               resetLabel={t("Reset skipped runs kept to default")}
             >
-              {props.settingsMixed["labs.workflowSkippedRunsKept"] ? (
-                <MixedSelectBox label={t("Skipped runs kept")} />
-              ) : (
               <RetentionInput
                 label={t("Skipped runs kept")}
-                value={labs.workflowSkippedRunsKept}
+                value={
+                  props.settingsMixed["labs.workflowSkippedRunsKept"]
+                    ? null
+                    : labs.workflowSkippedRunsKept
+                }
+                placeholder={
+                  props.settingsMixed["labs.workflowSkippedRunsKept"] ? t("Mixed") : undefined
+                }
                 min={0}
                 onChange={(n) => setLabs({ workflowSkippedRunsKept: n ?? 500 })}
               />
-              )}
             </SettingRow>
           ) : null}
           <SettingRow
@@ -5257,11 +5270,11 @@ const renderLabs = () => {
             />
           </SettingRow>
           <SettingRow label={t("Agent feedback")} description={feedbackDesc}>
-            {props.settingsMixed["labs.agentFeedbackMode"] ? (
-              <MixedSelectBox label={t("Agent feedback")} />
-            ) : (
             <MiniSelect
-              value={labs.agentFeedbackMode}
+              value={
+                props.settingsMixed["labs.agentFeedbackMode"] ? null : labs.agentFeedbackMode
+              }
+              placeholder={t("Mixed")}
               options={[
                 { value: "off", label: t("Off") },
                 { value: "on-request", label: t("When I ask") },
@@ -5275,7 +5288,6 @@ const renderLabs = () => {
                 })
               }
             />
-            )}
           </SettingRow>
         </View>
       </View>
@@ -5453,11 +5465,13 @@ const renderMaintenance = () => {
             }
             resetLabel={t("Reset background activity to default")}
           >
-            {props.settingsMixed["threadDefaults.backgroundActivityProfile"] ? (
-              <MixedSelectBox label={t("Background activity profile")} />
-            ) : (
             <MiniSelect
-              value={td().backgroundActivityProfile}
+              value={
+                props.settingsMixed["threadDefaults.backgroundActivityProfile"]
+                  ? null
+                  : td().backgroundActivityProfile
+              }
+              placeholder={t("Mixed")}
               options={[
                 { value: "balanced", label: t("Balanced") },
                 { value: "performance", label: t("Performance") },
@@ -5471,7 +5485,6 @@ const renderMaintenance = () => {
                 })
               }
             />
-            )}
           </SettingRow>
           <SettingRow
             label={t("Keep awake while agents work")}
@@ -9629,20 +9642,19 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset default model to default")}
           >
-            {tdMixed("model") ? (
-              <MixedSelectBox label={t("Model")} />
-            ) : (
-              <View class="flex flex-col gap-1.5">
-                <ModelSelect
-                  catalog={props.catalog}
-                  value={td().model}
-                  noneLabel={t("Automatic")}
-                  accessibilityLabel={t("Model")}
-                  onChange={(sel) => setTd({ model: sel })}
-                />
-                {effortControl(td().model, (sel) => setTd({ model: sel }))}
-              </View>
-            )}
+            <View class="flex flex-col gap-1.5">
+              <ModelSelect
+                catalog={props.catalog}
+                value={tdMixed("model") ? null : td().model}
+                noneLabel={t("Automatic")}
+                triggerLabel={tdMixed("model") ? t("Mixed") : undefined}
+                accessibilityLabel={t("Model")}
+                onChange={(sel) => setTd({ model: sel })}
+              />
+              {tdMixed("model")
+                ? null
+                : effortControl(td().model, (sel) => setTd({ model: sel }))}
+            </View>
           </SettingRow>
           {props.settingsScopeProject !== "" ? null : (
           <SettingRow
@@ -9657,20 +9669,19 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset fallback model to default")}
           >
-            {tdMixed("fallbackModel") ? (
-              <MixedSelectBox label={t("Fallback model")} />
-            ) : (
-              <View class="flex flex-col gap-1.5">
-                <ModelSelect
-                  catalog={props.catalog}
-                  value={td().fallbackModel}
-                  noneLabel={t("None")}
-                  accessibilityLabel={t("Fallback model")}
-                  onChange={(sel) => setTd({ fallbackModel: sel })}
-                />
-                {effortControl(td().fallbackModel, (sel) => setTd({ fallbackModel: sel }))}
-              </View>
-            )}
+            <View class="flex flex-col gap-1.5">
+              <ModelSelect
+                catalog={props.catalog}
+                value={tdMixed("fallbackModel") ? null : td().fallbackModel}
+                noneLabel={t("None")}
+                triggerLabel={tdMixed("fallbackModel") ? t("Mixed") : undefined}
+                accessibilityLabel={t("Fallback model")}
+                onChange={(sel) => setTd({ fallbackModel: sel })}
+              />
+              {tdMixed("fallbackModel")
+                ? null
+                : effortControl(td().fallbackModel, (sel) => setTd({ fallbackModel: sel }))}
+            </View>
           </SettingRow>
           )}
           <SettingRow
@@ -9686,11 +9697,9 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset default permissions to default")}
           >
-            {tdMixed("permissionMode") ? (
-              <MixedSelectBox label={t("Default permissions")} />
-            ) : (
             <MiniSelect
-              value={td().permissionMode}
+              value={tdMixed("permissionMode") ? null : td().permissionMode}
+              placeholder={t("Mixed")}
               options={(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
                 value: m,
                 label: t(PERMISSION_MODE_LABELS[m]),
@@ -9698,7 +9707,6 @@ const renderThreads = () => {
               accessibilityLabel={t("Default permissions")}
               onChange={(v) => setTd({ permissionMode: v as PermissionMode })}
             />
-            )}
           </SettingRow>
           <SettingRow
             label={t("Workspace")}
@@ -9715,11 +9723,9 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset default workspace to default")}
           >
-            {tdMixed("envMode") ? (
-              <MixedSelectBox label={t("Default workspace")} />
-            ) : (
             <MiniSelect
-              value={td().envMode}
+              value={tdMixed("envMode") ? null : td().envMode}
+              placeholder={t("Mixed")}
               options={[
                 { value: "local", label: t("Current checkout") },
                 { value: "worktree", label: t("New worktree") },
@@ -9727,7 +9733,6 @@ const renderThreads = () => {
               accessibilityLabel={t("Default workspace")}
               onChange={(v) => setTd({ envMode: v === "worktree" ? "worktree" : "local" })}
             />
-            )}
           </SettingRow>
         </View>
       </View>
@@ -10053,20 +10058,21 @@ const renderThreads = () => {
             }
             resetLabel={t("Reset text generation model to default")}
           >
-            {tdMixed("textGenerationModel") ? (
-              <MixedSelectBox label={t("Text generation model")} />
-            ) : textGenCatalog().providers.some((p) => p.id !== "replay" && p.models.length) ? (
+            {textGenCatalog().providers.some((p) => p.id !== "replay" && p.models.length) ? (
               <View class="flex flex-col gap-1.5">
                 <ModelSelect
                   catalog={textGenCatalog()}
-                  value={td().textGenerationModel}
+                  value={tdMixed("textGenerationModel") ? null : td().textGenerationModel}
                   noneLabel={t("Use default")}
+                  triggerLabel={tdMixed("textGenerationModel") ? t("Mixed") : undefined}
                   accessibilityLabel={t("Text generation model")}
                   onChange={(sel) => setTd({ textGenerationModel: sel })}
                 />
-                {effortControl(td().textGenerationModel, (sel) =>
-                  setTd({ textGenerationModel: sel }),
-                )}
+                {tdMixed("textGenerationModel")
+                  ? null
+                  : effortControl(td().textGenerationModel, (sel) =>
+                      setTd({ textGenerationModel: sel }),
+                    )}
               </View>
             ) : (
               <Text class="text-sm text-muted-foreground">
@@ -10140,11 +10146,9 @@ const renderThreads = () => {
               }
               resetLabel={t("Reset response streaming to default")}
             >
-              {tdMixed("responseStreamingMode") ? (
-                <MixedSelectBox label={t("Response streaming")} />
-              ) : (
               <MiniSelect
-                value={td().responseStreamingMode}
+                value={tdMixed("responseStreamingMode") ? null : td().responseStreamingMode}
+                placeholder={t("Mixed")}
                 options={[
                   { value: "turn", label: t("Wait for the full response") },
                   { value: "paragraph", label: t("Show finished paragraphs") },
@@ -10154,7 +10158,6 @@ const renderThreads = () => {
                   setTd({ responseStreamingMode: v === "turn" ? "turn" : "paragraph" })
                 }
               />
-              )}
             </SettingRow>
           </AdvancedSettings>
         </View>
@@ -10528,11 +10531,9 @@ const renderSourceControl = () => {
               ) : undefined
             }
           >
-            {mixedStyleMode ? (
-              <MixedSelectBox label={t("Commit and pull request writing")} />
-            ) : (
             <MiniSelect
-              value={props.sourceControl.writingStyleMode}
+              value={mixedStyleMode ? null : props.sourceControl.writingStyleMode}
+              placeholder={t("Mixed")}
               options={[
                 { value: "repo_conventions", label: t("Repository conventions") },
                 { value: "conventional_commits", label: t("Conventional Commits") },
@@ -10546,7 +10547,6 @@ const renderSourceControl = () => {
                 })
               }
             />
-            )}
           </SettingRow>
           <SettingRow
             label={t("Review guides")}
@@ -10571,16 +10571,15 @@ const renderSourceControl = () => {
               >
                 <View class="flex-row items-center gap-2 justify-end">
                   {props.sourceControl.reviewGuideModel ? (
-                    mixedReviewGuideModel ? (
-                      <MixedSelectBox label={t("Review guide model")} />
-                    ) : (
-                      <ModelSelect
-                        catalog={textGenCatalog()}
-                        value={props.sourceControl.reviewGuideModel}
-                        accessibilityLabel={t("Review guide model")}
-                        onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
-                      />
-                    )
+                    <ModelSelect
+                      catalog={textGenCatalog()}
+                      value={
+                        mixedReviewGuideModel ? null : props.sourceControl.reviewGuideModel
+                      }
+                      triggerLabel={mixedReviewGuideModel ? t("Mixed") : undefined}
+                      accessibilityLabel={t("Review guide model")}
+                      onChange={(sel) => setSc({ reviewGuideModel: sel ?? firstSelection() })}
+                    />
                   ) : null}
                   <ScopedSettingsSwitch
                     checked={props.sourceControl.reviewGuideModel !== null}
@@ -10653,16 +10652,13 @@ const renderSourceControl = () => {
               >
                 <View class="flex-row items-center gap-2 justify-end">
                   {props.sourceControl.writerModel ? (
-                    mixedWriterModel ? (
-                      <MixedSelectBox label={t("Source control writer model")} />
-                    ) : (
-                      <ModelSelect
-                        catalog={textGenCatalog()}
-                        value={props.sourceControl.writerModel}
-                        accessibilityLabel={t("Source control writer model")}
-                        onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
-                      />
-                    )
+                    <ModelSelect
+                      catalog={textGenCatalog()}
+                      value={mixedWriterModel ? null : props.sourceControl.writerModel}
+                      triggerLabel={mixedWriterModel ? t("Mixed") : undefined}
+                      accessibilityLabel={t("Source control writer model")}
+                      onChange={(sel) => setSc({ writerModel: sel ?? firstSelection() })}
+                    />
                   ) : null}
                   <ScopedSettingsSwitch
                     checked={props.sourceControl.writerModel !== null}
@@ -10772,11 +10768,13 @@ const renderWorktrees = () => {
                 }
                 resetLabel={t("Reset worktree submodules to default")}
               >
-                {props.settingsMixed["worktree.submodules"] ? (
-                  <MixedSelectBox label={t("Worktree submodules")} />
-                ) : (
                 <MiniSelect
-                  value={props.worktree.submodules ?? "__inherit"}
+                  value={
+                    props.settingsMixed["worktree.submodules"]
+                      ? null
+                      : (props.worktree.submodules ?? "__inherit")
+                  }
+                  placeholder={t("Mixed")}
                   options={submodulesOptions(true)}
                   accessibilityLabel={t("Worktree submodules")}
                   onChange={(v) =>
@@ -10786,7 +10784,6 @@ const renderWorktrees = () => {
                     })
                   }
                 />
-                )}
               </SettingRow>
             </View>
           </AdvancedSettings>
@@ -10814,11 +10811,9 @@ const renderWorktrees = () => {
             }
             resetLabel={t("Reset branch naming to default")}
           >
-            {mixedMode ? (
-              <MixedSelectBox label={t("Worktree branch naming")} />
-            ) : (
             <MiniSelect
-              value={props.worktree.branchNamingMode}
+              value={mixedMode ? null : props.worktree.branchNamingMode}
+              placeholder={t("Mixed")}
               options={[
                 { value: "static", label: t("Static prefix") },
                 { value: "semantic", label: t("Semantic prefix") },
@@ -10832,7 +10827,6 @@ const renderWorktrees = () => {
                 })
               }
             />
-            )}
           </SettingRow>
           {!mixedMode && props.worktree.branchNamingMode === "static" ? (
             <SettingRow

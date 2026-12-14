@@ -3978,6 +3978,34 @@ test("settings scope: all-environments mixed row, single-env write, local write"
   );
 });
 
+test("mixed select rows: choosing a value applies to every scoped target", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [ENVIRONMENTS_STORAGE_KEY]: JSON.stringify({
+        list: [
+          { id: "build-box", label: "Build box", kind: "ssh", target: "user@build.local", enabled: true, pinned: false, tunnelPort: 14196, remoteServePort: 14096, createdAt: 1 },
+        ],
+      }),
+      "t1code-nsh.environment-settings.v1": JSON.stringify({
+        "build-box": { threadDefaults: { permissionMode: "supervised" } },
+      }),
+    },
+  });
+  const envMap = () => JSON.parse(app.storage()["t1code-nsh.environment-settings.v1"] ?? "{}");
+  await app.press("Settings");
+  await app.press("Threads");
+  await app.waitUntil(() => app.texts().includes("Permissions"));
+  // Local default (full) vs Build box (supervised) reads Mixed in the select.
+  await app.waitUntil(() => app.texts().includes("Mixed"));
+  await app.press("label:Default permissions");
+  await app.press("Full access");
+  await app.waitUntil(
+    () => envMap()["build-box"]?.threadDefaults?.permissionMode !== "supervised",
+  );
+});
+
 test("peer links: health derivation, parse, load preference buckets", async () => {
   const P = await import("./src/persistence");
   const now = 1700000000000;
