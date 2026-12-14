@@ -6845,6 +6845,53 @@ test("usage aggregation prices buckets and formats like the original", async () 
   expect(U.parsePriceOverrides("garbage")).toEqual({});
 });
 
+test("usage merge: environment scans concatenate buckets and sum sessions", async () => {
+  const U = await import("./src/usageScan");
+  const one = {
+    startMs: 100,
+    nowMs: 200,
+    hourly: true,
+    providers: {
+      codex: { sessions: 2, buckets: [{ bucketMs: 1, model: "gpt", input: 4, cachedInput: 0, cacheWrite: 0, output: 1, records: 1 }] },
+    },
+  };
+  const two = {
+    startMs: 50,
+    nowMs: 300,
+    hourly: true,
+    providers: {
+      codex: { sessions: 3, buckets: [{ bucketMs: 2, model: "gpt", input: 8, cachedInput: 0, cacheWrite: 0, output: 2, records: 1 }] },
+      claude: { sessions: 1, buckets: [] },
+    },
+  };
+  const merged = U.mergeRawUsageScans([one, null, two]);
+  expect(merged?.startMs).toBe(50);
+  expect(merged?.nowMs).toBe(300);
+  expect(merged?.hourly).toBe(true);
+  expect(merged?.providers.codex?.sessions).toBe(5);
+  expect(merged?.providers.codex?.buckets.length).toBe(2);
+  expect(merged?.providers.claude?.sessions).toBe(1);
+  expect(U.mergeRawUsageScans([null, undefined])).toBeNull();
+  expect(U.mergeRawUsageScans([])).toBeNull();
+  // Mixed windows are not hourly (the page only offers one window at a time).
+  const mixed = U.mergeRawUsageScans([{ ...one, hourly: false }, two]);
+  expect(mixed?.hourly).toBe(false);
+});
+
+test("usage page: the environment filter lists this machine", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Usage");
+  await app.waitUntil(() => app.texts().includes("Past 24h"));
+  await app.press("label:Usage environment filter");
+  await app.waitUntil(() => app.texts().includes("This machine (local scan)"));
+  await app.press("This machine (local scan)");
+  await app.waitUntil(() => app.texts().includes("This machine (local scan)"));
+  // Headless cannot spawn the scan broker; the filter reports it per machine.
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Could not read local usage history")),
+  );
+});
+
 test("usage page opens from sidebar and degrades without a spawnable broker", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Usage");

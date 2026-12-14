@@ -50,7 +50,8 @@ export function remotePathResolveSnippet(path: string): string {
   );
 }
 
-function sshExecArgs(env: EnvironmentRecord, command: string): string[] {
+/** ssh argv running one command on an environment (BatchMode, no prompts). */
+export function sshExecArgs(env: EnvironmentRecord, command: string): string[] {
   const args = [
     "-o",
     "BatchMode=yes",

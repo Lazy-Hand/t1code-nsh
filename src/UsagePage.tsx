@@ -28,13 +28,15 @@ import {
   formatUsd,
   loadLiteLlmRates,
   loadPriceOverrides,
+  mergeRawUsageScans,
   ratesForModel,
-  runUsageScan,
+  scanUsageEnvironments,
   savePriceOverrides,
   type AggregatedUsage,
   type ModelRates,
   type PriceOverrides,
   type RawUsageScan,
+  type UsageEnvironmentScan,
   type UsageModelTotal,
 } from "./usageScan";
 import {
@@ -43,7 +45,7 @@ import {
   type UsageLimitSourceFetch,
   type UsageLimitWindow,
 } from "./agent";
-import type { UsageSource } from "./persistence";
+import type { EnvironmentRecord, UsageSource } from "./persistence";
 
 export const USAGE_PAGE_PREFS_KEY = "t1code-nsh.usage-page-prefs.v1";
 
@@ -390,9 +392,14 @@ export function UsagePage(props: {
   onClose: () => void;
   usageSources: UsageSource[];
   limitsShowUsed: boolean;
+  /** SSH environments scanned alongside this machine (original merge). */
+  environments?: EnvironmentRecord[];
 }) {
   const prefs = signal<UsagePagePreferences>(DEFAULT_PREFS);
   const scan = signal<RawUsageScan | null>(null);
+  /** Per-environment scans; the filter picks one or merges them all. */
+  const envScans = signal<UsageEnvironmentScan[]>([]);
+  const selectedEnv = signal<string>("all");
   const rates = signal<Record<string, ModelRates>>({});
   const overrides = signal<PriceOverrides>({});
   const aggregated = signal<AggregatedUsage | null>(null);
@@ -436,8 +443,24 @@ export function UsagePage(props: {
     }
   };
 
+  const selectedScan = (): RawUsageScan | null => {
+    const list = envScans();
+    if (!list.length) return scan();
+    if (selectedEnv() === "all") {
+      return mergeRawUsageScans(list.map((entry) => entry.scan));
+    }
+    return list.find((entry) => entry.id === selectedEnv())?.scan ?? null;
+  };
+  const envFilterLabel = () => {
+    const id = selectedEnv();
+    if (id === "all") return t("All environments");
+    const entry = envScans().find((candidate) => candidate.id === id);
+    if (!entry) return t("All environments");
+    return entry.id === "local" ? t("This machine (local scan)") : entry.label;
+  };
   const recompute = () => {
-    const s = scan();
+    const s = selectedScan();
+    scan.set(s);
     if (!s) {
       aggregated.set(null);
       return;
@@ -455,15 +478,29 @@ export function UsagePage(props: {
     loading.set(true);
     loadError.set("");
     try {
-      const [nextScan, nextRates, nextOverrides] = await Promise.all([
-        runUsageScan(prefs().windowDays),
+      const [nextEnvScans, nextRates, nextOverrides] = await Promise.all([
+        scanUsageEnvironments(prefs().windowDays, props.environments ?? []),
         loadLiteLlmRates(forceRates),
         loadPriceOverrides(),
       ]);
-      scan.set(nextScan);
+      envScans.set(nextEnvScans);
+      scan.set(mergeRawUsageScans(nextEnvScans.map((entry) => entry.scan)));
       rates.set(nextRates);
       overrides.set(nextOverrides);
-      if (!nextScan) loadError.set(t("Could not read local usage history."));
+      if (!nextEnvScans.some((entry) => entry.id === selectedEnv())) {
+        selectedEnv.set("all");
+      }
+      const local = nextEnvScans.find((entry) => entry.id === "local");
+      const missing = nextEnvScans.filter((entry) => entry.scan === null).length;
+      if (!local || local.scan === null) {
+        loadError.set(t("Could not read local usage history."));
+      } else if (missing > 0) {
+        loadError.set(
+          t("Could not read usage on %{count} environment(s).", {
+            count: String(missing),
+          }),
+        );
+      }
     } catch {
       loadError.set(t("Could not read local usage history."));
     }
@@ -1185,8 +1222,11 @@ export function UsagePage(props: {
           <Text class="text-sm text-muted-foreground">/</Text>
           <Menu
             trigger={
-              <View class="flex-row items-center gap-1 rounded-md px-1 py-1 hover:bg-accent">
-                <Text class="text-sm text-muted-foreground">{t("All environments")}</Text>
+              <View
+                class="flex-row items-center gap-1 rounded-md px-1 py-1 hover:bg-accent"
+                accessibilityLabel={t("Usage environment filter")}
+              >
+                <Text class="text-sm text-muted-foreground">{envFilterLabel()}</Text>
                 <Icon name="chevron-down" size={14} />
               </View>
             }
@@ -1194,21 +1234,36 @@ export function UsagePage(props: {
           >
             <MenuItem
               class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
-              onSelect={() => {}}
+              onSelect={() => {
+                selectedEnv.set("all");
+                recompute();
+              }}
             >
               <View class="size-[18px] items-center justify-center">
-                <Icon name="check" size={14} />
+                {selectedEnv() === "all" ? <Icon name="check" size={14} /> : null}
               </View>
               <Text>{t("All environments")}</Text>
             </MenuItem>
             <MenuSeparator class="my-1 h-px bg-border" />
-            <MenuItem
-              class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground"
-              disabled
-              onSelect={() => {}}
-            >
-              <Text>{t("This machine (local scan)")}</Text>
-            </MenuItem>
+            {envScans().map((entry) => (
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                onSelect={() => {
+                  selectedEnv.set(entry.id);
+                  recompute();
+                }}
+              >
+                <View class="size-[18px] items-center justify-center">
+                  {selectedEnv() === entry.id ? <Icon name="check" size={14} /> : null}
+                </View>
+                <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                  {entry.id === "local" ? t("This machine (local scan)") : entry.label}
+                </Text>
+                {entry.scan === null ? (
+                  <Text class="text-xs text-muted-foreground">{t("Unavailable")}</Text>
+                ) : null}
+              </MenuItem>
+            ))}
           </Menu>
           <Text class="text-sm text-muted-foreground">/</Text>
           <Menu

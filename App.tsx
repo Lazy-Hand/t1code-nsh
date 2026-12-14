@@ -4818,6 +4818,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         <UsagePage
           limitsShowUsed={general().usageLimitsShowUsed === true}
           usageSources={scopedUsageSources()}
+          environments={environments()}
           onClose={() => usageOpen.set(false)}
         />
       ) : null}

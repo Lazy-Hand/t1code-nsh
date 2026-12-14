@@ -4771,3 +4771,23 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   验证：新增 quit sweep 测试（标记路径与直接退出不出现二次确认提示）；另用真实
   broker 在本机验证：attach 中运行 sleep 97 → 写标记后 socket 消失、sleep 97 进程数
   归零、daemon 进程数归零、attach 正常退出。
+
+用量页多环境合并扫描（2026-12-14，P1-f）：
+  原版用量页合并各环境扫描（服务端在每个环境跑同一采集器）。NSH 之前只扫本机，
+  页头环境筛选是静态禁用项。本轮：usageScan.ts 增 mergeRawUsageScans（合并各扫描
+  的 providers：bucket 拼接、sessions 累加、startMs 取最小/nowMs 取最大、hourly
+  取与）与 runRemoteUsageScan（同一 python broker 经 sshExecArgs 以
+  "python3 -c <脚本>" 在远端执行、stdin 送 {days}，远端 broker 自己展开 ~，
+  180s 超时；workspace.sshExecArgs 改为导出）以及 scanUsageEnvironments
+  （本机 + 已启用 SSH 环境并行，返回逐环境 {id,label,scan}）；UsagePage 增
+  environments 属性与 envScans/selectedEnv 状态，recompute 按当前环境选择合并后
+  聚合（All environments = 合并全部），页头环境菜单改为真实列表（All environments /
+  This machine (local scan) / 各环境名，当前项打勾，扫描失败的环境标注 Unavailable，
+  触发处加无障碍标签），加载后若所选环境消失回退 All，远端失败显示
+  "有 N 个环境无法读取用量"（本机失败仍显示原"无法读取本地用量历史"）。
+  偏差（记于此）：远端要求 python3 与 `~` 下的历史目录可读（无远端探测/回退）；
+  失败与"无数据"都表现为 null（只能按环境计数上报）；环境按 selected 过滤是合并后
+  再聚合，不是逐环境的独立汇总表；SSH 路径在 headless 不可验证（纯合并函数与
+  菜单交互有测试）。
+  验证：新增 usage merge（合并/空值/hourly 与）与 usage page 环境筛选
+  （菜单列出本机、可选、headless 下报告无法读取）两个测试。

@@ -7094,3 +7094,9 @@ _version: 2
 "Microphone selection and cloud transcription are not available in this app yet.":
   en: "Microphone selection and cloud transcription are not available in this app yet."
   zh: "麦克风选择与云端转写在此应用中尚不可用。"
+"Could not read usage on %{count} environment(s).":
+  en: "Could not read usage on %{count} environment(s)."
+  zh: "有 %{count} 个环境无法读取用量。"
+"Usage environment filter":
+  en: "Usage environment filter"
+  zh: "用量环境筛选"

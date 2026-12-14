@@ -9,6 +9,8 @@ import { spawn } from "process";
 import { Storage } from "nsh";
 import { fetchLiteLlmPrices } from "./agent";
 import { appDataDir } from "./bots";
+import type { EnvironmentRecord } from "./persistence";
+import { shellQuote, sshExecArgs } from "./workspace";
 
 export const USAGE_PRICES_KEY = "t1code-nsh.usage-prices.v1";
 export const USAGE_PRICE_OVERRIDES_KEY = "t1code-nsh.usage-price-overrides.v1";
@@ -329,6 +331,109 @@ def main():
 
 main()
 `;
+
+/** Pure: merge per-environment scans (buckets concatenated, sessions summed). */
+export function mergeRawUsageScans(
+  scans: readonly (RawUsageScan | null | undefined)[],
+): RawUsageScan | null {
+  const present = scans.filter((scan): scan is RawUsageScan => Boolean(scan));
+  if (!present.length) return null;
+  const nowMs = Math.max(...present.map((scan) => scan.nowMs));
+  const startMs = Math.min(...present.map((scan) => scan.startMs));
+  const hourly = present.every((scan) => scan.hourly);
+  const providers: Record<string, RawUsageProvider> = {};
+  for (const scan of present) {
+    for (const [name, provider] of Object.entries(scan.providers)) {
+      const target = providers[name] ?? { sessions: 0, buckets: [] };
+      target.sessions += provider.sessions;
+      target.buckets.push(...provider.buckets);
+      providers[name] = target;
+    }
+  }
+  return { startMs, nowMs, hourly, providers };
+}
+
+/** Scans one SSH environment with the same broker script (stdin: {days}). */
+export async function runRemoteUsageScan(
+  env: EnvironmentRecord,
+  days: number,
+): Promise<RawUsageScan | null> {
+  return await new Promise<RawUsageScan | null>((resolve) => {
+    let settled = false;
+    const done = (value: RawUsageScan | null) => {
+      if (!settled) {
+        settled = true;
+        resolve(value);
+      }
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(
+        "/usr/bin/ssh",
+        sshExecArgs(env, "python3 -c " + shellQuote(USAGE_BROKER_PY)),
+        { stdin: "pipe", lines: true },
+      );
+    } catch {
+      done(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      done(null);
+    }, 180000);
+    const lines: string[] = [];
+    child.on("stdout", (line: string) => lines.push(String(line)));
+    child.on("exit", () => {
+      clearTimeout(timer);
+      const last = [...lines].reverse().find((line) => line.trim().startsWith("{"));
+      if (!last) {
+        done(null);
+        return;
+      }
+      try {
+        done(JSON.parse(last) as RawUsageScan);
+      } catch {
+        done(null);
+      }
+    });
+    try {
+      // The remote broker expands ~ itself (each machine's own history).
+      child.write(JSON.stringify({ days }) + String.fromCharCode(10));
+      child.end();
+    } catch {
+      clearTimeout(timer);
+      done(null);
+    }
+  });
+}
+
+export interface UsageEnvironmentScan {
+  id: string;
+  label: string;
+  scan: RawUsageScan | null;
+}
+
+/** Scans this machine and every enabled SSH environment in the window. */
+export async function scanUsageEnvironments(
+  days: number,
+  environments: readonly EnvironmentRecord[],
+): Promise<UsageEnvironmentScan[]> {
+  const remotes = environments.filter((env) => env.kind === "ssh" && env.enabled);
+  const [local, ...remote] = await Promise.all([
+    runUsageScan(days),
+    ...remotes.map((env) => runRemoteUsageScan(env, days)),
+  ]);
+  return [
+    { id: "local", label: "This machine (local scan)", scan: local },
+    ...remotes.map((env, index) => ({
+      id: env.id,
+      label: env.label,
+      scan: remote[index] ?? null,
+    })),
+  ];
+}
 
 export async function writeUsageBroker(dataDir: string): Promise<string> {
   const path = dataDir + "/usage-broker.py";
