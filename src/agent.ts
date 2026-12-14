@@ -14,6 +14,14 @@ import {
   REPLAY_PROVIDER,
   resolveReplayPermission,
 } from "./replay";
+import {
+  browserSidecarClient,
+  previewCodexMcpConfig,
+  previewMcpAcpEntry,
+  previewOpenCodeConfigContent,
+  writeBrowserPiExtension,
+  writeClaudePreviewMcpConfig,
+} from "./browserSidecar";
 
 // Real OpenCode wiring (Milestone 1 of docs/PLAN.md).
 //
@@ -2471,7 +2479,14 @@ async function ensurePiSession(
         : cwdRaw
     : undefined;
   const launchArgs = (opts.piLaunchArgs ?? "").trim();
-  const piScript = `${envPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}`;
+  const previewClient = opts.env ? null : browserSidecarClient();
+  const previewExtensionPath = previewClient
+    ? await writeBrowserPiExtension().catch(() => null)
+    : null;
+  const previewEnvPrefix = previewClient
+    ? `export T1CODE_BROWSER_URL=${q(previewClient.baseUrl)}; export T1CODE_BROWSER_TOKEN=${q(previewClient.token)}; export T1CODE_BROWSER_THREAD_ID=${q(threadKey)}; `
+    : "";
+  const piScript = `${envPrefix}${previewEnvPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}${previewExtensionPath ? ` --extension ${q(previewExtensionPath)}` : ""}`;
   const child = opts.env
     ? spawn(SSH_BINARY, sshRemoteCommandArgs(opts.env, piScript, cwdRaw || undefined), {
         stdin: "pipe",
@@ -2939,9 +2954,18 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
       !v2 && home
         ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
         : "";
-    const envExport = v2
-      ? `export OPENCODE_SERVER_PASSWORD=${q(servePassword)}`
-      : `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}`;
+    const previewClient = browserSidecarClient();
+    const previewContent = previewClient
+      ? await previewOpenCodeConfigContent(previewClient)
+      : null;
+    const previewExport = previewContent
+      ? `export OPENCODE_CONFIG_CONTENT=${q(previewContent)}; `
+      : "";
+    const envExport =
+      previewExport +
+      (v2
+        ? `export OPENCODE_SERVER_PASSWORD=${q(servePassword)}`
+        : `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}`);
     const serveScript =
       `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
       `echo $$ > ${q(pidFile)}; ` +
@@ -3574,9 +3598,16 @@ async function ensureAcpSession(
         ]
       : [];
   });
+  const previewClient = browserSidecarClient();
+  const previewEntry = previewClient
+    ? await previewMcpAcpEntry(previewClient, threadKey)
+    : null;
   const doNewSession = async (): Promise<unknown> => {
     try {
-      return await acpRequest(session, "session/new", { cwd, mcpServers: [] });
+      return await acpRequest(session, "session/new", {
+        cwd,
+        mcpServers: previewEntry ? [previewEntry] : [],
+      });
     } catch (e) {
       const code = (e as Error & { code?: unknown }).code;
       // -32000: authentication required → authenticate with the first
@@ -3588,7 +3619,10 @@ async function ensureAcpSession(
         const methodId = typeof method?.id === "string" ? method.id : null;
         if (methodId) {
           await acpRequest(session, "authenticate", { methodId });
-          return await acpRequest(session, "session/new", { cwd, mcpServers: [] });
+          return await acpRequest(session, "session/new", {
+          cwd,
+          mcpServers: previewEntry ? [previewEntry] : [],
+        });
         }
       }
       throw e;
@@ -4160,12 +4194,23 @@ async function ensureCodexSession(
   const cwd = expandWorkspaceCwd(opts.workspace);
   const model = opts.model?.modelID;
   const effort = opts.model?.effort;
+  const previewClient = browserSidecarClient();
+  const previewMcp = previewClient
+    ? await previewCodexMcpConfig(previewClient, threadKey)
+    : null;
   const thread = asRecord(
     await codexRequest(session, "thread/start", {
       ...(cwd ? { cwd } : {}),
       ...(model && model !== "default" ? { model } : {}),
-      ...(effort && effort !== "default"
-        ? { config: { model_reasoning_effort: effort } }
+      ...((effort && effort !== "default") || previewMcp
+        ? {
+            config: {
+              ...(effort && effort !== "default"
+                ? { model_reasoning_effort: effort }
+                : {}),
+              ...(previewMcp ?? {}),
+            },
+          }
         : {}),
       threadSource: "user",
     }),
@@ -4499,12 +4544,17 @@ async function ensureClaudeSession(
   const model = opts.model?.modelID;
   const effort = opts.model?.effort;
   const resumeId = claudeThreadSessions.get(threadKey) ?? null;
+  const previewClient = browserSidecarClient();
+  const previewMcpConfigPath = previewClient
+    ? await writeClaudePreviewMcpConfig(previewClient, threadKey)
+    : null;
   const spawnKey = [
     bin,
     claudePermissionModeFor(mode),
     model && model !== "default" ? model : "",
     effort && effort !== "default" ? effort : "",
     inst?.launchArgs ?? "",
+    previewMcpConfigPath ?? "",
   ].join("|");
   const existing = claudeSessions.get(threadKey);
   if (existing && !existing.dead && existing.spawnKey === spawnKey) return existing;
@@ -4526,6 +4576,7 @@ async function ensureClaudeSession(
     ...(model && model !== "default" ? ["--model", model] : []),
     ...(effort && effort !== "default" ? ["--effort", effort] : []),
     ...(resumeId ? ["--resume", resumeId] : []),
+    ...(previewMcpConfigPath ? ["--mcp-config", previewMcpConfigPath] : []),
     ...(mode === "full" ? ["--allow-dangerously-skip-permissions"] : []),
   ];
   const child = spawnStdioShell(bin, args, inst, opts.workspace, opts.env);

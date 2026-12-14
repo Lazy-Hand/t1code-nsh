@@ -114,6 +114,14 @@ import {
   openSeparateBrowserWindow,
   type BrowserMiniPlayerState,
 } from "./src/BrowserMiniPlayer";
+import {
+  browserSidecarClient,
+  decideReveal,
+  ensureBrowserSidecar,
+  sidecarEvents,
+  sidecarListTabs,
+  type SidecarTabSummary,
+} from "./src/browserSidecar";
 import { Sidebar } from "./src/Sidebar";
 import { Icon } from "./src/Icon";
 import {
@@ -1234,6 +1242,67 @@ function App() {
   };
   const browserSettings = signal<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
   const miniPlayer = signal<BrowserMiniPlayerState | null>(null);
+  const agentTabByThread = signal<Record<string, string>>({});
+  const pendingRevealByThread = signal<Record<string, string>>({});
+  const agentTabsByThread = signal<Record<string, SidecarTabSummary[]>>({});
+  let lastRevealSeq = 0;
+  let prevColumnOpenForAgent = false;
+  const tickAgentBrowser = async () => {
+    const client = browserSidecarClient();
+    if (!client) return;
+    const sel = selected().id;
+    const tabs = await sidecarListTabs(client, sel);
+    agentTabsByThread.set({ ...agentTabsByThread(), [sel]: tabs });
+    const events = await sidecarEvents(client, lastRevealSeq);
+    for (const ev of events) {
+      lastRevealSeq = Math.max(lastRevealSeq, ev.seq);
+      const threadId =
+        ev.threadId && threads().some((t) => t.id === ev.threadId) ? ev.threadId : sel;
+      const panelShows =
+        columnOpen() &&
+        surfaceTab() === "preview" &&
+        agentTabByThread()[threadId] === ev.tabId;
+      const decision = decideReveal({
+        autoShow: browserSettings().autoShowFloatingPreview,
+        force: false,
+        panelShowsTab: panelShows,
+        panelOpen: columnOpen(),
+      });
+      if (decision === "float") {
+        if (threadId === sel) {
+          miniPlayer.set({
+            url: "",
+            title: tabs.find((t) => t.tabId === ev.tabId)?.title ?? "",
+            zoom: 1,
+            tabId: ev.tabId,
+          });
+        } else {
+          pendingRevealByThread.set({ ...pendingRevealByThread(), [threadId]: ev.tabId });
+        }
+      } else if (decision === "focus-panel") {
+        agentTabByThread.set({ ...agentTabByThread(), [threadId]: ev.tabId });
+        if (threadId === sel) openRightTab("preview");
+      }
+    }
+    const pending = pendingRevealByThread()[sel];
+    if (pending && browserSettings().autoShowFloatingPreview && !miniPlayer()) {
+      miniPlayer.set({ url: "", title: "", zoom: 1, tabId: pending });
+      const next = { ...pendingRevealByThread() };
+      delete next[sel];
+      pendingRevealByThread.set(next);
+    }
+    if (
+      prevColumnOpenForAgent &&
+      !columnOpen() &&
+      browserSettings().autoShowFloatingPreview &&
+      agentTabByThread()[sel] &&
+      !miniPlayer()
+    ) {
+      miniPlayer.set({ url: "", title: "", zoom: 1, tabId: agentTabByThread()[sel] });
+    }
+    prevColumnOpenForAgent = columnOpen();
+  };
+  setInterval(() => void tickAgentBrowser(), 2500);
   const updateBrowserSettings = (patch: Partial<BrowserSettings>) => {
     const next = { ...browserSettings(), ...patch };
     browserSettings.set(next);
@@ -1893,6 +1962,9 @@ function App() {
     peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
     browserSettings.set(await loadBrowserSettings());
+    if (browserSettings().agentBrowserAccess) {
+      void ensureBrowserSidecar();
+    }
     tickScheduledTasks();
     try {
       const rawCollapsed = await Storage.getItem(
@@ -4176,6 +4248,15 @@ function App() {
                 miniPlayer.set(payload);
                 setColumnOpen(false);
               }}
+              sidecarClient={browserSidecarClient()}
+              agentTabId={agentTabByThread()[selected().id] ?? null}
+              agentTabs={agentTabsByThread()[selected().id] ?? []}
+              onSelectAgentTab={(id) => {
+                const cur = { ...agentTabByThread() };
+                if (id) cur[selected().id] = id;
+                else delete cur[selected().id];
+                agentTabByThread.set(cur);
+              }}
               onPopoutBrowserWindow={(payload) => {
                 openSeparateBrowserWindow({
                   ...payload,
@@ -4246,6 +4327,7 @@ function App() {
       {miniPlayer() ? (
         <BrowserMiniPlayer
           state={miniPlayer()!}
+          client={browserSidecarClient()}
           cwd={
             selected().workspacePath ??
             (selected().projectId
@@ -4253,7 +4335,13 @@ function App() {
               : "")
           }
           searchTemplate={browserSearchTemplate(browserSettings())}
-          onDockToPanel={() => {
+          onDockToPanel={(state) => {
+            if (state.tabId) {
+              agentTabByThread.set({
+                ...agentTabByThread(),
+                [selected().id]: state.tabId,
+              });
+            }
             miniPlayer.set(null);
             openRightTab("preview");
           }}

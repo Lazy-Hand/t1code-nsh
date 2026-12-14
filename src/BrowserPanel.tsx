@@ -17,6 +17,13 @@ import { Icon } from "./Icon";
 import { t } from "./i18n";
 import { probeLocalServers } from "./agent";
 import type { EnvironmentRecord } from "./persistence";
+import { AgentBrowserFrame } from "./BrowserMiniPlayer";
+import {
+  agentStatusByTab,
+  sidecarCloseTab,
+  type BrowserSidecarClient,
+  type SidecarTabSummary,
+} from "./browserSidecar";
 
 // Preview browser for the right panel & pop-out window (original
 // PreviewPanel / PreviewChromeRow / PreviewFindBar / PreviewMoreMenu /
@@ -300,6 +307,10 @@ export function BrowserPanel(props: {
   onOpenMiniPlayer?: (payload: { url: string; title: string; zoom: number }) => void;
   onPopoutWindow?: (payload: { url: string; title: string; zoom: number }) => void;
   onElementPicked?: (summary: string) => void;
+  agentTabId?: string | null;
+  agentTabs?: SidecarTabSummary[];
+  sidecarClient?: BrowserSidecarClient | null;
+  onSelectAgentTab?: (tabId: string | null) => void;
 }) {
   const tabs = signal<BrowserTab[]>(
     props.initialUrl
@@ -768,6 +779,21 @@ export function BrowserPanel(props: {
             <Icon name="picture-in-picture-2" size={14} />
           </Button>
         ) : null}
+        {props.sidecarClient ? (
+          <Button
+            testID="agent-browser-toggle"
+            class={chromeBtn + (props.agentTabId ? " bg-accent" : "")}
+            accessibilityLabel={t("Agent browser")}
+            tooltip={t("Agent browser")}
+            disabled={!(props.agentTabs && props.agentTabs.length)}
+            onPress={() => {
+              if (props.agentTabId) props.onSelectAgentTab?.(null);
+              else props.onSelectAgentTab?.(props.agentTabs?.[0]?.tabId ?? null);
+            }}
+          >
+            <Icon name="bot" size={14} />
+          </Button>
+        ) : null}
         {/* PreviewMoreMenu */}
         <Menu
           trigger={
@@ -990,7 +1016,27 @@ export function BrowserPanel(props: {
         </View>
       ) : null}
 
-      {activeTab().url ? (
+      {props.agentTabId && props.sidecarClient ? (
+        <View class="flex-1 min-h-0 flex-col">
+          <View class="flex-row items-center gap-2 px-2 py-1 border-b border-border/60">
+            <Icon name="bot" size={13} />
+            <Text class="flex-1 text-xs text-foreground" style={{ numberOfLines: 1 }}>
+              {agentStatusByTab()[props.agentTabId]?.url ?? props.agentTabId}
+            </Text>
+            <Button
+              class={chromeBtn}
+              accessibilityLabel={t("Close tab")}
+              onPress={() => {
+                void sidecarCloseTab(props.sidecarClient!, props.agentTabId!);
+                props.onSelectAgentTab?.(null);
+              }}
+            >
+              <Icon name="x" size={12} />
+            </Button>
+          </View>
+          <AgentBrowserFrame client={props.sidecarClient} tabId={props.agentTabId} />
+        </View>
+      ) : activeTab().url ? (
         <View class="flex-1 min-h-0" style={{ position: "relative" }}>
           {isFixedViewport() ? (
             <Scroll class="flex-1 bg-muted/30">

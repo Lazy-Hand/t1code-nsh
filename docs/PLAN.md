@@ -4084,3 +4084,65 @@ M31 原生能力审计（Wave H）：
   TS 不可导入，应用零引用。方法论偏差：多数既往轮次 PLAN 未逐条引
   NSH 文档页（当时直接使用原生组件），后续轮次按 AGENTS.md 先查文档
   再自研并在 PLAN 引用。本轮无代码变更。
+
+Agent 操作内置浏览器（sidecar 子集，续 M23）：
+  对照原版 apps/server/src/preview/ServerBrowser.ts（Playwright 服务端
+  浏览器+screencast）、apps/server/src/mcp/toolkits/preview/
+  （preview_status/open/dialog/navigate/resize/set_appearance/
+  snapshot/act/evaluate/wait_for/recording_start/stop 共 12 工具）、
+  packages/provider-core orchestrationInstructions（preview 优先
+  规则）、apps/web/src/components/preview/agentOpenedPreviews.ts
+  （revealServerTabs/followPreviewSessions/floatPanelSurfaceOnClose
+  的浮窗决策）、previewMiniPlayerStore 与 ThreadPreviewMiniPlayer
+  （同 surface 平移、拖拽缩放、设备来源）。NSH 落地（开发态，不含分发/
+  签名）：新增 Rust sidecar crate ext/browser-server
+  （t1code-browser-server，chromiumoxide 0.7/CDP，系统 Chrome 发现：
+  CHROME_PATH /Applications 下 Chrome/Chromium/Edge/Brave/Arc / PATH；
+  回环 HTTP API：health、tabs 列表/打开/导航/关闭、snapshot（DOM 序
+  列化+CSS locator，400 上限）、act（click/type/fill/hover/press/
+  select，ref 或 selector 或坐标）、evaluate（awaitPromise+byValue）、
+  wait（谓词轮询）、resize（freeform/preset/fill 经 Emulation）、
+  screenshot（CDP PNG）、dialog（JavascriptDialogOpening 监听 +
+  HandleJavaScriptDialog 应答）、recording（screencast 帧落盘
+  index.json）、frame 长轮询（seq/width/height）、events reveal 流；
+  token 头鉴权，PORT 行输出实际端口）。src/browserSidecar.ts 客户端：
+  二进制发现（dataDir 副本优先、仓库 release 路径经 cp 落盘）、登录
+  shell spawn（token/dataDir 经 env）、运行时 MCP 注入（零用户配置文件写入，对齐原版 adapter 的 SDK/config/env 注入方式）：stdio python 脚本 browser-mcp.py（标准库 JSON-RPC MCP 服务端，12 工具转发 HTTP）写进 dataDir；Claude 会话 spawn 加 --mcp-config <dataDir 临时文件>（per-thread env 含 threadId）；Codex thread/start 配置覆盖 mcp_servers.t3-code-preview；ACP session/new mcpServers 数组；OpenCode serve env OPENCODE_CONFIG_CONTENT。agentBrowserAccess 门控。UI：AgentBrowserFrame 帧视图（90ms
+  帧轮询、Image contain、measure 坐标映射点击、文本 delta 与
+  Enter/Escape/Tab/Backspace 转发、dialog 横幅应答）供面板与浮窗共用
+  同一 sidecar 会话；BrowserPanel 新增 Agent browser 模式切换与 agent
+  tab 头（URL/关闭）；浮窗 state 增加 tabId sidecar 模式，dock 回面板
+  选同一 tab；App 2.5s 轮询 events：decideReveal 按 revealServerTabs
+  规则浮窗/聚焦面板（threadId 为 default 时归属当前选中线程），
+  pending reveal 切线程时补浮，关面板（autoShowFloatingPreview 开）转
+  浮窗，均只作用于已打开的 agent tab。浏览器设置页尾注文案同步更新。
+  偏差：帧流走 HTTP 长轮询而非 WS 串流（能力面未新增 ws 授权）；snapshot
+  为 DOM 快照非 AX 树；无 Chromium 内嵌与签名公证（系统 Chrome 发现，
+  按要求跳过发布路径）；MCP 运行时注入覆盖 Claude/Codex/ACP/OpenCode/Pi 五面（Pi 经 --extension 扩展直连 sidecar HTTP），threadId 靠工具参数/env（原版为网关上下文注入）；录制仅帧序列
+  无 webm 合成；浮窗无自由缩放与设备来源；对话框在自动应答前状态靠
+  2s 轮询感知。已验证：cargo release 构建通过；curl+MCP stdio 双通道
+  冒烟（open/snapshot/act 点击跳转 iana.org/status/frame JPEG 1280x657
+  截图人眼核对）；nsh check 干净；新增纯函数测试（reveal 决策表、路径
+  候选、帧 URL、MCP 脚本工具面）与降级 UI 测试（无 sidecar 时面板无
+  Agent browser 入口）；既有浏览器/画廊套件回归绿。
+
+Pi 扩展注入补齐（续 agent browser sidecar）：
+  对照原版 packages/provider-pi/src/server/mcpExtensionSource.ts
+  （PI_T3_MCP_EXTENSION_SOURCE 扩展源码、materializePiT3McpExtension
+  落盘、adapter spawn --extension <path> + T3_MCP_* env，扩展内注册
+  mcp__t3-code__ 前缀工具并桥连 McpHttpServer）：NSH 落地同形态子集
+  ——src/browserSidecar.ts 新增 BROWSER_PI_EXTENSION_SOURCE（零导入
+  扩展源码：top-level env consts + fetch 直连 sidecar HTTP 的 12 个
+  preview_* 工具 registerTool 注册）与 writeBrowserPiExtension（写
+  dataDir/browser-server/pi-preview-extension.ts）；agent.ts
+  ensurePiSession 在本地 spawn（非 SSH remote）时注入
+  --extension <path> 与 T1CODE_BROWSER_URL/TOKEN/THREAD_ID env 前缀
+  （threadKey 即 threadId 绑定），已存在的 Pi 会话不重启（切换开关后
+  新会话生效）。工具名为裸 preview_*（无原版 mcp__t3-code__ 前缀与
+  alias/延期曝光逻辑），工具实现直连 sidecar HTTP 而非进程内 MCP
+  客户端桥接，记偏差。另修 sidecar PORT 行输出缓冲：println 后显式
+  flush（管道模式下行缓冲会延迟端口行到达 App）。已验证：真机 E2E
+  （本机 Pi 1.10.0 + 系统 Chrome）：模型自主调用 preview_open 打开
+  example.com 并 preview_snapshot 拿到节点（ref e0 Learn more），
+  两次 tool_execution_end 均 isError=false；nsh check 干净；既有
+  sidecar 纯函数测试扩展覆盖扩展源码工具面后回归。

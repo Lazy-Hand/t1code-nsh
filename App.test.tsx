@@ -5875,6 +5875,51 @@ test("icon set covers the original lucide names incl. refresh-cw", async () => {
   }
 });
 
+test("browser sidecar helpers: reveal decision, candidates, MCP script surface", async () => {
+  const S = await import("./src/browserSidecar");
+  const base = { autoShow: true, force: false, panelShowsTab: false, panelOpen: false };
+  expect(S.decideReveal(base)).toBe("float");
+  expect(S.decideReveal({ ...base, panelShowsTab: true, panelOpen: true })).toBe("none");
+  expect(S.decideReveal({ ...base, force: true, panelShowsTab: true, panelOpen: true })).toBe(
+    "focus-panel",
+  );
+  expect(S.decideReveal({ ...base, autoShow: false })).toBe("none");
+  expect(S.decideReveal({ ...base, autoShow: false, force: true })).toBe("float");
+  expect(S.decideReveal({ ...base, panelShowsTab: true, panelOpen: false })).toBe("float");
+  expect(S.sidecarBaseUrl(8791)).toBe("http://127.0.0.1:8791");
+  expect(S.frameDataUrl("QUJD")).toBe("data:image/jpeg;base64,QUJD");
+  const candidates = S.sidecarBinaryCandidates("/Users/test", "/data/app");
+  expect(candidates[0]).toBe("/data/app/browser-server/t1code-browser-server");
+  expect(candidates[1]).toContain("ext/browser-server/target/release/t1code-browser-server");
+  const toolNames = [
+    "preview_status",
+    "preview_open",
+    "preview_navigate",
+    "preview_snapshot",
+    "preview_act",
+    "preview_evaluate",
+    "preview_wait_for",
+    "preview_resize",
+    "preview_set_appearance",
+    "preview_dialog",
+    "preview_recording_start",
+    "preview_recording_stop",
+  ];
+  for (const name of toolNames) {
+    expect(S.BROWSER_MCP_SCRIPT).toContain(name);
+    expect(S.BROWSER_PI_EXTENSION_SOURCE).toContain(name);
+  }
+  expect(S.BROWSER_PI_EXTENSION_SOURCE).toContain("registerTool");
+});
+
+test("browser panel hides agent toggle when sidecar is unavailable", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("No preview yet")));
+  expect(app.texts().includes("Agent browser")).toBe(false);
+});
+
 test("sidebar row layout editor moves branch into the bottom line", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");

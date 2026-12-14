@@ -5906,3 +5906,21 @@ _version: 2
 "Archive thread \"%{title}\"?":
   en: "Archive thread \"%{title}\"?"
   zh: "归档线程“%{title}”？"
+"Loading agent browser...":
+  en: "Loading agent browser..."
+  zh: "正在加载智能体浏览器..."
+"Type to send keys to the agent browser":
+  en: "Type to send keys to the agent browser"
+  zh: "输入以向智能体浏览器发送按键"
+"Agent browser keys":
+  en: "Agent browser keys"
+  zh: "智能体浏览器按键"
+"Agent browser":
+  en: "Agent browser"
+  zh: "智能体浏览器"
+"OK":
+  en: "OK"
+  zh: "确定"
+"Agent access drives the sidecar browser (Rust + system Chrome in dev builds); link target, viewport, appearance, and recording preferences are stored for now. Zoom, homepage, tab restore, and search apply in the browser panel.":
+  en: "Agent access drives the sidecar browser (Rust + system Chrome in dev builds); link target, viewport, appearance, and recording preferences are stored for now. Zoom, homepage, tab restore, and search apply in the browser panel."
+  zh: "智能体访问通过 sidecar 浏览器驱动（开发构建使用 Rust + 系统 Chrome）；链接目标、视口、外观和录制偏好目前仅存储。缩放、主页、标签恢复和搜索在浏览器面板中生效。"

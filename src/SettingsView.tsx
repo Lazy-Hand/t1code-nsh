@@ -6054,7 +6054,7 @@ const renderBrowserSettings = () => {
       </View>
       <Text class="text-xs text-muted-foreground">
         {t(
-          "Agent access, link target, floating preview, viewport, appearance, and recording preferences are stored for now — NSH has no agent browser-drive or recording surface yet. Zoom, homepage, tab restore, and search apply in the browser panel.",
+          "Agent access drives the sidecar browser (Rust + system Chrome in dev builds); link target, viewport, appearance, and recording preferences are stored for now. Zoom, homepage, tab restore, and search apply in the browser panel.",
         )}
       </Text>
     </View>

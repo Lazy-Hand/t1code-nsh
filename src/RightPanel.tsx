@@ -919,6 +919,10 @@ export function RightColumn(props: {
     | { kind: "sized"; width: number; height: number; presetId?: string };
   requestedPreview?: { seq: number; url: string } | null;
   onOpenBrowserMiniPlayer?: (payload: { url: string; title: string; zoom: number }) => void;
+  sidecarClient?: import("./browserSidecar").BrowserSidecarClient | null;
+  agentTabId?: string | null;
+  agentTabs?: import("./browserSidecar").SidecarTabSummary[];
+  onSelectAgentTab?: (tabId: string | null) => void;
   onPopoutBrowserWindow?: (payload: { url: string; title: string; zoom: number }) => void;
   diffColorScheme: string;
   onSelectFile?: (relPath: string) => void;
@@ -1375,6 +1379,10 @@ export function RightColumn(props: {
             defaultViewport={props.browserDefaultViewport}
             requestedPreview={props.requestedPreview}
             onOpenMiniPlayer={props.onOpenBrowserMiniPlayer}
+            sidecarClient={props.sidecarClient}
+            agentTabId={props.agentTabId}
+            agentTabs={props.agentTabs}
+            onSelectAgentTab={props.onSelectAgentTab}
             onPopoutWindow={props.onPopoutBrowserWindow}
           />
         </View>
