@@ -2600,17 +2600,22 @@ test("terminal split panes resize from the divider", async () => {
   await app.waitUntil(() => app.texts().includes("Resize terminal pane") === false);
   await app.press("label:Split Terminal Horizontally");
   await app.waitUntil(() => app.layout("label:Resize terminal pane") !== null);
+  // Let the split settle so the divider is where the drag lands.
+  await new Promise((r) => setTimeout(r, 300));
   const first = () => app.layout("id:terminal-pane >> nth=0")?.width ?? 0;
   const before = first();
   expect(before).toBeGreaterThan(0);
   await app.drag("label:Resize terminal pane", { x: 90, y: 0 });
   await app.waitUntil(() => first() > before + 4);
-  // The split keeps the dragged fractions (stored with the pane state).
+  // The split keeps the dragged fractions (stored in the active group).
   await app.waitUntil(() => {
     const raw = app.storage()["t1code-nsh.terminal-panes.v1"] ?? "";
-    const panes = JSON.parse(raw) as Record<string, { sizes?: number[] }>;
-    const state = Object.values(panes)[0];
-    return Boolean(state?.sizes && state.sizes[0] !== state.sizes[1]);
+    const panes = JSON.parse(raw) as Record<
+      string,
+      { groups?: { sizes?: number[] }[] }
+    >;
+    const group = Object.values(panes)[0]?.groups?.[0];
+    return Boolean(group?.sizes && group.sizes[0] !== group.sizes[1]);
   });
 });
 
