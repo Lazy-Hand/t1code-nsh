@@ -2247,11 +2247,18 @@ export async function reviewPullRequest(
   return out !== null;
 }
 
+/** Merge on the host with the chosen method (original MergeMethod
+ * labels: Merge / Squash and merge / Rebase and merge). */
 export async function mergePullRequest(
-  repo: string, number: number, env: GhEnvInput | null = null, cwdPath?: string,
+  repo: string,
+  number: number,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+  method: "merge" | "squash" | "rebase" = "merge",
 ): Promise<boolean> {
+  const flag = method === "squash" ? "--squash" : method === "rebase" ? "--rebase" : "--merge";
   const out = await ghRun(
-    "pr merge " + String(number) + " --repo " + shellQuote(repo) + " --merge",
+    "pr merge " + String(number) + " --repo " + shellQuote(repo) + " " + flag,
     env, cwdPath, 60000,
   );
   return out !== null;

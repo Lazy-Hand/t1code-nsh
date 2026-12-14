@@ -4507,3 +4507,13 @@ Diff 截断后的"加载完整差异"（2026-12-14）：
   空状态走 List 的 empty 槽（"No archived threads" 原文案）。
   验证：新增测试 archived page is a virtualized list with an empty state；
   既有 archive/restore 套件回归绿。
+
+PR 合并方式菜单（2026-12-14）：
+  原版合并不是单一按钮：PullRequestActionsMenu 用 MergeMethod 选择（
+  pullRequestDetail.logic.ts 的 PULL_REQUEST_MERGE_METHOD_LABELS：Merge /
+  Squash and merge / Rebase and merge / Fast-forward merge，最后一项 gh 无对应
+  命令故不提供）。NSH 的 Merge 按钮改为菜单，三个方法分别跑
+  gh pr merge --merge/--squash/--rebase（agent.ts mergePullRequest 增 method 参数），
+  忙碌/已关闭/草稿态用半透明 + pointerEvents none 禁用触发。自动合并
+  （enable-auto-merge）与合并前确认弹层仍无（NSH 无 auto-merge 面），记偏差。
+  验证：既有 PR/Issues 降级套件回归绿；nsh check 干净。

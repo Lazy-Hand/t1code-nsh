@@ -951,7 +951,10 @@ export function PullRequestsPage(props: {
     }
   };
 
-  const runAction = async (kind: "approve" | "request-changes" | "merge") => {
+  const runAction = async (
+    kind: "approve" | "request-changes" | "merge",
+    mergeMethod: "merge" | "squash" | "rebase" = "merge",
+  ) => {
     const item = selected();
     if (!item || actionBusy()) return;
     actionBusy.set(true);
@@ -960,7 +963,7 @@ export function PullRequestsPage(props: {
     const cwd = props.projects.find((p) => p.id === item.projectId)?.path;
     const ok =
       kind === "merge"
-        ? await mergePullRequest(item.repository, item.number, env, cwd)
+        ? await mergePullRequest(item.repository, item.number, env, cwd, mergeMethod)
         : await reviewPullRequest(item.repository, item.number, kind, kind === "request-changes" ? commentDraft() : "", env, cwd);
     actionBusy.set(false);
     actionNote.set(
@@ -1256,14 +1259,46 @@ export function PullRequestsPage(props: {
               <Icon name="user-round-x" size={14} />
               <Text class="text-sm text-foreground">{t("Request changes")}</Text>
             </Button>
-            <Button
-              class="h-8 px-3 items-center justify-center rounded-md bg-primary"
-              accessibilityLabel={t("Merge")}
-              disabled={actionBusy() || d.state !== "open" || d.isDraft}
-              onPress={() => void runAction("merge")}
+            {/* Original merge goes through a merge-method menu. */}
+            <Menu
+              trigger={
+                <View
+                  class={
+                    "h-8 px-3 flex-row items-center gap-1.5 rounded-md bg-primary" +
+                    (actionBusy() || d.state !== "open" || d.isDraft ? " opacity-50" : "")
+                  }
+                  style={
+                    actionBusy() || d.state !== "open" || d.isDraft
+                      ? { pointerEvents: "none" }
+                      : undefined
+                  }
+                  accessibilityLabel={t("Merge")}
+                >
+                  <Text class="text-sm font-medium text-primary-foreground">{t("Merge")}</Text>
+                  <Icon name="chevron-down" size={13} color={token("primary-foreground")} />
+                </View>
+              }
+              popupClass="min-w-52 rounded-lg bg-popover border border-border p-1 shadow-lg"
             >
-              <Text class="text-sm font-medium text-primary-foreground">{t("Merge")}</Text>
-            </Button>
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                onSelect={() => void runAction("merge", "merge")}
+              >
+                <Text>{t("Merge")}</Text>
+              </MenuItem>
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                onSelect={() => void runAction("merge", "squash")}
+              >
+                <Text>{t("Squash and merge")}</Text>
+              </MenuItem>
+              <MenuItem
+                class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+                onSelect={() => void runAction("merge", "rebase")}
+              >
+                <Text>{t("Rebase and merge")}</Text>
+              </MenuItem>
+            </Menu>
           </View>
           {actionNote() ? <Text class="text-xs text-muted-foreground">{actionNote()}</Text> : null}
           <DetailSection title={t("Description")}>
