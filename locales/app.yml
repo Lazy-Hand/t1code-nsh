@@ -7118,3 +7118,9 @@ _version: 2
 "Auto-merge is on (%{method}).":
   en: "Auto-merge is on (%{method})."
   zh: "自动合并已开启（%{method}）。"
+"via %{launcher}":
+  en: "via %{launcher}"
+  zh: "经 %{launcher} 转发"
+"Install location":
+  en: "Install location"
+  zh: "安装位置"

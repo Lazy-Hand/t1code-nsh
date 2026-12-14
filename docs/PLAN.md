@@ -4808,3 +4808,18 @@ PR 自动合并（2026-12-14，P1-f）：
   无权限预检提示；headless 无 gh，菜单/动作仅桌面可验证（命令构造与解析有测试）。
   验证：新增 auto-merge 测试（--auto/--disable-auto 命令文本、autoMergeRequest
   三种方式与空值解析）。
+
+探针 realpath/shim（2026-12-14，P1-e）：
+  原版 localBinaryProbe.isLauncherExecutable 把 mise/volta-shim/aqua-proxy 与
+  #! 包装脚本识别为 launcher，并用 realExecutablePath 做缓存指纹。NSH 之前只用发现
+  到的路径直接探测。本轮：agent.ts 增 binaryShimName（basename → mise/volta/aqua，
+  纯函数）与 resolveBinaryRealPath（zsh 的 ${1:A} 解析软链，4s），probeBinary 在成功
+  路径后记录 realPath（与 path 不同才存）并按真实路径 basename 判定 shim；
+  ProviderProbe/CachedProviderProbe 增 realPath/shim 并可持久化（parseProviderProbes
+  校验）；Provider 版本行在检测到 launcher 时追加"经 X 转发"，并新增
+  Installation location 行显示真实路径。
+  偏差（记于此）：未读取文件头识别 #! 包装脚本（需 fs 读 home 下的二进制，capability
+  未授权）；未做 mise ls/which 归属验证与 brew 前缀确认；未按 size/mtime 指纹做探测
+  缓存（仍按时间缓存）；真实探测在 headless 不可验证（纯函数与持久化有测试）。
+  验证：新增 provider probes 测试（shim 名识别、mise shim 自身不算 launcher、缓存
+  解析 realPath/shim 与非法值归零）。

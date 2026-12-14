@@ -9099,9 +9099,11 @@ const renderAccess = () => {
                 description={
                   opencodeProbe
                     ? opencodeProbe.path
-                      ? opencodeProbe.version
-                        ? "v" + opencodeProbe.version
-                        : ""
+                      ? (opencodeProbe.version ? "v" + opencodeProbe.version : "") +
+                        (opencodeProbe.shim
+                          ? " · " +
+                            t("via %{launcher}", { launcher: opencodeProbe.shim })
+                          : "")
                       : t("Not installed")
                     : t("Checking\u2026")
                 }
@@ -9117,6 +9119,12 @@ const renderAccess = () => {
                   <Text class="text-sm text-foreground">{t("Refresh")}</Text>
                 </Button>
               </SettingRow>
+              {opencodeProbe?.realPath ? (
+                <SettingRow
+                  label={t("Install location")}
+                  description={opencodeProbe.realPath}
+                />
+              ) : null}
               <SettingRow
                 label={t("Network access")}
                 description={t(

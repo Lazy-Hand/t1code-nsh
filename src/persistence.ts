@@ -2331,6 +2331,10 @@ export interface CachedProviderProbe {
   email?: string | null;
   /** Latest published version when the 4-driver advisory lookup ran. */
   latestVersion?: string | null;
+  /** Target behind a shim or symlink (probe.realPath). */
+  realPath?: string | null;
+  /** Launcher forwarding the binary (mise/volta/aqua). */
+  shim?: "mise" | "volta" | "aqua" | null;
   at: number;
 }
 
@@ -2432,6 +2436,9 @@ export function parseProviderProbes(raw: string | null): Record<string, CachedPr
         authDetail: typeof r.authDetail === "string" ? r.authDetail : null,
         email: typeof r.email === "string" ? r.email : null,
         latestVersion: typeof r.latestVersion === "string" ? r.latestVersion : null,
+        realPath: typeof r.realPath === "string" ? r.realPath : null,
+        shim:
+          r.shim === "mise" || r.shim === "volta" || r.shim === "aqua" ? r.shim : null,
         at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
       };
     }

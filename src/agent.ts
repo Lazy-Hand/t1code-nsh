@@ -290,6 +290,30 @@ export interface ProviderProbe {
   email?: string | null;
   /** Latest published version (opencode/pi/fx/muse only, as original). */
   latestVersion?: string | null;
+  /** Target behind a shim or symlink (original realExecutablePath). */
+  realPath?: string | null;
+  /** Launcher forwarding the binary (original isLauncherExecutable). */
+  shim?: "mise" | "volta" | "aqua" | null;
+}
+
+/** Pure: the launcher shim a path names (mise/volta/aqua), if any. */
+export function binaryShimName(path: string): "mise" | "volta" | "aqua" | null {
+  const base = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  if (base === "mise") return "mise";
+  if (base === "volta-shim" || base === "volta") return "volta";
+  if (base === "aqua-proxy" || base === "aqua") return "aqua";
+  return null;
+}
+
+/** Resolve a path through symlinks with zsh's :A modifier. */
+async function resolveBinaryRealPath(path: string): Promise<string | null> {
+  const out = await runQuiet(
+    "/bin/zsh",
+    ["-c", "print -r -- ${1:A}", "zsh", path],
+    4000,
+  );
+  const real = (out ?? "").trim();
+  return real.startsWith("/") ? real : null;
 }
 
 const KIND_BINS: Record<string, string> = {
@@ -503,6 +527,12 @@ export async function probeProviderBinary(
   }
   if (!path) return probe;
   probe.path = path;
+  // Shims (mise/volta/aqua) and symlinked installs point elsewhere; keep
+  // the real target for the provider row and diagnostics. A mise shim is
+  // named after the tool, so the launcher is recognized on the target.
+  const real = await resolveBinaryRealPath(path);
+  probe.realPath = real && real !== path ? real : null;
+  probe.shim = binaryShimName(probe.realPath ?? path);
   const envPrefix = env
     .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
     .map((e) => `export ${e.name}=${q(e.value)}; `)

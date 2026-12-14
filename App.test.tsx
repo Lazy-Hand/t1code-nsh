@@ -7076,6 +7076,40 @@ test("github graphql pages parse nodes and cursors", async () => {
   expect(A.parseGhGraphqlPrPage({}, ctx)).toEqual({ items: [], endCursor: null, hasNextPage: false });
 });
 
+test("provider probes: shim detection and the persisted real path", async () => {
+  const A = await import("./src/agent");
+  const P = await import("./src/persistence");
+  // A mise shim is named after the tool; the launcher shows through the target.
+  expect(A.binaryShimName("/Users/x/.local/share/mise/shims/opencode")).toBe(null);
+  expect(A.binaryShimName("/opt/homebrew/bin/mise")).toBe("mise");
+  expect(A.binaryShimName("/Users/x/.volta/bin/volta-shim")).toBe("volta");
+  expect(A.binaryShimName("/Users/x/.aqua/bin/aqua-proxy")).toBe("aqua");
+  expect(A.binaryShimName("/opt/homebrew/bin/opencode")).toBe(null);
+  expect(A.binaryShimName("")).toBe(null);
+  const parsed = P.parseProviderProbes(
+    JSON.stringify({
+      opencode: {
+        path: "/Users/x/.local/share/mise/shims/opencode",
+        version: "1.2.3",
+        authenticated: true,
+        authDetail: null,
+        realPath: "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode",
+        shim: "mise",
+        at: 5,
+      },
+    }),
+  );
+  expect(parsed.opencode?.shim).toBe("mise");
+  expect(parsed.opencode?.realPath).toBe(
+    "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode",
+  );
+  const junk = P.parseProviderProbes(
+    JSON.stringify({ opencode: { shim: "nope", realPath: 4 } }),
+  );
+  expect(junk.opencode?.shim).toBe(null);
+  expect(junk.opencode?.realPath).toBe(null);
+});
+
 test("auto-merge: gh command and autoMergeRequest parsing", async () => {
   const A = await import("./src/agent");
   expect(A.autoMergeCommand("owner/repo", 12, true)).toBe(
