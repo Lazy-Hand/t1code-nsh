@@ -208,6 +208,7 @@ import {
   type SettingsSearchItem,
 } from "./settingsSearch";
 import { SETTINGS_SEARCH_ITEMS as PORTED_SETTINGS_SEARCH_ITEMS } from "./settingsSearchData";
+import { KEYBINDING_SEARCH_ITEMS } from "./keybindingSearchData";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
@@ -2393,6 +2394,7 @@ export function SettingsView(props: {
   );
   const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     ...PORTED_SETTINGS_SEARCH_ITEMS,
+    ...KEYBINDING_SEARCH_ITEMS,
     ...NSH_ONLY_SETTINGS_SEARCH_ITEMS.filter(
       (item) => !portedSearchKeys.has(item.section + "|" + normalizeSearchText(item.title)),
     ),

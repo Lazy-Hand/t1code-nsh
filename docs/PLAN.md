@@ -4423,3 +4423,13 @@ P0 小项批次（2026-12-14，承接偏差清零轮）：
   设置页自定义模型本就未按 hidden 过滤（无需改）。仍在 P1：归档页 List 虚拟化、Mixed 三态可点选择器、
   项目默认 workspace 的 inherit 空值（数据模型改动）。
   验证：nsh check 干净；新增命令面板主题/配色与 mod+shift+m 测试；全量见提交记录。
+
+快捷键进搜索索引（2026-12-14，接 P0 批次）：
+  原版 settingsSearch.ts 的 KEYBINDING_SEARCH_ITEMS 把 STATIC_KEYBINDING_COMMANDS 的
+  标签与 DEFAULT_KEYBINDINGS 的默认按键做成搜索项（secondary，排在普通设置之后）。
+  NSH 只索引本应用真正绑定的命令，故从设置页快捷键表生成
+  src/keybindingSearchData.ts（30 条：Navigation/Threads/Composer/Terminal/Preview/Usage
+  各行的标签 + keymap 键名），并入 SETTINGS_SEARCH_INDEX；搜索 "mod+b" 命中
+  Sidebar: Toggle，回车落到 Keybindings 页。未绑定项（终端聚焦类、F6 等）不入索引，
+  避免搜到无法使用的命令（与 M30 偏差清单一致）。
+  验证：纯函数与 UI 测试（settings search finds keybinding commands by their keys）。

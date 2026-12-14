@@ -52,7 +52,9 @@ nsh test App.test.tsx + macOS 截图抽查（截图只做最终健全性检查�
 - [x] M02 设置外壳：导航分组间距与隐含组（Preferences/More）、搜索替换导航+结果行（图标/双行/高亮）+键盘↑↓EnterEsc+/聚焦、清除按钮、Esc 关闭模态、关闭按钮 Close (Esc) 提示已对齐（见 PLAN）。余项：搜索索引已按原版静态表移植 182 项（src/settingsSearchData.ts）并按原版
 searchSettings 排序（token 全含 + titleMatchRank + secondary 优先），结果悬停置
 当前项、↑↓ 滚动入视野、选中结果揭示目标行（reveal + 1.6s 高亮 + Advanced 自动
-展开），Tools/Secrets 搜索侧按能力过滤；余：Tools/Secrets 导航门控（原版按服务端
+展开），快捷键命令也入索引（按标签与默认按键搜索，secondary 排后，出处
+KEYBINDING_SEARCH_ITEMS；src/keybindingSearchData.ts 由设置页表格生成，只含本应用
+真正绑定的命令），Tools/Secrets 搜索侧按能力过滤；余：Tools/Secrets 导航门控（原版按服务端
 特性开关隐藏，NSH 无服务端配置面，隐藏会使唯一管理入口不可达，记偏差）、
 T3 Connect 页脚。
 - [x] M10 常规组：General（确认行无障碍标签、Quit shortcut、Show usage consumed 新增）、Chat（mod 修饰键标签按平台）、Diffs（分区标题、逐行重置、Pull requests 区新增）、Appearance（核对无缺行；Colors & themes 原版为 hideTitle 与 NSH 一致）已对齐（见 PLAN）。余项：quit/usage/proactive/PR-links 为存储型设置无运行时消费者；自定义主题编辑器/ artwork 说明未移植（早轮已记）。

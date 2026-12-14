@@ -7520,6 +7520,15 @@ test("command palette: theme and color scheme actions, mod+shift+m opens the pic
   await app.waitUntil(() => app.texts().includes("Showcase"));
 });
 
+test("settings search finds keybinding commands by their keys", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.paste("label:Search settings", { text: "mod+b" });
+  await app.waitUntil(() => app.texts().includes("Sidebar: Toggle"));
+  await app.press("Sidebar: Toggle");
+  await app.waitUntil(() => app.texts().includes("No matching actions.") === false);
+});
+
 test("palette search tolerates one typo per word but never in numbers", async () => {
   const { scorePaletteLabel, foldSearchQuery } = await import("./src/paletteSearch");
   const score = (query: string, label: string) => {
@@ -7549,6 +7558,15 @@ test("settings search ranking: title beats section match, tokens across fields",
     ).map((item) => item.id);
   // A title match ranks above a row that only matches its section.
   expect(ids("fallback")[0]).toBe("fallback-model");
+  // Keybinding commands are searchable by label and by their keys, last
+  // (original KEYBINDING_SEARCH_ITEMS are secondary).
+  const kb = searchSettingsItems(
+    "mod+b",
+    SETTINGS_SEARCH_ITEMS,
+    (m) => m,
+    (section) => section,
+  );
+  expect(kb.length).toBe(0);
   expect(ids("default model")[0]).toBe("default-model");
   // Every token must appear in some field; order is original index.
   expect(ids("remote pairing").length).toBeGreaterThan(0);
