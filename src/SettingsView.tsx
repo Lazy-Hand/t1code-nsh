@@ -22,6 +22,7 @@ import {
   providerLogoutArgs,
   runProviderLogout,
   probeServeProcesses,
+  probeMachineLoad,
   type ServeProcessInfo,
   updateProviderCli,
   type LocalSimulatorProbe,
@@ -52,6 +53,9 @@ import {
   themePreviewOrbUri,
   type AppearanceSettings,
   type BuiltInThemeId,
+  type ThemeId,
+  exportThemeJson,
+  parseThemeImport,
 } from "./theme";
 import {
   insertSidebarRowSpacer,
@@ -104,6 +108,7 @@ import {
   type McpVariableDraft,
 } from "./mcpServerForm";
 import { formatRelativeElapsedLabel,
+  formatTimeOfDay,
   nativeLanguageName,
   SUPPORTED_LOCALES,
   SYSTEM_LANGUAGE,
@@ -219,6 +224,12 @@ import {
   saveKeybindingOverrides,
 } from "./keybindings";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
+import {
+  pushResourceSample,
+  sampleFromLoad,
+  usedPercentOf,
+  type ResourceSample,
+} from "./resourceHistory";
 
 const SWITCH_TRACK =
   "w-9 h-5 rounded-full border border-border bg-input px-[2px] flex-row items-center checked:bg-primary";
@@ -3528,6 +3539,30 @@ function SettingsContent(props: SettingsContentProps) {
   const LAST_ENABLED_GROUPING_MODE_KEY = "t1code-nsh.last-enabled-project-grouping-mode.v1";
   /** Manual project order drag (original sidebar project drag): preview while
    * dragging, persisted on release. */
+  // Imported themes (original theme import): paste a palette JSON and apply.
+  const themeImportOpen = signal(false);
+  const themeImportText = signal("");
+  const themeImportError = signal("");
+  const themeNote = signal("");
+  const applyThemeImport = () => {
+    const parsed = parseThemeImport(themeImportText());
+    if ("error" in parsed) {
+      themeImportError.set(
+        parsed.error === "json"
+          ? t("That is not valid JSON.")
+          : t("A theme needs light and dark color objects."),
+      );
+      return;
+    }
+    props.onChange({
+      themeId: "custom",
+      customTheme: parsed.palette,
+      mode: props.settings.mode === "system" ? "dark" : props.settings.mode,
+    });
+    themeImportError.set("");
+    themeImportOpen.set(false);
+    themeNote.set(t("Custom theme applied."));
+  };
   // The settings scroll owns pointer gestures, so the order is moved with
   // the row arrows (the original drags a project row).
   const orderableProjects = () =>
@@ -5090,6 +5125,31 @@ function SettingsContent(props: SettingsContentProps) {
 const storageInfo = signal<{ key: string; bytes: number }[]>([]);
 const diagProbes = signal<Record<string, ProviderProbe>>({});
 const diagLoaded = signal(false);
+  /** Host samples taken while the Diagnostics page is open (original
+   * resource history). */
+  const resourceHistory = signal<ResourceSample[]>([]);
+  const resourceSampling = signal(false);
+  const takeResourceSample = () => {
+    resourceSampling.set(true);
+    void probeMachineLoad()
+      .then((snapshot) => {
+        resourceHistory.set(
+          pushResourceSample(resourceHistory(), sampleFromLoad(snapshot)),
+        );
+      })
+      .catch(() => {
+        resourceHistory.set(
+          pushResourceSample(resourceHistory(), sampleFromLoad(null)),
+        );
+      })
+      .finally(() => resourceSampling.set(false));
+  };
+  effect(() => {
+    if (props.section() !== "diagnostics") return;
+    takeResourceSample();
+    const timer = setInterval(takeResourceSample, 10000);
+    return () => clearInterval(timer);
+  });
 const diagProcesses = signal<{
   rootPid: number | null;
   processes: ServeProcessInfo[];
@@ -5477,12 +5537,88 @@ const renderDiagnostics = () => {
         </View>
       </View>
       <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Resource history")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <View class="flex-row items-center gap-2 py-2.5">
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {t("CPU, memory and disk, sampled while this page is open.")}
+            </Text>
+            <Button
+              class="h-8 items-center justify-center rounded-md border border-border bg-background px-2.5 hover:bg-accent"
+              accessibilityLabel={t("Take a sample")}
+              disabled={resourceSampling()}
+              onPress={() => takeResourceSample()}
+            >
+              <Text class="text-sm text-foreground">
+                {resourceSampling() ? t("Sampling…") : t("Take a sample")}
+              </Text>
+            </Button>
+          </View>
+          {resourceHistory().length === 0 ? (
+            <Text class="text-xs text-muted-foreground pb-3">
+              {t("No samples yet.")}
+            </Text>
+          ) : (
+            resourceHistory()
+              .slice()
+              .reverse()
+              .slice(0, 8)
+              .map((sample: ResourceSample, index: number) => {
+                const memoryPct = usedPercentOf(
+                  sample.memoryUsedBytes,
+                  sample.memoryTotalBytes,
+                );
+                const diskPct = usedPercentOf(
+                  sample.diskTotalBytes !== null && sample.diskFreeBytes !== null
+                    ? sample.diskTotalBytes - sample.diskFreeBytes
+                    : null,
+                  sample.diskTotalBytes,
+                );
+                return (
+                  <View
+                    class={
+                      "flex-row items-center gap-3 py-2 " +
+                      (index === 0 ? "" : "border-t border-border/60")
+                    }
+                  >
+                    <Text class="w-20 text-xs tabular-nums text-muted-foreground">
+                      {formatTimeOfDay(
+                        new Date(sample.at).getHours() +
+                          ":" +
+                          String(new Date(sample.at).getMinutes()).padStart(2, "0"),
+                      )}
+                    </Text>
+                    <Text class="flex-1 text-xs text-foreground">
+                      {t("CPU %{value}", {
+                        value: sample.cpuPercent === null ? "—" : sample.cpuPercent + "%",
+                      })}
+                    </Text>
+                    <Text class="flex-1 text-xs text-foreground">
+                      {t("Memory %{value}", {
+                        value: memoryPct === null ? "—" : memoryPct + "%",
+                      })}
+                    </Text>
+                    <Text class="flex-1 text-xs text-foreground">
+                      {t("Disk %{value}", {
+                        value:
+                          diskPct === null
+                            ? "—"
+                            : diskPct + "% · " + formatBytes(sample.diskFreeBytes ?? 0) + " free",
+                      })}
+                    </Text>
+                  </View>
+                );
+              })
+          )}
+        </View>
+      </View>
+      <View class="gap-3">
         <Text class="text-base font-semibold text-foreground">{t("Storage")}</Text>
         {storageRows()}
       </View>
       <Text class="text-xs text-muted-foreground">
         {t(
-          "Resource history and trace diagnostics need the T3 server process sampler and trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.",
+          "Trace diagnostics need the T3 server's trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.",
         )}
       </Text>
     </View>
@@ -7055,7 +7191,7 @@ const renderTools = () => {
   );
 };
 const deleteArmedId = signal<string | null>(null);
-const schemeSketch = (kind: "system" | "light" | "dark", themeId: BuiltInThemeId) => {
+const schemeSketch = (kind: "system" | "light" | "dark", themeId: ThemeId) => {
   const line = "rgba(127, 127, 127, 0.24)";
   const light = themePreviewColors(themeId, "light");
   const dark = themePreviewColors(themeId, "dark");
@@ -15587,6 +15723,30 @@ const renderProjects = () => {
                   <Text class="flex-1 text-base font-semibold text-foreground">{t("Themes")}</Text>
                   <Button
                     class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Copy theme JSON")}
+                    onPress={() => {
+                      void Clipboard.writeText(exportThemeJson(props.settings))
+                        .then(() => themeNote.set(t("Theme copied.")))
+                        .catch(() => {});
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    <Text class="text-sm text-foreground">{t("Copy theme JSON")}</Text>
+                  </Button>
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                    accessibilityLabel={t("Import theme…")}
+                    onPress={() => {
+                      themeImportError.set("");
+                      themeImportText.set("");
+                      themeImportOpen.set(true);
+                    }}
+                  >
+                    <Icon name="upload" size={13} />
+                    <Text class="text-sm text-foreground">{t("Import theme…")}</Text>
+                  </Button>
+                  <Button
+                    class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
                     accessibilityLabel={t("Restore defaults")}
                     onPress={props.onRestoreAppearanceDefaults}
                   >
@@ -16562,6 +16722,72 @@ const renderProjects = () => {
                     </View>
                   </View>
                 </SettingsModalDialog>
+              ) : null}
+              {props.settings.themeId === "custom" ? (
+                <View class="flex-row items-center gap-2 rounded-xl border border-primary/60 bg-accent/20 px-3 py-2">
+                  <Icon name="palette" size={14} />
+                  <Text class="flex-1 text-sm text-foreground">{t("Custom theme")}</Text>
+                  <Button
+                    class="h-7 px-2 items-center justify-center rounded-md border border-border bg-background hover:bg-accent"
+                    accessibilityLabel={t("Remove custom theme")}
+                    onPress={() => props.onChange({ themeId: "default", customTheme: null })}
+                  >
+                    <Text class="text-xs text-foreground">{t("Remove")}</Text>
+                  </Button>
+                </View>
+              ) : null}
+              {themeNote() ? (
+                <Text class="text-xs text-muted-foreground">{themeNote()}</Text>
+              ) : null}
+              {themeImportOpen() ? (
+                <View class="fixed inset-0 items-center justify-center" style={{ zIndex: 90 }}>
+                  <View
+                    class="absolute inset-0 bg-background/60"
+                    onPress={() => themeImportOpen.set(false)}
+                  />
+                  <View
+                    class="w-[560px] max-w-[94%] rounded-2xl border border-border bg-background shadow-2xl p-6 gap-3"
+                    style={{ zIndex: 91 }}
+                  >
+                    <Text class="text-base font-semibold text-foreground">
+                      {t("Import a theme")}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {t("Paste the JSON theme copied from T3 Code: light and dark token colors.")}
+                    </Text>
+                    <Input
+                      multiline
+                      value={themeImportText()}
+                      onChange={(e) => themeImportText.set(e.value)}
+                      accessibilityLabel={t("Theme JSON")}
+                      placeholder={'{ "light": { ... }, "dark": { ... } }'}
+                      class="min-h-40 font-mono text-xs border border-border rounded-md px-2 py-1.5 text-foreground"
+                    />
+                    {themeImportError() ? (
+                      <Text class="text-xs" style={{ color: "#dc2626" }}>
+                        {themeImportError()}
+                      </Text>
+                    ) : null}
+                    <View class="flex-row justify-end gap-2">
+                      <Button
+                        class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+                        accessibilityLabel={t("Cancel")}
+                        onPress={() => themeImportOpen.set(false)}
+                      >
+                        <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                      </Button>
+                      <Button
+                        class="h-8 items-center justify-center rounded-md bg-primary px-3"
+                        accessibilityLabel={t("Apply theme")}
+                        onPress={applyThemeImport}
+                      >
+                        <Text class="text-xs font-medium text-primary-foreground">
+                          {t("Apply theme")}
+                        </Text>
+                      </Button>
+                    </View>
+                  </View>
+                </View>
               ) : null}
             </View>
           ) : section() === "projects" ? (

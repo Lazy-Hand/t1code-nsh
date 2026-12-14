@@ -4616,3 +4616,17 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   移动），箭头同时可键盘操作。
   验证：新增 manual project order 两个测试（纯排序/移动；改 Manual 后上移一项、
   存储顺序变化、下移还原）；nsh check 干净。
+
+自定义主题导入/导出（2026-12-14，P1-d）：
+  原版 AppearanceSettingsPanel 有自定义主题编辑器与导入导出（themePalettes +
+  ThemeEditorPanel）。NSH 本轮落地导入/导出子集：AppearanceSettings 增
+  themeId "custom" 与 customTheme {light,dark}（token 名沿用内置调色板），
+  applyAppearance 在 custom 时以内置 palette 为底叠加用户颜色；parseCustomTheme
+  只接受字符串、丢弃未知 token 名、要求 light 与 dark 都有颜色；parseThemeImport
+  区分 JSON 与形状错误；exportThemeJson 输出与内置卡片"复制"同形
+  （id/label/accent/light/dark）。设置页 Themes 行加"Copy theme JSON"与
+  "Import theme…"（对话框粘贴 JSON → 应用/错误提示），应用后显示"Custom theme"
+  行可移除（回 default）。
+  偏差（记于此）：原版有逐颜色编辑的主题编辑器面板，NSH 只做导入/导出（编辑器留待
+  后续）；自定义主题的侧边栏/预览缩略图按标准色显示。
+  验证：新增 custom themes（解析/错误/导出回环）与 appearance import 两个测试。

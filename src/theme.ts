@@ -7,6 +7,13 @@ import { colorScheme, setTheme, Storage } from "nsh";
 
 export type AppearanceMode = "system" | "light" | "dark";
 export type BuiltInThemeId = "default" | "t3-chat" | "grove" | "ocean" | "ember" | "iris";
+/** A user-imported palette (original custom theme): the same token names as
+ * the built-in palettes, per appearance. */
+export interface CustomThemePalette {
+  light: Record<string, string>;
+  dark: Record<string, string>;
+}
+export type ThemeId = BuiltInThemeId | "custom";
 export type AccentId = "indigo" | "teal" | "orange" | "rose" | "pink" | "green" | "blue" | "violet";
 export type ChatWidth = "comfortable" | "wide" | "full";
 export type HtmlPreviewWidth = "chat" | "wide" | "full";
@@ -21,7 +28,9 @@ export type EnvironmentIdentification =
 
 export interface AppearanceSettings {
   mode: AppearanceMode;
-  themeId: BuiltInThemeId;
+  themeId: ThemeId;
+  /** Imported palette, used when themeId is "custom". */
+  customTheme: CustomThemePalette | null;
   accent: AccentId;
   /** 50..200, default 100 (contracts MIN/MAX_APPEARANCE_CONTRAST). */
   contrast: number;
@@ -60,6 +69,7 @@ export interface AppearanceSettings {
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   mode: "system",
   themeId: "default",
+  customTheme: null,
   accent: "indigo",
   contrast: 100,
   glassOpacity: 80,
@@ -83,6 +93,61 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   codeSize: 13,
   terminalSize: 12,
 };
+
+/** Pure: validate an imported palette (original theme import): every value
+ * must be a string, and unknown token names are dropped. */
+export function parseCustomTheme(raw: unknown): CustomThemePalette | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as { light?: unknown; dark?: unknown };
+  const clean = (value: unknown): Record<string, string> | null => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const out: Record<string, string> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof entry !== "string" || !entry.trim()) continue;
+      if (!(key in LIGHT_VARS)) continue;
+      out[key] = entry.trim();
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  };
+  const light = clean(record.light);
+  const dark = clean(record.dark);
+  if (!light || !dark) return null;
+  return { light, dark };
+}
+
+/** Pure: the theme as JSON, for copying or importing elsewhere. */
+export function exportThemeJson(settings: AppearanceSettings): string {
+  const custom =
+    settings.themeId === "custom" && settings.customTheme ? settings.customTheme : null;
+  const entry =
+    BUILT_IN_THEME_PALETTES.find((t) => t.id === settings.themeId) ??
+    BUILT_IN_THEME_PALETTES[0];
+  return JSON.stringify(
+    {
+      id: "custom",
+      label: "Custom",
+      accent: settings.accent,
+      light: custom ? { ...LIGHT_VARS, ...custom.light } : entry.light,
+      dark: custom ? { ...DARK_VARS, ...custom.dark } : entry.dark,
+    },
+    null,
+    2,
+  );
+}
+
+/** Pure: an import's text to a palette, or an error message key. */
+export function parseThemeImport(
+  text: string,
+): { palette: CustomThemePalette } | { error: "json" | "shape" } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { error: "json" };
+  }
+  const palette = parseCustomTheme(raw);
+  return palette ? { palette } : { error: "shape" };
+}
 
 /** Comfortable 46rem, wide 72rem, full = no cap (original CSS values). */
 export const CHAT_WIDTH_PX: Record<ChatWidth, number | undefined> = {
@@ -785,14 +850,25 @@ export function resolveFonts(s: AppearanceSettings): ResolvedFonts {
  */
 export function applyAppearance(settings: AppearanceSettings): void {
   const resolved = resolvedSchemeOf(settings.mode);
+  const custom =
+    settings.themeId === "custom" && settings.customTheme
+      ? settings.customTheme
+      : null;
   const themeEntry =
     BUILT_IN_THEME_PALETTES.find((t) => t.id === settings.themeId) ??
     BUILT_IN_THEME_PALETTES[0];
-  const palette = resolved === "dark" ? themeEntry.dark : themeEntry.light;
+  const palette = custom
+    ? resolved === "dark"
+      ? { ...DARK_VARS, ...custom.dark }
+      : { ...LIGHT_VARS, ...custom.light }
+    : resolved === "dark"
+      ? themeEntry.dark
+      : themeEntry.light;
   const fonts = resolveFonts(settings);
   const isDefault =
     settings.mode === "system" &&
     settings.themeId === "default" &&
+    settings.customTheme === null &&
     settings.contrast === 100 &&
     settings.glassOpacity === 80 &&
     settings.diffColorScheme === "red-green" &&
@@ -866,13 +942,17 @@ export async function loadAppearance(): Promise<AppearanceSettings> {
       "indigo",
     );
     const fallbackTheme = ACCENT_TO_THEME[accent] ?? "default";
-    const themeId = pick(
+    const customTheme = parseCustomTheme((data as { customTheme?: unknown }).customTheme);
+    const storedTheme = pick(
       data.themeId,
       ["default", "t3-chat", "grove", "ocean", "ember", "iris"] as const,
       fallbackTheme,
     );
+    const themeId: ThemeId =
+      data.themeId === "custom" && customTheme !== null ? "custom" : storedTheme;
     return {
       ...DEFAULT_APPEARANCE,
+      customTheme,
       mode: pick(data.mode, ["system", "light", "dark"] as const, "system"),
       themeId,
       accent,
@@ -954,10 +1034,10 @@ const STANDARD_PREVIEW_COLORS: Record<"light" | "dark", ThemePreviewPalette> = {
 };
 
 export function themePreviewColors(
-  themeId: BuiltInThemeId,
+  themeId: ThemeId,
   mode: "light" | "dark",
 ): ThemePreviewPalette {
-  if (themeId === "default") return STANDARD_PREVIEW_COLORS[mode];
+  if (themeId === "default" || themeId === "custom") return STANDARD_PREVIEW_COLORS[mode];
   const entry =
     BUILT_IN_THEME_PALETTES.find((x) => x.id === themeId) ?? BUILT_IN_THEME_PALETTES[0];
   const v = mode === "dark" ? entry.dark : entry.light;
@@ -977,7 +1057,7 @@ const orbUriCache = new Map<string, string>();
 
 /** Radial-gradient theme orb SVG data URI matching ThemePreviewCircles.tsx + THEME_PREVIEW_RENDER_SPECS. */
 export function themePreviewOrbUri(
-  themeId: BuiltInThemeId,
+  themeId: ThemeId,
   mode: "light" | "dark",
 ): string {
   const cacheKey = `${themeId}:${mode}`;

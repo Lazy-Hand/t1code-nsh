@@ -6797,3 +6797,66 @@ _version: 2
 "Move projects with the arrows; the order is used by project pickers.":
   en: "Move projects with the arrows; the order is used by project pickers."
   zh: "用箭头调整项目顺序；顺序用于项目选择器。"
+"Resource history":
+  en: "Resource history"
+  zh: "资源历史"
+"CPU, memory and disk, sampled while this page is open.":
+  en: "CPU, memory and disk, sampled while this page is open."
+  zh: "CPU、内存与磁盘，打开此页期间采样。"
+"Take a sample":
+  en: "Take a sample"
+  zh: "立即采样"
+"Sampling…":
+  en: "Sampling…"
+  zh: "采样中…"
+"No samples yet.":
+  en: "No samples yet."
+  zh: "暂无采样。"
+"CPU %{value}":
+  en: "CPU %{value}"
+  zh: "CPU %{value}"
+"Memory %{value}":
+  en: "Memory %{value}"
+  zh: "内存 %{value}"
+"Disk %{value}":
+  en: "Disk %{value}"
+  zh: "磁盘 %{value}"
+"Trace diagnostics need the T3 server's trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine.":
+  en: "Trace diagnostics need the T3 server's trace store, which NSH does not run. Live Processes reads this app's opencode serve process tree on this machine."
+  zh: "追踪诊断需要 T3 服务端的追踪存储，NSH 不运行它。实时进程读取本机 opencode serve 进程树。"
+"That is not valid JSON.":
+  en: "That is not valid JSON."
+  zh: "不是有效的 JSON。"
+"A theme needs light and dark color objects.":
+  en: "A theme needs light and dark color objects."
+  zh: "主题需要 light 与 dark 两个颜色对象。"
+"Custom theme applied.":
+  en: "Custom theme applied."
+  zh: "已应用自定义主题。"
+"Copy theme JSON":
+  en: "Copy theme JSON"
+  zh: "复制主题 JSON"
+"Theme copied.":
+  en: "Theme copied."
+  zh: "主题已复制。"
+"Import theme…":
+  en: "Import theme…"
+  zh: "导入主题…"
+"Import a theme":
+  en: "Import a theme"
+  zh: "导入主题"
+"Paste the JSON theme copied from T3 Code: light and dark token colors.":
+  en: "Paste the JSON theme copied from T3 Code: light and dark token colors."
+  zh: "粘贴从 T3 Code 复制的 JSON 主题：light 与 dark 的 token 颜色。"
+"Theme JSON":
+  en: "Theme JSON"
+  zh: "主题 JSON"
+"Apply theme":
+  en: "Apply theme"
+  zh: "应用主题"
+"Custom theme":
+  en: "Custom theme"
+  zh: "自定义主题"
+"Remove custom theme":
+  en: "Remove custom theme"
+  zh: "移除自定义主题"

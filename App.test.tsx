@@ -1469,6 +1469,8 @@ test("chat settings send shortcut persists; providers page lists catalog", async
   await app.waitUntil(() =>
     (app.storage()["t1code-nsh.general.v1"] ?? "").includes("mod-enter"),
   );
+  // The select's popup closes asynchronously; its backdrop would cover the nav.
+  await new Promise((r) => setTimeout(r, 250));
   await app.press("Providers");
   await app.waitUntil(() => app.texts().some((x) => x.includes("OpenCode")));
 });
@@ -2302,6 +2304,102 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => app.texts().includes("t1code-nsh"));
   await app.press("label:Move t1code-nsh down");
   await app.waitUntil(() => order()[0] === "p-t1code");
+});
+
+test("custom themes: parse, import errors and export round-trip", async () => {
+  const T = await import("./src/theme");
+  const valid = { light: { background: "#101010" }, dark: { background: "#202020" } };
+  expect(T.parseCustomTheme(valid)).toEqual(valid);
+  // Unknown token names are dropped, and a side without colors is invalid.
+  expect(T.parseCustomTheme({ light: { nope: "#fff" }, dark: { background: "#000" } })).toBeNull();
+  expect(T.parseCustomTheme({ light: valid.light })).toBeNull();
+  expect(T.parseCustomTheme(null)).toBeNull();
+  expect(T.parseThemeImport("not json")).toEqual({ error: "json" });
+  expect(T.parseThemeImport(JSON.stringify({ light: {} }))).toEqual({ error: "shape" });
+  const imported = T.parseThemeImport(JSON.stringify(valid));
+  expect("palette" in imported && imported.palette).toEqual(valid);
+  const exported = JSON.parse(T.exportThemeJson({ ...T.DEFAULT_APPEARANCE })) as {
+    light: Record<string, string>;
+    dark: Record<string, string>;
+  };
+  expect(exported.light.background).toBeTruthy();
+  expect(T.parseCustomTheme(exported)).not.toBeNull();
+});
+
+test("appearance: import a theme applies it and remove restores the default", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const appearance = () =>
+    JSON.parse(app.storage()["t1code-nsh.appearance.v1"] ?? "{}") as {
+      themeId?: string;
+      customTheme?: unknown;
+    };
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().includes("Themes"));
+  await app.press("label:Import theme…");
+  await app.waitUntil(() => app.texts().includes("Import a theme"));
+  await app.paste("label:Theme JSON", {
+    text: JSON.stringify({ light: { background: "#101010" }, dark: { background: "#202020" } }),
+  });
+  await app.press("label:Apply theme");
+  await app.waitUntil(() => appearance().themeId === "custom");
+  expect(appearance().customTheme).toEqual({
+    light: { background: "#101010" },
+    dark: { background: "#202020" },
+  });
+  await app.waitUntil(() => app.texts().includes("Custom theme"));
+  await app.press("label:Remove custom theme");
+  await app.waitUntil(() => appearance().themeId === "default");
+  expect(appearance().customTheme).toBeNull();
+});
+
+test("resource history: ring buffer, percents and snapshot mapping", async () => {
+  const R = await import("./src/resourceHistory");
+  const sample = (at: number) => ({
+    at,
+    cpuPercent: 10,
+    memoryUsedBytes: 1,
+    memoryTotalBytes: 2,
+    diskFreeBytes: 3,
+    diskTotalBytes: 4,
+  });
+  expect(R.pushResourceSample([], sample(1), 3).map((s) => s.at)).toEqual([1]);
+  expect(
+    R.pushResourceSample([sample(1), sample(2), sample(3)], sample(4), 3).map((s) => s.at),
+  ).toEqual([2, 3, 4]);
+  expect(R.usedPercentOf(1, 4)).toBe(25);
+  expect(R.usedPercentOf(null, 4)).toBeNull();
+  expect(R.usedPercentOf(1, 0)).toBeNull();
+  const mapped = R.sampleFromLoad(
+    {
+      cpuUtilization: 0.42,
+      totalMemoryBytes: 100,
+      availableMemoryBytes: 40,
+      diskFreeBytes: 30,
+      diskTotalBytes: 90,
+    },
+    1234,
+  );
+  expect(mapped).toMatchObject({
+    at: 1234,
+    cpuPercent: 42,
+    memoryUsedBytes: 60,
+    memoryTotalBytes: 100,
+    diskFreeBytes: 30,
+    diskTotalBytes: 90,
+  });
+  expect(R.sampleFromLoad(null, 7).cpuPercent).toBeNull();
+});
+
+test("diagnostics page takes resource samples", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Settings");
+  await app.press("Maintenance");
+  await app.waitUntil(() => app.texts().includes("View diagnostics"));
+  await app.press("label:View diagnostics");
+  await app.waitUntil(() => app.texts().includes("Resource history"));
+  await app.press("label:Take a sample");
+  await app.waitUntil(() => !app.texts().includes("No samples yet."));
+  await app.waitUntil(() => app.texts().some((x) => x.startsWith("CPU ")));
 });
 
 test("usage page shows its skeleton while the scan runs", async () => {
