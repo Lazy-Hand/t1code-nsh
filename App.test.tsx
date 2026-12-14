@@ -6946,6 +6946,8 @@ test("usage merge: environment scans concatenate buckets and sum sessions", asyn
   expect(merged?.providers.claude?.sessions).toBe(1);
   expect(U.mergeRawUsageScans([null, undefined])).toBeNull();
   expect(U.mergeRawUsageScans([])).toBeNull();
+  // Without the environment server the scan falls back to the python broker.
+  expect(await U.runUsageScanViaServer(1)).toBe(null);
   // Mixed windows are not hourly (the page only offers one window at a time).
   const mixed = U.mergeRawUsageScans([{ ...one, hourly: false }, two]);
   expect(mixed?.hourly).toBe(false);

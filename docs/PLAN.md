@@ -5020,3 +5020,16 @@ PR checks 摘要（2026-12-14，P1-f）：
   agent.ts 增 restartOpenCodeProvider（stopOpenCodeServer + 清缓存 + ensureOpenCode），
   用于让 MCP/提供方设置在不重启 App 的情况下生效；Diagnostics 的 Agent provider 行加
   Restart 按钮。验证：诊断测试点击重启后 headless 仍 Not running（无 provider 可起）。
+
+环境服务 sidecar：Usage 扫描（2026-12-14）：
+  slice 4：用量历史扫描迁到服务端（源码 apps/server 的 usage readers 边界）。
+  server/src/usage.rs：输入 {days, home, dirs}，输出与 python broker 相同的
+  {startMs, nowMs, hourly, providers}；来源 Codex sessions JSONL（累计 token 差分）、
+  Claude projects JSONL、Pi sessions JSONL、OpenCode legacy storage JSON、
+  OpenCode opencode*.db（rusqlite 只读、message/session_message、跨库 message id 去重）；
+  1 天按本地小时、其余按本地天分桶（bucket_start 纯函数）。端点 POST /api/usage/scan
+  （Bearer，spawn_blocking）。客户端 usageScan.ts 增 runUsageScanViaServer，本机扫描
+  改为 sidecar 优先、python broker 回退。
+  单测：分桶下取整、Codex 累计→差分、Claude/Pi/OpenCode 三源（含时间窗外 DB 行过滤）。
+  偏差：时区分桶用 chrono Local（DST 边界与 python time.localtime 可能差一小时）；
+  LiteLLM 定价仍在客户端；远程环境扫描尚未走 sidecar。

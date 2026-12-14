@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 pub mod provider;
 #[cfg(unix)]
 pub mod terminal;
+pub mod usage;
 
 /// Bumped when the wire shapes change; the client refuses an unknown one.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -568,6 +569,72 @@ async fn provider_stop(
     )
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct UsageDirsRequest {
+    #[serde(default, rename = "codexHome")]
+    codex_home: Option<String>,
+    #[serde(default, rename = "claudeDir")]
+    claude_dir: Option<String>,
+    #[serde(default, rename = "opencodeData")]
+    opencode_data: Option<String>,
+    #[serde(default, rename = "piDir")]
+    pi_dir: Option<String>,
+}
+
+impl From<UsageDirsRequest> for usage::UsageDirs {
+    fn from(request: UsageDirsRequest) -> Self {
+        usage::UsageDirs {
+            codex_home: request.codex_home,
+            claude_dir: request.claude_dir,
+            opencode_data: request.opencode_data,
+            pi_dir: request.pi_dir,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageScanRequest {
+    days: i64,
+    #[serde(default)]
+    home: Option<String>,
+    #[serde(default)]
+    dirs: UsageDirsRequest,
+}
+
+async fn usage_scan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<UsageScanRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let home = request
+        .home
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("HOME").ok())
+        .unwrap_or_default();
+    let scan_request = usage::ScanRequest {
+        days: request.days,
+        home,
+        dirs: request.dirs.into(),
+    };
+    match tokio::task::spawn_blocking(move || usage::scan(&scan_request)).await {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "result": result })),
+        ),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("usage scan failed: {error}") })),
+        ),
+    }
+}
+
 /// The router, with the state it needs.
 pub fn app(state: Arc<AppState>) -> Router {
     let router = Router::new()
@@ -585,6 +652,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/provider/start", post(provider_start))
         .route("/api/provider/status", get(provider_status))
         .route("/api/provider/stop", post(provider_stop));
+    let router = router.route("/api/usage/scan", post(usage_scan));
     router.with_state(state)
 }
 

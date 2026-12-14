@@ -11,6 +11,7 @@ import { fetchLiteLlmPrices } from "./agent";
 import { appDataDir } from "./bots";
 import type { EnvironmentRecord } from "./persistence";
 import { shellQuote, sshExecArgs } from "./workspace";
+import { environmentFetch, environmentServerReady } from "./server";
 
 export const USAGE_PRICES_KEY = "t1code-nsh.usage-prices.v1";
 export const USAGE_PRICE_OVERRIDES_KEY = "t1code-nsh.usage-price-overrides.v1";
@@ -422,7 +423,7 @@ export async function scanUsageEnvironments(
 ): Promise<UsageEnvironmentScan[]> {
   const remotes = environments.filter((env) => env.kind === "ssh" && env.enabled);
   const [local, ...remote] = await Promise.all([
-    runUsageScan(days),
+    runUsageScanViaServer(days).then((scan) => scan ?? runUsageScan(days)),
     ...remotes.map((env) => runRemoteUsageScan(env, days)),
   ]);
   return [
@@ -433,6 +434,28 @@ export async function scanUsageEnvironments(
       scan: remote[index] ?? null,
     })),
   ];
+}
+
+/** The environment server's scan (the source's server owns the history);
+ * null when no server runs, so the python broker stays the fallback. */
+export async function runUsageScanViaServer(
+  days: number,
+): Promise<RawUsageScan | null> {
+  if (!environmentServerReady()) return null;
+  const home = homedir() ?? "";
+  const dirs = await resolveUsageDirs();
+  const response = await environmentFetch("/api/usage/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ days, home, dirs }),
+  });
+  if (!response || !response.ok) return null;
+  try {
+    const payload = (await response.json()) as { ok?: boolean; result?: RawUsageScan };
+    return payload.ok && payload.result ? payload.result : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function writeUsageBroker(dataDir: string): Promise<string> {
@@ -449,7 +472,7 @@ export interface UsageScanDirs {
   piDir?: string;
 }
 
-async function resolveUsageDirs(): Promise<UsageScanDirs> {
+export async function resolveUsageDirs(): Promise<UsageScanDirs> {
   const out: UsageScanDirs = {};
   try {
     const child = spawn(
