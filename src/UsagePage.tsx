@@ -41,11 +41,12 @@ import {
 } from "./usageScan";
 import {
   fetchUsageLimitSource,
-  sortUsageWindows,
+  type UsageLimitAccount,
   type UsageLimitSourceFetch,
   type UsageLimitWindow,
 } from "./agent";
 import type { EnvironmentRecord, UsageSource } from "./persistence";
+import { limitPoolDetail, poolLimitAccounts } from "./usageLimits";
 
 export const USAGE_PAGE_PREFS_KEY = "t1code-nsh.usage-page-prefs.v1";
 
@@ -794,7 +795,7 @@ export function UsagePage(props: {
     );
   };
 
-  const windowCard = (kind: string, w: UsageLimitWindow) => {
+  const windowCard = (kind: string, w: UsageLimitWindow, detail?: string) => {
     const now = Date.now();
     const remaining = Math.round(100 - Math.max(0, Math.min(100, w.usedPercent)));
     const showUsed = props.limitsShowUsed;
@@ -807,7 +808,8 @@ export function UsagePage(props: {
     const mutedTrack = scheme() === "dark" ? "#080808" : "#fafafa";
     const tint = mixHex(mutedTrack, color, 0.35);
     return (
-      <View class="flex-row items-center gap-x-6 rounded-lg border border-border/60 p-4">
+      <View class="flex-col gap-1.5 rounded-lg border border-border/60 p-4">
+        <View class="flex-row items-center gap-x-6">
         <View class="w-[176px] shrink-0 flex-col gap-1">
           <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>
             {w.label}
@@ -856,6 +858,12 @@ export function UsagePage(props: {
             ) : null}
           </View>
         </View>
+        </View>
+        {detail ? (
+          <Text class="text-[11px] text-muted-foreground" style={{ numberOfLines: 1 }}>
+            {detail}
+          </Text>
+        ) : null}
       </View>
     );
   };
@@ -871,6 +879,7 @@ export function UsagePage(props: {
     }
     const snapshots = limitsBySource();
     const sections: { kind: string; label: string; body: ReturnType<typeof windowCard>[]; note?: string }[] = [];
+    const accounts: UsageLimitAccount[] = [];
     let anyLoaded = false;
     for (const src of enabled) {
       const snap = snapshots[src.id];
@@ -885,17 +894,30 @@ export function UsagePage(props: {
         });
         continue;
       }
-      for (const account of snap.accounts) {
-        const kind = account.driver === "claudeAgent" ? "claude" : account.driver;
-        sections.push({
-          kind,
-          label:
-            PROVIDER_LABELS[kind] ??
-            (account.plan?.trim() || account.driver || src.label?.trim() || src.url),
-          body: sortUsageWindows(account.windows).map((w) => windowCard(kind, w)),
-          note: account.unavailable?.message ?? undefined,
-        });
-      }
+      accounts.push(...snap.accounts);
+    }
+    // Accounts of one driver pool per window, weighted by plan capacity
+    // (original collectLimitPools); a lone account renders as before.
+    for (const pool of poolLimitAccounts(accounts)) {
+      const kind = pool.driver === "claudeAgent" ? "claude" : pool.driver;
+      sections.push({
+        kind,
+        label: PROVIDER_LABELS[kind] ?? (pool.plan?.trim() || pool.driver),
+        body: pool.windows.map((w) =>
+          windowCard(
+            kind,
+            {
+              id: w.key,
+              kind: w.kind,
+              label: w.label,
+              usedPercent: w.usedPercent,
+              ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}),
+            },
+            limitPoolDetail(w) ?? undefined,
+          ),
+        ),
+        note: pool.unavailable,
+      });
     }
     if (!anyLoaded) {
       return <Text class="text-sm text-muted-foreground">{t("Loading...")}</Text>;

@@ -4823,3 +4823,19 @@ PR 自动合并（2026-12-14，P1-f）：
   缓存（仍按时间缓存）；真实探测在 headless 不可验证（纯函数与持久化有测试）。
   验证：新增 provider probes 测试（shim 名识别、mise shim 自身不算 launcher、缓存
   解析 realPath/shim 与非法值归零）。
+
+用量 Limits 多账号池化（2026-12-14，P1-f）：
+  原版 collectLimitPools（packages/shared/src/usageLimits.ts）把同一 driver 的多个
+  账号按窗口池化：codex 的 id 表示槽位故按 kind 聚合，其他驱动按 kind:id；plan
+  容量权重（ChatGPT Plus=1 / Pro 100=5 / Pro 200=20；Claude Pro=1 / Max=5 /
+  Ultra=20，仅 session 窗口）用于加权平均使用率。NSH 之前逐账号分段显示。
+  本轮：新增 src/usageLimits.ts（limitPlanWeight、limitPoolKey、poolLimitAccounts、
+  limitPoolDetail，窗口按 session/weekly/monthly/other 排序，resetsAt 取池内最早，
+  unavailable 透传）；UsagePage 的 Limits 先把所有已启用源的成功账号收集起来再池化，
+  每个池一张卡（provider 名 + 每个窗口的加权百分比/节奏标记/refill），池内多于一个
+  账号时卡底显示 "email 40% · email 60%" 明细行；出错源仍保留逐源的错误卡。
+  偏差（记于此）：无重置额度（reset credits）列表与兑换、无池化 popover 的逐账号
+  分段条与列布局、无零额度账号占位、无 merge-queue 相关提示；权重表取自原版常量，
+  未按账户级 models/workspace 细分；headless 下 limits 源不可达，纯池化数学有测试。
+  验证：新增 usage limits 池化测试（加权 57%、窗口并集、单账号不变、权重表、
+  codex/其它 pool key、clamp、unavailable 透传）。

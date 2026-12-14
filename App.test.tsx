@@ -6878,6 +6878,69 @@ test("usage merge: environment scans concatenate buckets and sum sessions", asyn
   expect(mixed?.hourly).toBe(false);
 });
 
+test("usage limits: accounts pool per window weighted by plan capacity", async () => {
+  const L = await import("./src/usageLimits");
+  const win = (
+    kind: string,
+    id: string,
+    usedPercent: number,
+    extra: Record<string, unknown> = {},
+  ) => ({ id, kind, label: kind + " limit", usedPercent, ...extra });
+  const plus = {
+    id: "a",
+    driver: "codex",
+    email: "a@x",
+    plan: "ChatGPT Plus Subscription",
+    windows: [win("session", "session", 40)],
+  };
+  const pro = {
+    id: "b",
+    driver: "codex",
+    email: "b@x",
+    plan: "ChatGPT Pro 100 Subscription",
+    windows: [win("session", "session", 60), win("weekly", "weekly", 20)],
+  };
+  const pools = L.poolLimitAccounts([plus, pro]);
+  expect(pools.length).toBe(1);
+  expect(pools[0]?.accountCount).toBe(2);
+  // (40*1 + 60*5) / 6 = 56.67 -> 57; the weekly window only the Pro reports.
+  expect(pools[0]?.windows.map((entry) => entry.key)).toEqual(["session", "weekly"]);
+  expect(pools[0]?.windows[0]?.usedPercent).toBe(57);
+  expect(pools[0]?.windows[1]?.usedPercent).toBe(20);
+  expect(pools[0]?.windows[0]?.members.length).toBe(2);
+  expect(L.limitPoolDetail(pools[0]!.windows[0]!)).toBe("a@x 40% · b@x 60%");
+  // A lone account keeps its own percent and has no detail line.
+  const solo = L.poolLimitAccounts([pro]);
+  expect(solo[0]?.windows[0]?.usedPercent).toBe(60);
+  expect(L.limitPoolDetail(solo[0]!.windows[0]!)).toBe(null);
+  // Claude weights the session window only; codex weights session and weekly.
+  expect(L.limitPlanWeight("claudeAgent", "Max", "session")).toBe(5);
+  expect(L.limitPlanWeight("claudeAgent", "Max", "weekly")).toBe(1);
+  expect(L.limitPlanWeight("codex", "ChatGPT Pro 200 Subscription", "weekly")).toBe(20);
+  expect(L.limitPlanWeight("opencode", "Max", "session")).toBe(1);
+  expect(L.limitPlanWeight("codex", undefined, "session")).toBe(1);
+  // Codex ids name slots (pool by kind); other drivers pool by window id.
+  expect(L.limitPoolKey("claudeAgent", win("session", "five-hour", 0))).toBe(
+    "session:five-hour",
+  );
+  expect(L.limitPoolKey("codex", win("session", "x", 0))).toBe("session");
+  // Percent values clamp, and an unavailable account still pools.
+  const clamped = L.poolLimitAccounts([
+    { id: "c", driver: "cursor", windows: [win("other", "o", -5)] },
+  ]);
+  expect(clamped[0]?.windows[0]?.usedPercent).toBe(0);
+  const blocked = L.poolLimitAccounts([
+    {
+      id: "d",
+      driver: "claudeAgent",
+      plan: "Pro",
+      unavailable: { reason: "auth", message: "Sign in again." },
+      windows: [win("session", "s", 10)],
+    },
+  ]);
+  expect(blocked[0]?.unavailable).toBe("Sign in again.");
+});
+
 test("usage page: the environment filter lists this machine", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Usage");
