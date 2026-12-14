@@ -7184,3 +7184,9 @@ _version: 2
 "environment server":
   en: "environment server"
   zh: "环境服务"
+"Restart agent provider":
+  en: "Restart agent provider"
+  zh: "重启代理提供方"
+"Restart":
+  en: "Restart"
+  zh: "重启"

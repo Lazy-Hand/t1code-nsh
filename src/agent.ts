@@ -8789,6 +8789,15 @@ async function ensureRemoteServeInner(env: EnvironmentRecord): Promise<AgentAvai
     return rec.availability;
   }
 }
+/** Stops the provider and starts it again (a Diagnostics action: MCP
+ * servers and provider settings are read at start). */
+export async function restartOpenCodeProvider(): Promise<AgentAvailability> {
+  stopOpenCodeServer();
+  availability = null;
+  ensureInFlight = null;
+  return ensureOpenCode();
+}
+
 export function stopOpenCodeServer(): void {
   try {
     serverChild?.kill();

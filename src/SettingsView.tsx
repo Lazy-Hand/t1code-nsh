@@ -42,6 +42,7 @@ import {
   testTextGeneratorModel,
   machineName,
   openCodeProviderStatus,
+  restartOpenCodeProvider,
   listSayVoices,
   speakText,
   type ProviderStatusKey,
@@ -5626,7 +5627,15 @@ const renderDiagnostics = () => {
                 (status.pid ? " · pid " + String(status.pid) : "")
               );
             })()}
-          />
+          >
+            <Button
+              class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Restart agent provider")}
+              onPress={() => void restartOpenCodeProvider()}
+            >
+              <Text class="text-sm text-foreground">{t("Restart")}</Text>
+            </Button>
+          </SettingRow>
         </View>
       </View>
       <View class="gap-3">

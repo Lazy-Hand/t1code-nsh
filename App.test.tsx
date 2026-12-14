@@ -8840,6 +8840,11 @@ test("environment server: the diagnostics row reports the local server", async (
     viaServer: false,
   });
   await app.waitUntil(() => app.texts().includes("Not running."));
+  // Restarting asks the provider host again; headless has none to start.
+  await app.press("label:Restart agent provider");
+  await app.wait(400);
+  expect(A.openCodeProviderStatus().running).toBe(false);
+  expect(app.texts().includes("Not running.")).toBe(true);
 });
 
 test("quit sweep: a direct quit writes the broker sweep marker path", async () => {

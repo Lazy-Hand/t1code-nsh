@@ -5015,3 +5015,8 @@ PR checks 摘要（2026-12-14，P1-f）：
   "Not running."，运行时显示 "opencode serve · 127.0.0.1:<port> · environment server
   · pid N"（本机 spawn 时不带 environment server）。验证：诊断测试断言 headless 下
   running=false 并显示 Not running.。
+
+环境服务 sidecar：provider 重启按钮（2026-12-14）：
+  agent.ts 增 restartOpenCodeProvider（stopOpenCodeServer + 清缓存 + ensureOpenCode），
+  用于让 MCP/提供方设置在不重启 App 的情况下生效；Diagnostics 的 Agent provider 行加
+  Restart 按钮。验证：诊断测试点击重启后 headless 仍 Not running（无 provider 可起）。
