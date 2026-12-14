@@ -4978,3 +4978,11 @@ PR checks 摘要（2026-12-14，P1-f）：
   验证：纯函数测试（请求体/输出 URL/解析/非法形状）+ 现有终端测试全过
   （抽屉标签/关闭确认/持久化/侧边栏字形）；真实服务端已被 curl 冒烟覆盖
   （create→output→input→resize→kill→404）。桌面端到端（nsh run）留手动回归。
+
+环境服务 sidecar：安装位置（2026-12-14）：
+  打包限制：NSH 的 assets 只包含图片/字体/声音（TSX 导入或 crate 的 assets!），
+  不能携带可执行文件；`nsh package` 也不支持额外资源清单。因此 sidecar 二进制目前
+  按候选路径发现：<dataDir>/server/ 副本 → ~/.local/bin/t1code-nsh-server（安装位置）
+  → 仓库 server/target/release|debug（开发）。发布流程需要一个后置步骤把二进制放到
+  ~/.local/bin 或随 .app/Contents/MacOS 一起分发，并在需要时写入 dataDir 副本；
+  未安装时 Diagnostics 行会显示“server binary is missing”及构建命令。
