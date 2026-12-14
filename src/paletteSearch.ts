@@ -2,8 +2,8 @@
 // packages/shared/src/paletteSearch.ts (foldCharacter/foldInPlace/
 // foldWords/foldSearchQuery semantics; scoring tiers mirror the original
 // quality classes — exact > phrase > whole-word > prefix > subsequence —
-// without its accent-index phrase machinery, typo tolerance, or recency
-// boosting, which are recorded deviations).
+// without its accent-index phrase machinery or recency boosting, which
+// are recorded deviations; a single typo per word is tolerated).
 
 export interface SearchRange {
   start: number;
@@ -90,6 +90,51 @@ export interface PaletteLabelMatch {
   ranges: SearchRange[];
 }
 
+/** Numbers never match with a typo (original: pull request numbers must
+ * stay distinct); a word with digits ("t3code") still may. */
+function isAllDigits(token: string): boolean {
+  return /^[0-9]+$/.test(token);
+}
+
+/** One insertion, deletion or substitution apart (original typo pass). */
+function withinOneEdit(query: string, candidate: string): boolean {
+  if (query === candidate) return true;
+  const [shorter, longer] =
+    query.length <= candidate.length ? [query, candidate] : [candidate, query];
+  if (longer.length - shorter.length > 1) return false;
+  let i = 0;
+  while (i < shorter.length && shorter[i] === longer[i]) i++;
+  if (shorter.length === longer.length) {
+    return shorter.slice(i + 1) === longer.slice(i + 1);
+  }
+  return shorter.slice(i) === longer.slice(i + 1);
+}
+
+/**
+ * Typo tier (original matchToken's typo pass): a single mistyped letter at
+ * a word start, keeping the first letter, unless the token is all digits.
+ */
+function typoMatch(
+  phrase: string,
+  folded: string,
+  starts: boolean[],
+): PaletteLabelMatch | null {
+  const token = phrase.trim();
+  if (token.length < 3 || token.includes(" ") || isAllDigits(token)) return null;
+  for (let i = 0; i < folded.length; i++) {
+    if (!starts[i]) continue;
+    for (const len of [token.length - 1, token.length, token.length + 1]) {
+      if (len < 2 || i + len > folded.length) continue;
+      const candidate = folded.slice(i, i + len);
+      if (candidate[0] !== token[0]) continue;
+      if (withinOneEdit(token, candidate)) {
+        return { score: 55, ranges: [{ start: i, end: i + len }] };
+      }
+    }
+  }
+  return null;
+}
+
 function subsequenceMatch(phrase: string, folded: string): PaletteLabelMatch | null {
   const needle = phrase.replace(/\s+/g, "");
   if (!needle) return null;
@@ -153,7 +198,7 @@ export function scorePaletteLabel(foldedQuery: string, label: string): PaletteLa
     if (!found) {
       allPresent = false;
       allWhole = false;
-      return subsequenceMatch(phrase, folded);
+      return typoMatch(phrase, folded, starts) ?? subsequenceMatch(phrase, folded);
     }
     if (whole) wordRanges.push(whole);
     else {
@@ -171,7 +216,7 @@ export function scorePaletteLabel(foldedQuery: string, label: string): PaletteLa
       }
     }
   }
-  return subsequenceMatch(phrase, folded);
+  return typoMatch(phrase, folded, starts) ?? subsequenceMatch(phrase, folded);
 }
 
 /** Score-filter + stable sort by descending score, keeping the match ranges. */

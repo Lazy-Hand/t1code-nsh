@@ -1,4 +1,4 @@
-import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef } from "nsh";
+import { appInfo, Clipboard, colorScheme, effect, Image, keymap, Scroll, signal, Storage, Text, token, View, type JSX, type InputRef, type ViewRef } from "nsh";
 import { platform } from "process";
 import { Notifications } from "nsh";
 import { AlertDialog, Button, Checkbox, ContextMenu, DiffView, Input, Menu, MenuItem, MenuSeparator, Popover, Select, Slider, Switch } from "nsh/base";
@@ -197,6 +197,17 @@ import {
 import { listRemoteDirectory, loadT3ProjectScripts, type RemoteDirEntry } from "./workspace";
 import { killTerminalSession, TerminalPane } from "./TerminalPane";
 import { BOT_TEMPLATES, botsLoaded, DEFAULT_BOT_MAX_MEMORY_BYTES, DEFAULT_BOT_MAX_SOUL_BYTES, flashSettingsToast, formatByteCount, settingsToast, utf8ByteLength, type BotTemplateId } from "./bots";
+import {
+  ADVANCED_TYPOGRAPHY_TARGET_IDS,
+  clearSettingsSearchTarget,
+  filterSettingsSearchItems,
+  normalizeSearchText,
+  revealSettingsSearchTarget,
+  searchSettingsItems,
+  settingsSearchTarget,
+  type SettingsSearchItem,
+} from "./settingsSearch";
+import { SETTINGS_SEARCH_ITEMS as PORTED_SETTINGS_SEARCH_ITEMS } from "./settingsSearchData";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
@@ -919,9 +930,34 @@ function SettingRow(props: {
   resetLabel?: string;
   preview?: JSX.Element;
   children?: JSX.Element;
+  searchId?: string;
 }) {
+  let rowRef: ViewRef | null = null;
+  const isTarget = () => {
+    const tg = settingsSearchTarget();
+    if (!tg) return false;
+    if (props.searchId && tg.id === props.searchId) return true;
+    return normalizeSearchText(tg.title) === normalizeSearchText(props.label);
+  };
+  effect(() => {
+    if (!isTarget() || !rowRef) return;
+    const nonce = settingsSearchTarget()?.nonce;
+    rowRef.reveal({ vertical: "center" });
+    if (nonce !== undefined) {
+      setTimeout(() => clearSettingsSearchTarget(nonce), 1600);
+    }
+  });
   return (
-    <View class={props.first ? "" : "border-t border-border/50"}>
+    <View
+      ref={(r) => {
+        rowRef = r;
+      }}
+      testID={isTarget() ? "settings-search-target" : undefined}
+      class={
+        (props.first ? "" : "border-t border-border/50") +
+        (isTarget() ? " bg-accent/40 rounded-md" : "")
+      }
+    >
     <View class="flex-row items-start gap-8 py-3">
       <View class="flex-1 min-w-0 gap-1">
         <View class="flex-row items-center gap-1.5">
@@ -1361,8 +1397,12 @@ function RetentionInput(props: {
 }
 
 /** Folds power-user rows at the end of a section (original AdvancedSettings). */
-function AdvancedSettings(props: { children?: JSX.Element }) {
+function AdvancedSettings(props: { children?: JSX.Element; targetIds?: string[] }) {
   const open = signal(false);
+  effect(() => {
+    const tg = settingsSearchTarget();
+    if (tg && props.targetIds?.includes(tg.id)) open.set(true);
+  });
   return (
     <View>
       <Button
@@ -2228,7 +2268,7 @@ export function SettingsView(props: {
   });
   const loginFor = signal<ProviderInstance | null>(null);
   const installFor = signal<ProviderInstance | null>(null);
-  const SETTINGS_SEARCH_INDEX: { section: string; label: TranslationKey; keywords?: string }[] = [
+  const NSH_ONLY_RAW: { section: string; label: TranslationKey; keywords?: string }[] = [
     { section: "appearance", label: "Chat width" },
     { section: "appearance", label: "Interface font" },
     { section: "appearance", label: "Monospace font" },
@@ -2342,23 +2382,57 @@ export function SettingsView(props: {
     { section: "diffs", label: "Open subagents, pull requests, and changes panels proactively" },
     { section: "diffs", label: "Open pull requests in T3 Code", keywords: "pr commit links github browser external click default pull request view panel" },
   ];
-  const settingsSearchResults = () => {
-    const q = query().trim().toLowerCase();
-    if (!q) return [];
-    return SETTINGS_SEARCH_INDEX.filter(
-      (entry) =>
-        entry.label.toLowerCase().includes(q) ||
-        t(entry.label).toLowerCase().includes(q) ||
-        (entry.keywords ?? "").includes(q),
-    ).slice(0, 24);
-  };
+  const NSH_ONLY_SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = NSH_ONLY_RAW.map((entry) => ({
+    id: "nsh-" + entry.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+    section: entry.section,
+    title: entry.label,
+    ...(entry.keywords ? { searchTerms: [entry.keywords] } : {}),
+  }));
+  const portedSearchKeys = new Set(
+    PORTED_SETTINGS_SEARCH_ITEMS.map((item) => item.section + "|" + normalizeSearchText(item.title)),
+  );
+  const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
+    ...PORTED_SETTINGS_SEARCH_ITEMS,
+    ...NSH_ONLY_SETTINGS_SEARCH_ITEMS.filter(
+      (item) => !portedSearchKeys.has(item.section + "|" + normalizeSearchText(item.title)),
+    ),
+  ];
+  const availableSettingsSearchItems = () =>
+    filterSettingsSearchItems(SETTINGS_SEARCH_INDEX, {
+      secretProvidersOnlyAvailable: props.secretProviders.length > 0,
+      mcpGatewayAvailable: props.labsSettings.mcpGatewayEnabled === true,
+    });
+  const settingsSearchResults = () =>
+    searchSettingsItems(
+      query(),
+      availableSettingsSearchItems(),
+      (message) => t(message as TranslationKey),
+      (section) => sectionLabelOf(section),
+    );
   const searchActiveClamped = () => {
     const r = settingsSearchResults();
     return r.length ? Math.min(searchActive(), r.length - 1) : 0;
   };
-  const sectionLabelOf = (id: string) => SECTIONS.find((x) => x.id === id)?.label ?? id;
+  const sectionLabelOf = (id: string) =>
+    SECTIONS.find((x) => x.id === id)?.label ?? (id === "diagnostics" ? "Diagnostics" : id);
   const query = signal("");
   const searchActive = signal(0);
+  const searchScrollActive = signal(true);
+  const searchResultRefs = new Map<string, ViewRef>();
+  effect(() => {
+    const results = settingsSearchResults();
+    if (!results.length || !searchScrollActive()) return;
+    const item = results[Math.min(searchActive(), results.length - 1)];
+    if (item) searchResultRefs.get(item.id)?.reveal({ vertical: "nearest" });
+  });
+  const pickSettingsSearchResult = (entry: SettingsSearchItem) => {
+    const targetId = entry.targetId ?? entry.id;
+    if (ADVANCED_TYPOGRAPHY_TARGET_IDS.has(targetId) && !props.settings.separateFonts) {
+      props.onChange({ separateFonts: true });
+    }
+    revealSettingsSearchTarget(targetId, t(entry.title as TranslationKey));
+    section.set(entry.section);
+  };
   return (
     <View class="flex-1 bg-background flex-row" style={{ position: "relative" }}>
       <View class="w-[256px] shrink-0 border-r border-border bg-sidebar">
@@ -2373,12 +2447,15 @@ export function SettingsView(props: {
               onChange={(e) => {
                 query.set(e.value);
                 searchActive.set(0);
+                searchScrollActive.set(true);
               }}
               onKeyPress={(e) => {
                 const results = settingsSearchResults();
                 if (e.key === "down" && results.length) {
+                  searchScrollActive.set(true);
                   searchActive.set((searchActiveClamped() + 1) % results.length);
                 } else if (e.key === "up" && results.length) {
+                  searchScrollActive.set(true);
                   searchActive.set(
                     (searchActiveClamped() - 1 + results.length) % results.length,
                   );
@@ -2389,7 +2466,7 @@ export function SettingsView(props: {
               }}
               onSubmit={() => {
                 const r = settingsSearchResults()[searchActiveClamped()];
-                if (r) section.set(r.section);
+                if (r) pickSettingsSearchResult(r);
               }}
               placeholder={t("Search")}
               class="flex-1 text-sm py-1.5"
@@ -2423,20 +2500,27 @@ export function SettingsView(props: {
                   const active = idx === searchActiveClamped();
                   return (
                     <Button
+                      ref={(r) => {
+                        if (r) searchResultRefs.set(entry.id, r);
+                      }}
                       class={
                         "flex-row items-center gap-2.5 rounded-md px-2.5 py-1.5 min-h-10 " +
                         (active ? "bg-accent" : "hover:bg-accent/60")
                       }
-                      accessibilityLabel={entry.label}
-                      onPress={() => section.set(entry.section)}
+                      accessibilityLabel={t(entry.title as TranslationKey)}
+                      onMouseMove={() => {
+                        searchScrollActive.set(false);
+                        searchActive.set(idx);
+                      }}
+                      onPress={() => pickSettingsSearchResult(entry)}
                     >
-                      {sec ? <Icon name={sec.icon} size={16} /> : null}
+                      <Icon name={sec?.icon ?? "settings-2"} size={16} />
                       <View class="flex-1 min-w-0">
                         <Text
                           class="text-sm font-medium text-foreground"
                           style={{ numberOfLines: 1 }}
                         >
-                          {t(entry.label)}
+                          {t(entry.title as TranslationKey)}
                         </Text>
                         <Text
                           class="text-[10px] text-muted-foreground"
@@ -3795,6 +3879,19 @@ function SettingsContent(props: SettingsContentProps) {
         rows: [
           { label: t("Diff: Toggle"), keys: keymap.label("mod+d") },
           { label: t("Preview: Toggle"), keys: keymap.label("mod+shift+j") },
+        ],
+      },
+      {
+        title: "Usage",
+        rows: [
+          { label: t("Usage: Toggle"), keys: keymap.label("mod+u") },
+          { label: t("Usage: Cost"), keys: "c" },
+          { label: t("Usage: Tokens"), keys: "t" },
+          { label: t("Usage: Limits"), keys: "l" },
+          { label: t("Usage: Period: Past 24h"), keys: keymap.label("mod+shift+1") },
+          { label: t("Usage: Period: 7 days"), keys: keymap.label("mod+shift+2") },
+          { label: t("Usage: Period: 30 days"), keys: keymap.label("mod+shift+3") },
+          { label: t("Usage: Period: 90 days"), keys: keymap.label("mod+shift+4") },
         ],
       },
     ];
@@ -5878,7 +5975,7 @@ const renderBrowserSettings = () => {
               onChange={(v) => setBs({ restoreTabs: v })}
             />
           </SettingRow>
-          <AdvancedSettings>
+          <AdvancedSettings targetIds={["browser-default-viewport"]}>
             <View>
               <SettingRow
                 controlWidth={320}
@@ -9403,23 +9500,48 @@ const renderThreads = () => {
     apply: (sel: ModelSelection | null) => void,
   ) => {
     if (!sel) return null;
-    const efforts =
-      props.catalog?.providers
-        .find((p) => p.id === sel.providerID)
-        ?.models.find((m) => m.id === sel.modelID)?.efforts ?? [];
-    if (efforts.length <= 1) return null;
+    const catModel = props.catalog?.providers
+      .find((p) => p.id === sel.providerID)
+      ?.models.find((m) => m.id === sel.modelID);
+    const efforts = catModel?.efforts ?? [];
+    const traitDescs = (catModel?.descriptors ?? []).filter(
+      (d) =>
+        d.type === "select" &&
+        !["variant", "effort", "reasoningEffort", "thinking", "reasoning"].includes(d.id),
+    );
+    if (efforts.length <= 1 && !traitDescs.length) return null;
     return (
-      <MiniSelect
-        value={sel.effort ?? "default"}
-        options={[
-          { value: "default", label: t("Default") },
-          ...efforts.map((e) => ({ value: e, label: e })),
-        ]}
-        accessibilityLabel={t("Effort")}
-        onChange={(v) =>
-          apply(v === "default" ? { ...sel, effort: undefined } : { ...sel, effort: v })
-        }
-      />
+      <View class="flex-row items-center gap-2">
+        {efforts.length > 1 ? (
+          <MiniSelect
+            value={sel.effort ?? "default"}
+            options={[
+              { value: "default", label: t("Default") },
+              ...efforts.map((e) => ({ value: e, label: e })),
+            ]}
+            accessibilityLabel={t("Effort")}
+            onChange={(v) =>
+              apply(v === "default" ? { ...sel, effort: undefined } : { ...sel, effort: v })
+            }
+          />
+        ) : null}
+        {traitDescs.map((d) => (
+          <MiniSelect
+            value={
+              (typeof sel.options?.[d.id] === "string" ? (sel.options[d.id] as string) : undefined) ??
+              d.currentValue ??
+              d.options?.find((o) => o.isDefault)?.id ??
+              d.options?.[0]?.id ??
+              ""
+            }
+            options={(d.options ?? []).map((o) => ({ value: o.id, label: o.label ?? o.id }))}
+            accessibilityLabel={d.label}
+            onChange={(v) =>
+              apply({ ...sel, options: { ...(sel.options ?? {}), [d.id]: v } })
+            }
+          />
+        ))}
+      </View>
     );
   };
   const sameSnoozePresets = (list: SnoozePresetSetting[]) => {
@@ -9972,7 +10094,7 @@ const renderThreads = () => {
               />
             </View>
           </SettingRow>
-          <AdvancedSettings>
+          <AdvancedSettings targetIds={["thread-title-instructions", "response-streaming"]}>
             <SettingRow
               label={t("Thread title instructions")}
               description={t("Appended to the prompt for new and regenerated thread titles.")}
@@ -10502,7 +10624,7 @@ const renderSourceControl = () => {
               </SettingRow>
             </>
           ) : null}
-          <AdvancedSettings>
+          <AdvancedSettings targetIds={["follow-change-request-templates", "source-control-writing-style", "review-guide-model", "review-guide-instructions"]}>
             <View>
               <SettingRow
                 label={t("Follow pull request templates")}
@@ -10630,7 +10752,7 @@ const renderWorktrees = () => {
               onChange={(v) => setWt({ startFromOrigin: v })}
             />
           </SettingRow>
-          <AdvancedSettings>
+          <AdvancedSettings targetIds={["worktree-submodules"]}>
             <View>
               <SettingRow
                 label={t("Worktree submodules")}
@@ -10989,7 +11111,7 @@ const cleanupRows = (
         onChange={(n) => update({ afterDays: n })}
       />
     </SettingRow>
-    <AdvancedSettings>
+    <AdvancedSettings targetIds={["storage-worktrees", "storage-worktree-keep-when"]}>
       <View>
     <SettingRow
       label={t("Delete settled worktrees")}
@@ -12445,7 +12567,7 @@ const renderProjects = () => {
                       accessibilityLabel={t("Send shortcut")}
                     />
                   </SettingRow>
-                  <AdvancedSettings>
+                  <AdvancedSettings targetIds={["skills-in-slash-menu"]}>
                     <SettingRow
                       label={t("Show skills in slash menu")}
                       description={t(
@@ -15508,7 +15630,7 @@ const renderProjects = () => {
                       />
                     </View>
                   </SettingRow>
-                  <AdvancedSettings>
+                  <AdvancedSettings targetIds={["panel-animations"]}>
                     <SettingRow
                       label={t("Panel animations")}
                       description={t("Set how fast panels open and close.")}
@@ -15748,7 +15870,7 @@ const renderProjects = () => {
                       />
                     </View>
                   </SettingRow>
-                  <AdvancedSettings>
+                  <AdvancedSettings targetIds={["separate-fonts", "font-smoothing"]}>
                     <SettingRow
                       label={t("Separate fonts")}
                       description={t("Set the prompt, code, and terminal fonts separately instead of one monospace font.")}

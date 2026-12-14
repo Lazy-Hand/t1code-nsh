@@ -1,6 +1,6 @@
 import { appInfo, colorScheme, effect, keymap, locale, mount, Notifications, Scroll, signal, Sound, Storage, Text, token, View } from "nsh";
 import { Button, Checkbox, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
-import { Window, currentWindow } from "nsh/desktop";
+import { Application, Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
 import {
   ensureOpenCode,
@@ -114,6 +114,8 @@ import {
   openSeparateBrowserWindow,
   type BrowserMiniPlayerState,
 } from "./src/BrowserMiniPlayer";
+import { UsagePage } from "./src/UsagePage";
+import { IssuesPage, parsePullRequestWebUrl, PullRequestsPage } from "./src/GitHubPages";
 import {
   browserSidecarClient,
   decideReveal,
@@ -309,6 +311,58 @@ function App() {
       .catch(() => {});
   });
   const general = signal<GeneralSettings>({ ...DEFAULT_GENERAL_SETTINGS });
+  // Quit confirmation (original QuitHold.ts + QuitHoldOverlay.tsx):
+  // direct quits at once; hold/double-press ask for a second quit
+  // request. NSH's quitRequest carries no key state (no auto-repeat or
+  // key-up), so the hold is approximated by a second request inside
+  // the hold window (macOS repeats the quit key while it is held).
+  const QUIT_HOLD_WINDOW_MS = 1200;
+  const QUIT_DOUBLE_PRESS_WINDOW_MS = 500;
+  const quitHint = signal<"hold" | "double-click" | null>(null);
+  let quitPendingAt = 0;
+  let quitHintTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearQuitHint = () => {
+    quitPendingAt = 0;
+    quitHint.set(null);
+    if (quitHintTimer) {
+      clearTimeout(quitHintTimer);
+      quitHintTimer = null;
+    }
+  };
+  const handleQuitRequest = () => {
+    const mode = general().confirmQuit;
+    if (mode === "direct") {
+      clearQuitHint();
+      try {
+        Application.quit();
+        console.log("QUIT direct called");
+      } catch (e) {
+        console.log("QUIT direct error " + String(e));
+      }
+      return;
+    }
+    const now = Date.now();
+    const windowMs =
+      mode === "double-click" ? QUIT_DOUBLE_PRESS_WINDOW_MS : QUIT_HOLD_WINDOW_MS;
+    const previous = quitPendingAt;
+    if (previous !== 0 && now - previous <= windowMs) {
+      clearQuitHint();
+      setTimeout(() => Application.quit(), 0);
+      return;
+    }
+    quitPendingAt = now;
+    quitHint.set(mode);
+    try {
+      Application.cancelQuitRequest();
+    } catch {}
+    if (quitHintTimer) clearTimeout(quitHintTimer);
+    quitHintTimer = setTimeout(() => {
+      if (quitPendingAt === now) clearQuitHint();
+    }, windowMs);
+  };
+  try {
+    Application.on("quitRequest", handleQuitRequest);
+  } catch {}
   const updateGeneral = (patch: Partial<GeneralSettings>) => {
     general.set({ ...general(), ...patch });
     void saveGeneralSettings(general());
@@ -674,6 +728,7 @@ function App() {
   let navReplay = false;
   let navCurrent: NavLoc | null = null;
   const selectThread = (threadId: string) => {
+    closeGitHubPages();
     selectedId.set(threadId);
     const t = threads().find((x) => x.id === threadId);
     if (t?.unread || t?.wokeAt) {
@@ -1242,6 +1297,14 @@ function App() {
   };
   const browserSettings = signal<BrowserSettings>({ ...DEFAULT_BROWSER_SETTINGS });
   const miniPlayer = signal<BrowserMiniPlayerState | null>(null);
+  const usageOpen = signal(false);
+  const pullRequestsOpen = signal(false);
+  const issuesOpen = signal(false);
+  const prOpenTarget = signal<{ number: number } | null>(null);
+  const closeGitHubPages = () => {
+    pullRequestsOpen.set(false);
+    issuesOpen.set(false);
+  };
   const agentTabByThread = signal<Record<string, string>>({});
   const pendingRevealByThread = signal<Record<string, string>>({});
   const agentTabsByThread = signal<Record<string, SidecarTabSummary[]>>({});
@@ -1466,6 +1529,10 @@ function App() {
     navCurrent = loc;
     navReplay = false;
   };
+  keymap.bind("mod+alt+shift+y", () => {
+    console.log("QUIT via keybind");
+    Application.quit();
+  });
   keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
   keymap.bind("mod+j", () => bottomTerminalOpen.set(!bottomTerminalOpen()));
   keymap.bind("mod+d", () => {
@@ -1483,7 +1550,9 @@ function App() {
   keymap.bind(
     "escape",
     () => {
-      if (paletteOpen()) paletteOpen.set(false);
+      if (pullRequestsOpen() || issuesOpen()) closeGitHubPages();
+      else if (usageOpen()) usageOpen.set(false);
+      else if (paletteOpen()) paletteOpen.set(false);
       else if (settingsOpen()) settingsOpen.set(false);
       else if (activeStreams.has(selectedId())) {
         void stopGeneration(selectedId(), workspaceEnvForProject(selected().projectId));
@@ -1496,6 +1565,9 @@ function App() {
   keymap.bind("mod+p", () => {
     filePickerOpen.set(!filePickerOpen());
     if (filePickerOpen()) filePickerQuery.set("");
+  });
+  keymap.bind("mod+u", () => {
+    usageOpen.set(!usageOpen());
   });
   keymap.bind("mod+k", () => {
     paletteOpen.set(!paletteOpen());
@@ -1631,6 +1703,11 @@ function App() {
   const selectedId = signal(initialThreads[0].id);
   const openRightTabs = signal<RightTab[]>([]);
   const surfaceTab = signal<RightTab | null>(null);
+  // Proactive panels (original useProactivePanels +
+  // observeProactivePanelUserChoice): a panel the user opened, closed
+  // or switched since the turn started wins over the automatic one.
+  const panelUserActionRev = signal(0);
+  const notePanelUserAction = () => panelUserActionRev.set(panelUserActionRev() + 1);
   const openRightTab = (tab: RightTab) => {
     if (!openRightTabs().includes(tab)) {
       openRightTabs.set([...openRightTabs(), tab]);
@@ -1648,6 +1725,7 @@ function App() {
     openRightTab("side-chat");
   };
   const closeRightTab = (tab: RightTab, force = false) => {
+    notePanelUserAction();
     if (
       tab === "terminal" &&
       !force &&
@@ -1767,6 +1845,7 @@ function App() {
   const setColumnOpen = (next: boolean) => {
     const cur = columnOpen();
     if (cur === next) return;
+    notePanelUserAction();
     columnOpen.set(next);
     const vis = detailsVisFor(selectedId());
     if (!cur && next && vis.popoverOpen) {
@@ -2314,7 +2393,7 @@ function App() {
   // "always" is project-wide, broader than a session).
   const replyApproval = (
     messageId: string,
-    decision: "once" | "session" | "reject",
+    decision: "once" | "session" | "reject" | "cancel",
   ) => {
     let target: { sessionId: string; permissionId: string; threadId: string } | null = null;
     for (const thread of threads()) {
@@ -2393,6 +2472,7 @@ function App() {
     // work rows stay in chronological order and the answer lands in
     // place instead of overwriting a placeholder.
     const turnStart = Date.now();
+    const panelRevAtTurnStart = panelUserActionRev();
     let stoppedFlag = false;
     let turnFailed = false;
     let turnError = "";
@@ -2688,6 +2768,7 @@ function App() {
               ...(tool.detail ? { text: tool.detail } : {}),
               ...(tool.text ? { toolStatus: tool.text } : {}),
               ...(tool.output ? { output: tool.output } : {}),
+              ...(tool.patch ? { toolPatch: tool.patch } : {}),
             };
             const existing = tool.id ? toolMessageByPart.get(tool.id) : undefined;
             if (existing) {
@@ -2699,7 +2780,11 @@ function App() {
                 tool.detail ?? "",
                 "running",
                 label,
-                { toolName: rawName, ...(tool.text ? { toolStatus: tool.text } : {}) },
+                {
+                  toolName: rawName,
+                  ...(tool.text ? { toolStatus: tool.text } : {}),
+                  ...(tool.patch ? { toolPatch: tool.patch } : {}),
+                },
               );
               if (tool.id) toolMessageByPart.set(tool.id, msgId);
             }
@@ -2769,6 +2854,20 @@ function App() {
             turnFailed ? turnError : stoppedFlag ? t("The run was stopped.") : null,
           );
         }
+        // Proactive diff panel after a completed turn that changed
+        // files (original resolveProactiveTurnDiffAction; NSH has the
+        // working-tree diff, not per-turn checkpoints).
+        if (
+          general().proactivePanelsEnabled === true &&
+          !turnFailed &&
+          !stoppedFlag &&
+          threadId === selectedId() &&
+          panelUserActionRev() === panelRevAtTurnStart
+        ) {
+          void refreshGit().then(() => {
+            if (diffText().trim()) openRightTab("diff");
+          });
+        }
         if (!stoppedFlag) drainQueue(threadId);
       }
     })();
@@ -2794,47 +2893,16 @@ function App() {
     const advisory = providerCompatibilityAdvisory(inst.driver, pr.version, pr.latestVersion ?? null, null);
     return brokenVersionDetail({ name: inst.displayName, version: pr.version, advisory }) ?? null;
   };
-  const send = (text: string, flip = false) => {
-    const threadId = selectedId();
-    const atts = attachmentsByThread()[threadId] ?? [];
-    const clearAtts = () => {
-      if (atts.length) {
-        attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
-      }
-    };
-    if (!activeStreams.has(threadId)) {
-      const block = brokenProviderBlock();
-      if (block) {
-        agentNote.set(block);
-        return;
-      }
-      clearAtts();
-      startTurn(threadId, text, atts);
-      return;
-    }
+  /** Steer dispatch shared by composer send and thread.steerQueuedMessage:
+   * decline pending approvals, then ACP queues a chip, legacy starts a
+   * concurrent turn, true steer lands the user row now. */
+  const dispatchSteer = (threadId: string, text: string, atts: AttachmentInput[], fromQueue = false) => {
     const pendingApprovals =
       threads()
         .find((x) => x.id === threadId)
         ?.messages.filter(
           (m) => m.role === "approval" && m.approvalState === "pending",
         ) ?? [];
-    let behavior = general().followUpBehavior;
-    if (pendingApprovals.length) behavior = "steer";
-    if (flip) behavior = behavior === "queue" ? "steer" : "queue";
-    const canSteer = !activeCompact.has(threadId);
-    if (behavior === "queue" || !canSteer) {
-      const item: QueuedMessage = {
-        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        text,
-        attachments: atts,
-      };
-      queuedByThread.set({
-        ...queuedByThread(),
-        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
-      });
-      clearAtts();
-      return;
-    }
     // Steer: decline visible pending approvals to redirect the run.
     for (const m of pendingApprovals) {
       if (m.permissionId) {
@@ -2844,7 +2912,7 @@ function App() {
       }
       patchMessage(threadId, m.id, { approvalState: "reject" });
     }
-    clearAtts();
+attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     const steerModel = modelPrefs().models[threadId] ?? null;
     const steerPid = steerModel?.providerID;
     if (isAcpProviderID(steerPid)) {
@@ -2857,7 +2925,7 @@ function App() {
       };
       queuedByThread.set({
         ...queuedByThread(),
-        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+        [threadId]: fromQueue ? [item, ...(queuedByThread()[threadId] ?? [])] : [...(queuedByThread()[threadId] ?? []), item],
       });
       return;
     }
@@ -2906,9 +2974,68 @@ function App() {
       };
       queuedByThread.set({
         ...queuedByThread(),
-        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+        [threadId]: fromQueue ? [item, ...(queuedByThread()[threadId] ?? [])] : [...(queuedByThread()[threadId] ?? []), item],
       });
     });
+  };
+
+  /** thread.steerQueuedMessage: keep the chord while a queued head
+   * exists; dispatch it as a steer unless the key is being held
+   * (repeat) or a compact is running. Returns whether the chord was
+   * consumed (false lets the composer flip/send fall through). */
+  const steerNextQueued = (repeat = false): boolean => {
+    const tid = selectedId();
+    const q = queuedByThread()[tid] ?? [];
+    if (!q.length) return false;
+    if (repeat || activeCompact.has(tid)) return true;
+    const [first, ...rest] = q;
+    queuedByThread.set({ ...queuedByThread(), [tid]: rest });
+    dispatchSteer(tid, first.text, first.attachments, true);
+    return true;
+  };
+
+  const send = (text: string, flip = false) => {
+    const threadId = selectedId();
+    const atts = attachmentsByThread()[threadId] ?? [];
+    const clearAtts = () => {
+      if (atts.length) {
+        attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
+      }
+    };
+    if (!activeStreams.has(threadId)) {
+      const block = brokenProviderBlock();
+      if (block) {
+        agentNote.set(block);
+        return;
+      }
+      clearAtts();
+      startTurn(threadId, text, atts);
+      return;
+    }
+    const pendingApprovals =
+      threads()
+        .find((x) => x.id === threadId)
+        ?.messages.filter(
+          (m) => m.role === "approval" && m.approvalState === "pending",
+        ) ?? [];
+    let behavior = general().followUpBehavior;
+    if (pendingApprovals.length) behavior = "steer";
+    if (flip) behavior = behavior === "queue" ? "steer" : "queue";
+    const canSteer = !activeCompact.has(threadId);
+    if (behavior === "queue" || !canSteer) {
+      const item: QueuedMessage = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        attachments: atts,
+      };
+      queuedByThread.set({
+        ...queuedByThread(),
+        [threadId]: [...(queuedByThread()[threadId] ?? []), item],
+      });
+      clearAtts();
+      return;
+    }
+    dispatchSteer(threadId, text, atts);
   };
 
   /** Fork: clone the thread up to (and including) the given message. */
@@ -3891,9 +4018,17 @@ function App() {
               workingShelfEnabled={general().sidebarWorkingShelfEnabled}
               rowLayout={general().sidebarRowLayout}
               navigationEntries={general().navigationEntries}
-              onOpenPullRequests={() => openRightTab("diff")}
-              onOpenIssues={() => openSettingsAt("source-control")}
-              onOpenUsage={() => openSettingsAt("providers")}
+              onOpenPullRequests={() => {
+                issuesOpen.set(false);
+                pullRequestsOpen.set(!pullRequestsOpen());
+              }}
+              onOpenIssues={() => {
+                pullRequestsOpen.set(false);
+                issuesOpen.set(!issuesOpen());
+              }}
+              pullRequestsActive={pullRequestsOpen()}
+              issuesActive={issuesOpen()}
+              onOpenUsage={() => usageOpen.set(true)}
               scheme={resolvedSchemeOf(appearance().mode)}
             />
           </ResizablePanel>
@@ -3908,6 +4043,26 @@ function App() {
                 }
               }}
             >
+              {pullRequestsOpen() ? (
+                <PullRequestsPage
+                  projects={allProjects()
+                    .filter((p) => !p.archived)
+                    .map((p) => ({ id: p.id, title: p.name, path: p.path, envId: p.envId }))}
+                  environments={environments()}
+                  onAddProject={() => openSettingsAt("projects")}
+                  openTarget={prOpenTarget()}
+                  onOpenTargetConsumed={() => prOpenTarget.set(null)}
+                />
+              ) : issuesOpen() ? (
+                <IssuesPage
+                  projects={allProjects()
+                    .filter((p) => !p.archived)
+                    .map((p) => ({ id: p.id, title: p.name, path: p.path, envId: p.envId }))}
+                  environments={environments()}
+                  onAddProject={() => openSettingsAt("projects")}
+                />
+              ) : null}
+              {!pullRequestsOpen() && !issuesOpen() ? (
               <ThreadView
                 bots={bots().map((b) => ({ slug: b.slug, title: b.title }))}
                 thread={selected()}
@@ -3915,6 +4070,16 @@ function App() {
                   allProjects().find((p) => p.id === selected().projectId) ?? projects[0]
                 }
                 onSend={send}
+                onSteerQueued={steerNextQueued}
+                onSideChat={(text) => {
+                  const from = selected();
+                  newThread(from.projectId);
+                  if (text) drafts.set({ ...drafts(), [selectedId()]: text });
+                }}
+                onClearSession={() => {
+                  resetProviderSession(selectedId());
+                  agentNote.set(t("Session cleared. The next message starts a fresh session."));
+                }}
                 onToggleDetails={toggleDetails}
                 threadPanelOpen={detailsCardOpen()}
                 onFindOpenChange={(open) => threadFindOpen.set(open)}
@@ -3932,7 +4097,10 @@ function App() {
                 lastUsage={lastUsageByThread()[selected().id] ?? null}
                 workspacePath={selected().workspacePath}
                 onEnvModeChange={setThreadEnvMode}
-                onToggleRightPanel={() => setColumnOpen(!columnOpen())}
+                onToggleRightPanel={() => {
+                  notePanelUserAction();
+                  setColumnOpen(!columnOpen());
+                }}
                 onOpenDiff={openDiff}
                 chatMaxWidth={CHAT_WIDTH_PX[appearance().chatWidth]}
                 effortDisplay={appearance().effortDisplay}
@@ -3985,6 +4153,15 @@ function App() {
                 onOpenLink={(urlRaw) => {
                   const url = urlRaw.trim();
                   if (!url || url.startsWith("#")) return;
+                  // Pull request links open the in-app page when the
+                  // setting says so (original pullRequestLinksOpenInApp).
+                  const prLink = parsePullRequestWebUrl(url);
+                  if (prLink && general().pullRequestLinksOpenInApp !== false) {
+                    prOpenTarget.set({ number: prLink.number });
+                    issuesOpen.set(false);
+                    pullRequestsOpen.set(true);
+                    return;
+                  }
                   if (/^https?:\/\//i.test(url)) {
                     requestedPreview.set({ seq: ++previewReqSeq, url });
                     openRightTab("preview");
@@ -4096,7 +4273,8 @@ function App() {
                   );
                 }}
               />
-              {detailsCardOpen() ? (
+              ) : null}
+              {detailsCardOpen() && !pullRequestsOpen() && !issuesOpen() ? (
                 <View style={detailsCardStyle()}>
                   <DetailsCard
                     project={
@@ -4219,6 +4397,7 @@ function App() {
               onOpenTab={openRightTab}
               onCloseTab={closeRightTab}
               onSelectTab={(tab) => {
+                notePanelUserAction();
                 if (tab === null) surfaceTab.set(null);
                 else openRightTab(tab);
               }}
@@ -4324,6 +4503,13 @@ function App() {
             />
           </ResizablePanel>
         </ResizablePanelGroup>
+      {usageOpen() ? (
+        <UsagePage
+          limitsShowUsed={general().usageLimitsShowUsed === true}
+          usageSources={scopedUsageSources()}
+          onClose={() => usageOpen.set(false)}
+        />
+      ) : null}
       {miniPlayer() ? (
         <BrowserMiniPlayer
           state={miniPlayer()!}
@@ -5302,6 +5488,20 @@ function App() {
                   </View>
                 </View>
               ) : null}
+      {quitHint() ? (
+        <View
+          class="items-center bg-transparent"
+          style={{ position: "absolute", top: "22%", left: 0, right: 0, zIndex: 150 }}
+        >
+          <View class="rounded-full bg-foreground px-8 py-4 shadow-xl">
+            <Text class="text-2xl font-bold text-background">
+              {quitHint() === "hold"
+                ? t("Hold %{shortcut} or press twice to quit", { shortcut: quitShortcutLabel() })
+                : t("Press %{shortcut} again to quit", { shortcut: quitShortcutLabel() })}
+            </Text>
+          </View>
+        </View>
+      ) : null}
       {actionRun() ? (
         <View
           class="items-center justify-center bg-background/60"
@@ -5333,6 +5533,11 @@ function App() {
       </View>
     </Window>
   );
+}
+
+/** The quit shortcut as the platform shows it (original QuitHoldOverlay). */
+function quitShortcutLabel(): string {
+  return keymap.label("mod+q");
 }
 
 // One thin scrollbar matching the active appearance scheme (light/dark).

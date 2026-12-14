@@ -6,6 +6,7 @@ import {
   keymap,
   List,
   Picker,
+  Scroll,
   signal,
   Storage,
   Text,
@@ -41,7 +42,9 @@ import {
 import { speakText, stopSpeaking } from "./agent";
 import { PERMISSION_MODE_LABELS } from "./agent";
 import { formatDateTimeTimestamp, formatDayAwareTimestamp, formatDuration, t } from "./i18n";
-import { diffStats } from "./workspace";
+import { diffStats, searchProjectFiles } from "./workspace";
+import { searchSlashRankItems, type SlashRankItem } from "./slashSearch";
+import { listPullRequestsPage, type PullRequestListItem } from "./agent";
 import type { EffortDisplay } from "./theme";
 import { PROJECT_ACTION_ICON_NAMES, type EnvironmentRecord, type ProjectAction, type ProviderInstance, type ScreenReaderAnnouncements, type SendShortcut, type ToolCallVisibility, type TimestampFormat, type VoiceShortcutMode } from "./persistence";
 import { Speech, type SpeechSession } from "nsh-extra";
@@ -317,6 +320,12 @@ export function ThreadView(props: {
   thread: Thread;
   project: Project;
   onSend: (text: string, flip?: boolean) => void;
+  /** thread.steerQueuedMessage: returns true when the chord was consumed. */
+  onSteerQueued?: (repeat: boolean) => boolean;
+  /** Built-in /side and /btw slash commands (absent = unavailable). */
+  onSideChat?: (text: string) => void;
+  /** Built-in /clear slash command (absent = unavailable). */
+  onClearSession?: () => void;
   onToggleDetails: () => void;
   /** SquareMenu pressed state: the details card for this thread is shown. */
   threadPanelOpen?: boolean;
@@ -361,7 +370,7 @@ export function ThreadView(props: {
   terminalFontSize: number;
   onApprovalReply: (
     messageId: string,
-    decision: "once" | "session" | "reject",
+    decision: "once" | "session" | "reject" | "cancel",
   ) => void;
   onToggleExpand: (messageId: string) => void;
   draft: string;
@@ -397,11 +406,37 @@ export function ThreadView(props: {
   /** SSH environment of the thread's project; undefined = local. */
   env?: EnvironmentRecord;
 }) {
-  const stopping = signal(false);
+  // Stop phases (original ComposerPrimaryActions useStopPhase): pending
+  // disables Stop for up to 10s (then timedOut re-enables it), landed
+  // guards the Send button for 500ms after the turn actually ends.
+  type StopPhase = "pending" | "timedOut" | "landed" | null;
+  const stopPhase = signal<StopPhase>(null);
+  let stopTimer: ReturnType<typeof setTimeout> | null = null;
+  const armStopTimer = (phase: StopPhase) => {
+    if (stopTimer) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
+    if (phase === "pending") {
+      stopTimer = setTimeout(() => {
+        if (stopPhase() === "pending") stopPhase.set("timedOut");
+      }, 10000);
+    } else if (phase === "landed") {
+      stopTimer = setTimeout(() => stopPhase.set(null), 500);
+    }
+  };
   const nowTick = signal(Date.now());
   setInterval(() => nowTick.set(Date.now()), 250);
   effect(() => {
-    if (props.thread.status !== "running") stopping.set(false);
+    const running = props.thread.status === "running";
+    const phase = stopPhase();
+    if ((phase === "pending" || phase === "timedOut") && !running) {
+      stopPhase.set("landed");
+      armStopTimer("landed");
+    } else if (phase === "landed" && running) {
+      stopPhase.set(null);
+      armStopTimer(null);
+    }
   });
   const localTerminalOpen = signal(false);
   const terminalOpen = () => props.terminalOpen ?? localTerminalOpen();
@@ -739,18 +774,42 @@ export function ThreadView(props: {
         ) : null}
       </Button>
       {msg.expanded ? (
-        <View style={{ marginLeft: 28 }} class="gap-1 pt-1 pb-1">
+        <Scroll style={{ marginLeft: 28, maxHeight: 280 }} class="pt-1 pb-1">
+          <View class="gap-1">
+          {msg.toolPatch?.path ? (
+            <Text class="text-xs font-mono text-muted-foreground">{msg.toolPatch.path}</Text>
+          ) : null}
+          {msg.toolPatch?.text ? (
+            <DiffView
+              patch={msg.toolPatch.text}
+              class="h-44"
+              fontFamily={props.codeFontFamily}
+              fontSize={props.codeFontSize}
+              layout="unified"
+              softWrap={props.wordWrap}
+            />
+          ) : msg.toolPatch && (msg.toolPatch.oldText !== undefined || msg.toolPatch.newText !== undefined) ? (
+            <DiffView
+              oldValue={msg.toolPatch.oldText ?? ""}
+              newValue={msg.toolPatch.newText ?? ""}
+              class="h-44"
+              fontFamily={props.codeFontFamily}
+              fontSize={props.codeFontSize}
+              layout="unified"
+              softWrap={props.wordWrap}
+            />
+          ) : null}
           {msg.text ? (
             <Text class="text-xs font-mono leading-5 text-foreground" style={{ userSelect: "text" }}>
               {msg.text}
             </Text>
           ) : null}
-          {msg.output && !extractPatch(msg.output) ? (
+          {msg.output && !extractPatch(msg.output) && !msg.toolPatch ? (
             <Text class="text-xs font-mono leading-5 text-foreground" style={{ userSelect: "text" }}>
               {msg.output}
             </Text>
           ) : null}
-          {extractPatch(msg.output) ? (
+          {extractPatch(msg.output) && !msg.toolPatch ? (
             <DiffView
               patch={extractPatch(msg.output)!}
               class="h-44"
@@ -763,7 +822,8 @@ export function ThreadView(props: {
           {msg.toolStatus ? (
             <Text class="text-xs text-muted-foreground">{msg.toolStatus}</Text>
           ) : null}
-        </View>
+          </View>
+        </Scroll>
       ) : null}
     </View>
   );
@@ -785,15 +845,45 @@ export function ThreadView(props: {
     const m = /(?:^|\s)@([^\s@]*)$/.exec(props.draft);
     return m ? { query: m[1], start: props.draft.length - m[1].length - 1 } : null;
   };
-  const mentionFiles = (): string[] => {
+  // Server-style path search (original useProjectPathSearch): debounced
+  // recursive walk of the workspace, kept fresh per query.
+  const mentionResults = signal<string[]>([]);
+  let mentionTimer: ReturnType<typeof setTimeout> | null = null;
+  let mentionSeq = 0;
+  effect(() => {
     const m = mentionOf();
-    if (!m) return [];
-    const q = m.query.toLowerCase();
-    return props.files
-      .map((f) => f.trim())
-      .filter((f) => f && !f.endsWith("/") && f.toLowerCase().includes(q))
-      .slice(0, 8);
-  };
+    if (!m) {
+      if (mentionResults().length) mentionResults.set([]);
+      return;
+    }
+    // Without a workspace root (demo data, no project path) fall back to
+    // the file list the app already holds, as before.
+    if (!props.workspacePath) {
+      const q = m.query.toLowerCase();
+      mentionResults.set(
+        props.files
+          .map((f) => f.trim())
+          .filter((f) => f && !f.endsWith("/") && f.toLowerCase().includes(q))
+          .slice(0, 80),
+      );
+      return;
+    }
+    if (mentionTimer) clearTimeout(mentionTimer);
+    const seq = ++mentionSeq;
+    const q = m.query;
+    const root = props.workspacePath;
+    const env = props.env;
+    mentionTimer = setTimeout(() => {
+      void searchProjectFiles(q, root, env)
+        .then((res) => {
+          if (seq === mentionSeq) mentionResults.set(res);
+        })
+        .catch(() => {
+          if (seq === mentionSeq) mentionResults.set([]);
+        });
+    }, 120);
+  });
+  const mentionFiles = (): string[] => mentionResults();
   const insertMention = (path: string) => {
     const m = mentionOf();
     if (!m) return;
@@ -823,24 +913,78 @@ export function ThreadView(props: {
     const m = /^\/([^\s]*)$/.exec(props.draft);
     return m ? m[1].toLowerCase() : null;
   };
-  const slashMatches = (): SlashCommand[] => {
-    const q = slashOf();
-    return q === null
-      ? []
-      : props.slashCommands
-          .filter((c) => c.name.toLowerCase().includes(q))
-          .slice(0, 8);
-  };
-  const slashSkillMatches = (): SkillEntry[] => {
-    if (!props.showSkillsInSlashMenu) return [];
+  type SlashMenuEntry =
+    | { kind: "builtin"; command: string; label: string; description: string }
+    | { kind: "provider"; name: string; description?: string }
+    | { kind: "skill"; skill: SkillEntry };
+  const slashMenuItems = (): SlashMenuEntry[] => {
     const q = slashOf();
     if (q === null) return [];
-    return props.skills
-      .filter(
-        (s) =>
-          s.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q),
-      )
-      .slice(0, 8);
+    const ranked: SlashRankItem<SlashMenuEntry>[] = [];
+    const builtins: SlashMenuEntry[] = [
+      {
+        kind: "builtin",
+        command: "model",
+        label: "/model",
+        description: t("Switch response model for this thread"),
+      },
+    ];
+    if (props.onSideChat) {
+      builtins.push(
+        {
+          kind: "builtin",
+          command: "side",
+          label: "/side",
+          description: t("Ask a side question in a new side chat"),
+        },
+        {
+          kind: "builtin",
+          command: "btw",
+          label: "/btw",
+          description: t("Same as /side"),
+        },
+      );
+    }
+    if (props.onClearSession) {
+      builtins.push({
+        kind: "builtin",
+        command: "clear",
+        label: "/clear",
+        description: t("Start a fresh session; earlier messages stay visible"),
+      });
+    }
+    for (const b of builtins) {
+      if (b.kind === "builtin") ranked.push({ kind: "builtin", command: b.command, item: b });
+    }
+    for (const c of props.slashCommands) {
+      if (builtins.some((b) => b.kind === "builtin" && b.command === c.name)) continue;
+      ranked.push({
+        kind: "provider",
+        name: c.name,
+        description: c.description,
+        item: { kind: "provider", name: c.name, description: c.description },
+      });
+    }
+    if (props.showSkillsInSlashMenu) {
+      for (const s of props.skills) {
+        ranked.push({ kind: "skill", skill: s, item: { kind: "skill", skill: s } });
+      }
+    }
+    return searchSlashRankItems(ranked, q).slice(0, 8);
+  };
+  const pickSlashItem = (entry: SlashMenuEntry) => {
+    if (entry.kind === "skill") {
+      insertSkill(entry.skill.id);
+      return;
+    }
+    if (entry.kind === "provider") {
+      props.onDraftChange("/" + entry.name + " ");
+      return;
+    }
+    props.onDraftChange("");
+    if (entry.command === "model") pickerOpen.set(true);
+    else if (entry.command === "side" || entry.command === "btw") props.onSideChat?.("");
+    else if (entry.command === "clear") props.onClearSession?.();
   };
   const skillOf = (): string | null => {
     const m = /(?:^|\s)\$([^\s$]*)$/.exec(props.draft);
@@ -968,11 +1112,15 @@ export function ThreadView(props: {
     | { kind: "slash"; count: number }
     | { kind: "skill"; count: number }
     | { kind: "mention"; count: number }
+    | { kind: "pr"; count: number }
     | null => {
     if (menuDismissedFor() === props.draft) return null;
     if (slashOf() !== null) {
-      const count = slashMatches().length + slashSkillMatches().length;
+      const count = slashMenuItems().length;
       return count > 0 ? { kind: "slash", count } : null;
+    }
+    if (prTriggerOf() && prResults().length) {
+      return { kind: "pr" as const, count: prResults().length };
     }
     if (skillOf() !== null) {
       const count = skillMatches().length;
@@ -984,18 +1132,82 @@ export function ThreadView(props: {
     }
     return null;
   };
+  const prTriggerOf = (): { query: string; start: number } | null => {
+    const m = /(?:^|\s)#([^\s#]*)$/.exec(props.draft);
+    return m ? { query: m[1], start: props.draft.length - m[1].length - 1 } : null;
+  };
+  const prCache = signal<{ key: string; items: PullRequestListItem[] } | null>(null);
+  const prResults = signal<PullRequestListItem[]>([]);
+  let prTimer: ReturnType<typeof setTimeout> | null = null;
+  let prSeq = 0;
+  effect(() => {
+    const trig = prTriggerOf();
+    if (!trig || !props.workspacePath) {
+      if (prResults().length) prResults.set([]);
+      return;
+    }
+    if (prTimer) clearTimeout(prTimer);
+    const seq = ++prSeq;
+    const q = trig.query;
+    const root = props.workspacePath;
+    const env = props.env;
+    const pid = props.thread.projectId;
+    prTimer = setTimeout(() => {
+      void (async () => {
+        const cacheKey = (env?.id ?? "local") + ":" + pid + ":" + root;
+        let pool = prCache()?.key === cacheKey ? prCache()!.items : null;
+        if (!pool) {
+          try {
+            const page = await listPullRequestsPage(
+              { id: pid, title: "", path: root, envId: env?.id },
+              env ?? null,
+              "open",
+              null,
+              50,
+            );
+            pool = page.items;
+            prCache.set({ key: cacheKey, items: pool });
+          } catch {
+            pool = [];
+          }
+        }
+        if (seq !== prSeq) return;
+        const lq = q.toLowerCase();
+        const numeric = /^\d+$/.test(q);
+        prResults.set(
+          pool
+            .filter((pr) =>
+              numeric
+                ? String(pr.number) === q
+                : !lq || pr.title.toLowerCase().includes(lq) || String(pr.number).includes(q),
+            )
+            .slice(0, 12),
+        );
+      })();
+    }, 120);
+  });
+  const insertPullRequest = (pr: PullRequestListItem) => {
+    const m = prTriggerOf();
+    if (!m) return;
+    props.onDraftChange(
+      props.draft.slice(0, m.start) + "#" + String(pr.number) + " " + pr.url + " ",
+    );
+  };
   const pickFromMenu = (): boolean => {
     const menu = activeMenu();
     if (!menu) return false;
     const sel = Math.min(menuSel(), menu.count - 1);
     if (sel < 0) return false;
     if (menu.kind === "slash") {
-      const cmds = slashMatches();
-      if (sel < cmds.length) {
-        props.onDraftChange("/" + cmds[sel]!.name + " ");
-      } else {
-        insertSkill(slashSkillMatches()[sel - cmds.length]!.id);
-      }
+      const entry = slashMenuItems()[sel];
+      if (!entry) return false;
+      pickSlashItem(entry);
+      return true;
+    }
+    if (menu.kind === "pr") {
+      const pr = prResults()[sel];
+      if (!pr) return false;
+      insertPullRequest(pr);
       return true;
     }
     if (menu.kind === "skill") {
@@ -1033,8 +1245,12 @@ export function ThreadView(props: {
   // ZoomableImage subset: click/Enter toggles fit<->2x, +/- step x1.5
   // (max 8x), 0 resets; pan and ctrl-wheel are not ported.
   const previewZoom = signal(1);
+  const previewPan = signal({ x: 0, y: 0 });
+  let previewPanDrag: { startX: number; startY: number; panX: number; panY: number } | null = null;
   const setPreviewZoom = (next: number) => {
-    previewZoom.set(Math.min(8, Math.max(1, next)));
+    const clamped = Math.min(8, Math.max(1, next));
+    previewZoom.set(clamped);
+    if (clamped <= 1) previewPan.set({ x: 0, y: 0 });
   };
   const openExpandedPreview = (items: AttachmentInput[], index: number) => {
     if (items.length) {
@@ -1068,10 +1284,37 @@ export function ThreadView(props: {
     },
     { when: "always" },
   );
+  for (const name of ["plus"]) {
+    keymap.bind(
+      name,
+      () => {
+        if (expandedPreview()) setPreviewZoom(previewZoom() * 1.5);
+      },
+      { when: "always" },
+    );
+  }
+  keymap.bind(
+    "minus",
+    () => {
+      if (expandedPreview()) setPreviewZoom(previewZoom() / 1.5);
+    },
+    { when: "always" },
+  );
+  keymap.bind(
+    "0",
+    () => {
+      if (expandedPreview()) setPreviewZoom(1);
+    },
+    { when: "always" },
+  );
   keymap.bind(
     "mod+shift+enter",
     () => {
-      if (composerFocused() && composerRequiresModifier()) send(true);
+      if (!composerFocused()) return;
+      // thread.steerQueuedMessage takes the chord while a queued head
+      // exists; otherwise it flips (when the mode requires the modifier).
+      if (props.onSteerQueued?.(false)) return;
+      if (composerRequiresModifier()) send(true);
     },
     { when: "always" },
   );
@@ -1144,45 +1387,26 @@ export function ThreadView(props: {
               }}
             >
               <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
-                {slashMatches().map((c, ci) => (
+                {slashMenuItems().map((entry, ei) => (
                   <Button
                     class={
                       "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
-                      (ci === menuSel() ? " bg-accent" : "")
+                      (ei === menuSel() ? " bg-accent" : "")
                     }
-                    accessibilityLabel={"/" + c.name}
-                    onPress={() => props.onDraftChange("/" + c.name + " ")}
+                    accessibilityLabel={
+                      entry.kind === "skill" ? "$" + entry.skill.id : entry.kind === "provider" ? "/" + entry.name : entry.label
+                    }
+                    onPress={() => pickSlashItem(entry)}
                   >
                     <Text class="text-sm font-medium text-foreground">
-                      {"/" + c.name}
+                      {entry.kind === "skill" ? "$" + entry.skill.id : entry.kind === "provider" ? "/" + entry.name : entry.label}
                     </Text>
-                    {c.description ? (
-                      <Text class="flex-1 text-xs text-muted-foreground">
-                        {c.description}
-                      </Text>
-                    ) : null}
+                    <Text class="flex-1 text-xs text-muted-foreground">
+                      {entry.kind === "skill" ? (entry.skill.description ?? "") : entry.kind === "provider" ? (entry.description ?? "") : entry.description}
+                    </Text>
                   </Button>
                 ))}
-                {slashSkillMatches().map((s, si) => (
-                  <Button
-                    class={
-                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
-                      (slashMatches().length + si === menuSel() ? " bg-accent" : "")
-                    }
-                    accessibilityLabel={"$" + s.id}
-                    onPress={() => insertSkill(s.id)}
-                  >
-                    <Text class="text-sm font-medium text-foreground">
-                      {"$" + s.id}
-                    </Text>
-                    {s.description ? (
-                      <Text class="flex-1 text-xs text-muted-foreground">
-                        {s.description}
-                      </Text>
-                    ) : null}
-                  </Button>
-                ))}
-                {slashMatches().length === 0 && slashSkillMatches().length === 0 ? (
+                {slashMenuItems().length === 0 ? (
                   <Text class="px-2 py-1.5 text-xs text-muted-foreground">
                     {t("No matching command.")}
                   </Text>
@@ -1225,6 +1449,58 @@ export function ThreadView(props: {
                     {t("No skills found. Try / to browse provider commands.")}
                   </Text>
                 ) : null}
+              </View>
+            </View>
+          ) : null}
+          {prTriggerOf() && prResults().length && menuDismissedFor() !== props.draft ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                bottom: "100%",
+                marginBottom: 8,
+                zIndex: 31,
+              }}
+            >
+              <View class="w-[340px] max-h-56 border border-border bg-popover rounded-xl shadow-xl p-1 overflow-hidden">
+                {prResults().map((pr, pi) => (
+                  <Button
+                    class={
+                      "w-full flex-row items-center gap-2 rounded-lg px-2 h-8 hover:bg-accent" +
+                      (pi === menuSel() ? " bg-accent" : "")
+                    }
+                    accessibilityLabel={"#" + String(pr.number)}
+                    onPress={() => insertPullRequest(pr)}
+                  >
+                    <Icon
+                      name={
+                        pr.state === "merged"
+                          ? "git-merge"
+                          : pr.state === "closed"
+                            ? "git-pull-request-closed"
+                            : pr.isDraft
+                              ? "git-pull-request-draft"
+                              : "git-pull-request-arrow"
+                      }
+                      size={13}
+                      color={
+                        pr.state === "merged"
+                          ? "#7c3aed"
+                          : pr.state === "closed"
+                            ? "#dc2626"
+                            : pr.isDraft
+                              ? "#71717a"
+                              : "#059669"
+                      }
+                    />
+                    <Text class="text-sm font-medium text-foreground">
+                      {"#" + String(pr.number)}
+                    </Text>
+                    <Text class="flex-1 text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {pr.title}
+                    </Text>
+                  </Button>
+                ))}
               </View>
             </View>
           ) : null}
@@ -1524,7 +1800,10 @@ export function ThreadView(props: {
                       : "bg-foreground/12"
                   }`}
                   accessibilityLabel={t("Send message")}
-                  onPress={() => send()}
+                  onPress={() => {
+                    if (stopPhase() === "landed") return;
+                    send();
+                  }}
                 >
                   <Icon
                     name="arrow-up"
@@ -1536,9 +1815,13 @@ export function ThreadView(props: {
                   <Button
                   class="size-8 items-center justify-center rounded-full"
                   style={{ backgroundColor: "#ef4444" }}
-                  accessibilityLabel={stopping() ? t("Stopping") : t("Stop generation")}
+                  accessibilityLabel={stopPhase() === "pending" ? t("Stopping") : t("Stop generation")}
+                  tooltip={stopPhase() === "pending" ? t("Stopping…") : t("Interrupt")}
+                  disabled={stopPhase() === "pending"}
                   onPress={() => {
-                    stopping.set(true);
+                    if (stopPhase() === "pending") return;
+                    stopPhase.set("pending");
+                    armStopTimer("pending");
                     props.onStop();
                   }}
                 >
@@ -1894,21 +2177,24 @@ export function ThreadView(props: {
                 {item().approvalState === "once" ||
                 item().approvalState === "session" ||
                 item().approvalState === "reject" ||
+                item().approvalState === "cancel" ||
                 item().approvalState === "expired" ? (
                   <View class="flex-row items-center gap-1.5">
                     <Icon
-                      name={item().approvalState === "reject" || item().approvalState === "expired" ? "x" : "circle-check"}
+                      name={item().approvalState === "reject" || item().approvalState === "expired" || item().approvalState === "cancel" ? "x" : "circle-check"}
                       size={14}
-                      color={item().approvalState === "reject" ? "#dc2626" : item().approvalState === "expired" ? "#8e8e93" : "#16a34a"}
+                      color={item().approvalState === "reject" ? "#dc2626" : item().approvalState === "expired" || item().approvalState === "cancel" ? "#8e8e93" : "#16a34a"}
                     />
                     <Text class="text-xs text-muted-foreground">
                       {item().approvalState === "expired"
                         ? t("Expired")
                         : item().approvalState === "reject"
                           ? t("Declined")
-                          : item().approvalState === "session"
-                            ? t("Approved for session")
-                            : t("Approved once")}
+                          : item().approvalState === "cancel"
+                            ? t("Cancelled")
+                            : item().approvalState === "session"
+                              ? t("Approved for session")
+                              : t("Approved once")}
                     </Text>
                   </View>
                 ) : (
@@ -1932,6 +2218,12 @@ export function ThreadView(props: {
                       }
                       popupClass="min-w-44 rounded-lg bg-popover border border-border p-1 shadow-md"
                     >
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        onSelect={() => props.onApprovalReply(item().id, "cancel")}
+                      >
+                        <Text>{t("Cancel")}</Text>
+                      </MenuItem>
                       <MenuItem
                         class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
                         onSelect={() => props.onApprovalReply(item().id, "session")}
@@ -2060,7 +2352,12 @@ export function ThreadView(props: {
                             : undefined
                         }
                       >
-                        <Text class="text-sm leading-relaxed text-message-foreground" style={{ userSelect: "text" }}>{item().text}</Text>
+                        <TextView
+                          markdown={item().text}
+                          selectable
+                          options={{ preserveLineBreaks: true }}
+                          classes={{ root: "text-sm leading-relaxed text-message-foreground" }}
+                        />
                       </View>
                     ) : null}
                   </View>
@@ -2447,18 +2744,58 @@ export function ThreadView(props: {
           }}
           onPress={() => expandedPreview.set(null)}
         >
-          <Image
-            testID="expanded-image"
-            src={expandedPreview()!.items[expandedPreview()!.index]!.dataUrl}
-            accessibilityLabel={expandedPreview()!.items[expandedPreview()!.index]!.name}
-            onPress={() => setPreviewZoom(previewZoom() > 1 ? 1 : 2)}
-            style={{
-              width: (String(90 * previewZoom()) + "%") as `${number}%`,
-              height: (String(82 * previewZoom()) + "%") as `${number}%`,
-              objectFit: "contain",
-              borderRadius: 8,
+          <View
+            class="w-full h-full items-center justify-center"
+            onWheel={(e) => {
+              if (e.modifiers.control) {
+                setPreviewZoom(previewZoom() * (e.delta.y < 0 ? 1.1 : 1 / 1.1));
+              } else if (previewZoom() > 1) {
+                previewPan.set({
+                  x: previewPan().x - e.delta.x,
+                  y: previewPan().y - e.delta.y,
+                });
+              }
             }}
-          />
+            onPinch={(e) => setPreviewZoom(previewZoom() * (1 + e.delta))}
+            onStartShouldSetResponder={() => previewZoom() > 1}
+            onResponderGrant={(e) => {
+              previewPanDrag = {
+                startX: e.pageX,
+                startY: e.pageY,
+                panX: previewPan().x,
+                panY: previewPan().y,
+              };
+            }}
+            onResponderMove={(e) => {
+              if (previewPanDrag) {
+                previewPan.set({
+                  x: previewPanDrag.panX + (e.pageX - previewPanDrag.startX),
+                  y: previewPanDrag.panY + (e.pageY - previewPanDrag.startY),
+                });
+              }
+            }}
+            onResponderRelease={() => {
+              previewPanDrag = null;
+            }}
+            onResponderTerminate={() => {
+              previewPanDrag = null;
+            }}
+          >
+            <Image
+              testID="expanded-image"
+              src={expandedPreview()!.items[expandedPreview()!.index]!.dataUrl}
+              accessibilityLabel={expandedPreview()!.items[expandedPreview()!.index]!.name}
+              onPress={() => setPreviewZoom(previewZoom() > 1 ? 1 : 2)}
+              style={{
+                width: "90%",
+                height: "82%",
+                scale: previewZoom(),
+                translate: [previewPan().x, previewPan().y],
+                objectFit: "contain",
+                borderRadius: 8,
+              }}
+            />
+          </View>
           {expandedPreview()!.items.length > 1 ? (
             <>
               <Button

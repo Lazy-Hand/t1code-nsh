@@ -1,11 +1,12 @@
 import { homedir } from "os";
-import { readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { signal, Storage } from "nsh";
 import { formatDateTimeTimestamp, formatRelativeElapsedLabel, formatTimeOfDay, t, type TranslationKey } from "./i18n";
 import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
+import { appDataDir } from "./bots";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
-import type { CustomModelDefinition, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
+import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
   cancelReplayTurn,
@@ -1370,9 +1371,14 @@ export function resolveSelectableModelId(
  * default, then DEFAULT_MODEL). */
 export function getDefaultServerModelSlug(
   provider: string,
-  models: ReadonlyArray<{ id: string }>,
+  models: ReadonlyArray<{ id: string; isDefault?: boolean }>,
 ): string {
-  return models[0]?.id ?? DEFAULT_MODEL_BY_PROVIDER[provider] ?? DEFAULT_MODEL;
+  return (
+    models.find((m) => m.isDefault)?.id ??
+    models[0]?.id ??
+    DEFAULT_MODEL_BY_PROVIDER[provider] ??
+    DEFAULT_MODEL
+  );
 }
 
 export const RUNTIME_MODEL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
@@ -1486,6 +1492,871 @@ export function getProviderVersionLabel(version: string | null | undefined): str
  * loopback-only), key passed via env so it stays out of argv.
  * Returns null on any failure (unreachable, non-2xx, bad payload).
  */
+// --- GitHub lists via the gh CLI (original server GraphQL equivalent) ---
+// The original reads pull requests/issues through its server-side
+// source-control clients across environments with cursor
+// pagination; NSH runs the same queries through gh (locally, or
+// over ssh for SSH-environment projects) with GraphQL cursors.
+
+export interface GhLabel {
+  name: string;
+  color: string | null;
+  description: string | null;
+}
+
+export type GhPullRequestState = "open" | "closed" | "merged";
+export type GhChecksState = "passing" | "failing" | "pending";
+
+export interface GhProjectInput {
+  id: string;
+  title: string;
+  path: string;
+  envId?: string;
+}
+
+export interface GhEnvInput {
+  id: string;
+  target: string;
+  port?: number;
+  identityFile?: string;
+}
+
+export interface PullRequestListItem {
+  number: number;
+  title: string;
+  state: GhPullRequestState;
+  isDraft: boolean;
+  authorLogin: string;
+  authorName: string | null;
+  labels: GhLabel[];
+  additions: number;
+  deletions: number;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  headRefName: string;
+  baseRefName: string;
+  reviewDecision: "approved" | "changes-requested" | "review-required" | null;
+  reviewRequestLogins: string[];
+  mergeable: "conflicting" | "mergeable" | "unknown";
+  checksState: GhChecksState | null;
+  repository: string;
+  host: string;
+  projectId: string;
+  projectTitle: string;
+  envId: string;
+}
+
+export interface IssueListItem {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  closeReason: string | null;
+  authorLogin: string;
+  authorName: string | null;
+  labels: GhLabel[];
+  assignees: string[];
+  commentCount: number;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  repository: string;
+  host: string;
+  projectId: string;
+  projectTitle: string;
+  envId: string;
+}
+
+export function parseGitRemoteRepo(url: string): { host: string; repo: string } | null {
+  const u = url.trim();
+  const ssh = /^[^@\s]+@([^:\s]+):(.+)$/.exec(u);
+  const https = /^https?:\/\/([^/\s]+)\/(.+)$/.exec(u);
+  const m = ssh ?? https;
+  if (!m) return null;
+  const repo = m[2].replace(/\.git$/, "").replace(/\/$/, "");
+  if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) return null;
+  return { host: m[1], repo };
+}
+
+function asGhLabels(v: unknown): GhLabel[] {
+  if (!Array.isArray(v)) return [];
+  const out: GhLabel[] = [];
+  for (const raw of v) {
+    const r = asRecord(raw);
+    if (!r || typeof r.name !== "string") continue;
+    out.push({
+      name: r.name,
+      color: typeof r.color === "string" ? r.color : null,
+      description: typeof r.description === "string" ? r.description : null,
+    });
+  }
+  return out;
+}
+
+function ghAuthor(v: unknown): { login: string; name: string | null } {
+  const r = asRecord(v);
+  const login = typeof r?.login === "string" && r.login ? r.login : "ghost";
+  return { login, name: typeof r?.name === "string" && r.name !== login ? r.name : null };
+}
+
+export function ghChecksState(rollup: unknown): GhChecksState | null {
+  if (!Array.isArray(rollup) || rollup.length === 0) return null;
+  let passing = false;
+  for (const raw of rollup) {
+    const r = asRecord(raw);
+    if (!r) continue;
+    if (r.__typename === "StatusContext") {
+      const st = typeof r.state === "string" ? r.state : "";
+      if (st === "FAILURE" || st === "ERROR") return "failing";
+      if (st === "PENDING" || st === "EXPECTED") return "pending";
+      if (st === "SUCCESS") passing = true;
+      continue;
+    }
+    const status = typeof r.status === "string" ? r.status : "";
+    const conclusion = typeof r.conclusion === "string" ? r.conclusion : "";
+    if (status !== "COMPLETED") return "pending";
+    if (conclusion === "FAILURE" || conclusion === "CANCELLED" || conclusion === "TIMED_OUT") return "failing";
+    if (conclusion === "ACTION_REQUIRED") return "pending";
+    if (conclusion === "SUCCESS" || conclusion === "NEUTRAL" || conclusion === "SKIPPED") passing = true;
+  }
+  return passing ? "passing" : null;
+}
+
+export function parseGhPullRequests(
+  payload: unknown,
+  ctx: { host: string; repository: string; projectId: string; projectTitle: string; envId?: string },
+): PullRequestListItem[] {
+  if (!Array.isArray(payload)) return [];
+  const out: PullRequestListItem[] = [];
+  for (const raw of payload) {
+    const r = asRecord(raw);
+    if (!r || typeof r.number !== "number" || typeof r.title !== "string") continue;
+    const stateRaw = typeof r.state === "string" ? r.state.toLowerCase() : "open";
+    const state: GhPullRequestState =
+      stateRaw === "merged" ? "merged" : stateRaw === "closed" ? "closed" : "open";
+    const decisionRaw = typeof r.reviewDecision === "string" ? r.reviewDecision : "";
+    const author = ghAuthor(r.author);
+    const reqLogins: string[] = [];
+    if (Array.isArray(r.reviewRequests)) {
+      for (const q of r.reviewRequests) {
+        const qr = asRecord(q);
+        if (typeof qr?.login === "string") reqLogins.push(qr.login);
+      }
+    }
+    out.push({
+      number: r.number,
+      title: r.title,
+      state,
+      isDraft: r.isDraft === true,
+      authorLogin: author.login,
+      authorName: author.name,
+      labels: asGhLabels(r.labels),
+      additions: typeof r.additions === "number" ? r.additions : 0,
+      deletions: typeof r.deletions === "number" ? r.deletions : 0,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      headRefName: typeof r.headRefName === "string" ? r.headRefName : "",
+      baseRefName: typeof r.baseRefName === "string" ? r.baseRefName : "",
+      reviewDecision:
+        decisionRaw === "APPROVED"
+          ? "approved"
+          : decisionRaw === "CHANGES_REQUESTED"
+            ? "changes-requested"
+            : decisionRaw === "REVIEW_REQUIRED"
+              ? "review-required"
+              : null,
+      reviewRequestLogins: reqLogins,
+      mergeable:
+        r.mergeable === "CONFLICTING"
+          ? "conflicting"
+          : r.mergeable === "MERGEABLE"
+            ? "mergeable"
+            : "unknown",
+      checksState: ghChecksState(r.statusCheckRollup),
+      repository: ctx.repository,
+      host: ctx.host,
+      projectId: ctx.projectId,
+      projectTitle: ctx.projectTitle,
+      envId: ctx.envId ?? "local",
+    });
+  }
+  return out;
+}
+
+export function parseGhIssues(
+  payload: unknown,
+  ctx: { host: string; repository: string; projectId: string; projectTitle: string; envId?: string },
+): IssueListItem[] {
+  if (!Array.isArray(payload)) return [];
+  const out: IssueListItem[] = [];
+  for (const raw of payload) {
+    const r = asRecord(raw);
+    if (!r || typeof r.number !== "number" || typeof r.title !== "string") continue;
+    const author = ghAuthor(r.author);
+    const assignees: string[] = [];
+    if (Array.isArray(r.assignees)) {
+      for (const a of r.assignees) {
+        const ar = asRecord(a);
+        if (typeof ar?.login === "string") assignees.push(ar.login);
+      }
+    }
+    out.push({
+      number: r.number,
+      title: r.title,
+      state: typeof r.state === "string" && r.state.toUpperCase() === "CLOSED" ? "closed" : "open",
+      closeReason: typeof r.stateReason === "string" ? r.stateReason : null,
+      authorLogin: author.login,
+      authorName: author.name,
+      labels: asGhLabels(r.labels),
+      assignees,
+      commentCount: Array.isArray(r.comments) ? r.comments.length : 0,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      repository: ctx.repository,
+      host: ctx.host,
+      projectId: ctx.projectId,
+      projectTitle: ctx.projectTitle,
+      envId: ctx.envId ?? "local",
+    });
+  }
+  return out;
+}
+
+export interface GhPage<T> {
+  items: T[];
+  endCursor: string | null;
+  hasNextPage: boolean;
+}
+
+function gqlNodes(v: unknown): Record<string, unknown>[] {
+  const r = asRecord(v);
+  const nodes = r?.nodes;
+  if (!Array.isArray(nodes)) return [];
+  return nodes.filter((n): n is Record<string, unknown> => asRecord(n) !== null);
+}
+
+function gqlLabels(v: unknown): GhLabel[] {
+  return asGhLabels(gqlNodes(v));
+}
+
+function gqlPageInfo(v: unknown): { endCursor: string | null; hasNextPage: boolean } {
+  const r = asRecord(v);
+  return {
+    endCursor: typeof r?.endCursor === "string" ? r.endCursor : null,
+    hasNextPage: r?.hasNextPage === true,
+  };
+}
+
+export function parseGhGraphqlPrPage(
+  payload: unknown,
+  ctx: { host: string; repository: string; projectId: string; projectTitle: string; envId?: string },
+): GhPage<PullRequestListItem> {
+  const data = asRecord(asRecord(payload)?.data);
+  const repo = asRecord(data?.repository);
+  const conn = asRecord(repo?.pullRequests);
+  if (!conn) return { items: [], endCursor: null, hasNextPage: false };
+  const reqLoginsOf = (v: unknown) =>
+    gqlNodes(v).flatMap((n) => {
+      const reviewer = asRecord(n.requestedReviewer);
+      return typeof reviewer?.login === "string" ? [reviewer.login] : typeof n.login === "string" ? [n.login] : [];
+    });
+  const items: PullRequestListItem[] = [];
+  for (const r of gqlNodes(conn)) {
+    if (typeof r.number !== "number" || typeof r.title !== "string") continue;
+    const stateRaw = typeof r.state === "string" ? r.state.toLowerCase() : "open";
+    const author = ghAuthor(r.author);
+    const decisionRaw = typeof r.reviewDecision === "string" ? r.reviewDecision : "";
+    items.push({
+      number: r.number,
+      title: r.title,
+      state: stateRaw === "merged" ? "merged" : stateRaw === "closed" ? "closed" : "open",
+      isDraft: r.isDraft === true,
+      authorLogin: author.login,
+      authorName: author.name,
+      labels: gqlLabels(r.labels),
+      additions: typeof r.additions === "number" ? r.additions : 0,
+      deletions: typeof r.deletions === "number" ? r.deletions : 0,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      headRefName: typeof r.headRefName === "string" ? r.headRefName : "",
+      baseRefName: typeof r.baseRefName === "string" ? r.baseRefName : "",
+      reviewDecision:
+        decisionRaw === "APPROVED"
+          ? "approved"
+          : decisionRaw === "CHANGES_REQUESTED"
+            ? "changes-requested"
+            : decisionRaw === "REVIEW_REQUIRED"
+              ? "review-required"
+              : null,
+      reviewRequestLogins: reqLoginsOf(r.reviewRequests),
+      mergeable:
+        r.mergeable === "CONFLICTING" ? "conflicting" : r.mergeable === "MERGEABLE" ? "mergeable" : "unknown",
+      checksState: ghChecksState(gqlNodes(asRecord(r.statusCheckRollup)?.contexts)),
+      repository: ctx.repository,
+      host: ctx.host,
+      projectId: ctx.projectId,
+      projectTitle: ctx.projectTitle,
+      envId: ctx.envId ?? "local",
+    });
+  }
+  const info = gqlPageInfo(conn.pageInfo);
+  return { items, endCursor: info.endCursor, hasNextPage: info.hasNextPage };
+}
+
+export function parseGhGraphqlIssuePage(
+  payload: unknown,
+  ctx: { host: string; repository: string; projectId: string; projectTitle: string; envId?: string },
+  fromSearch = false,
+): GhPage<IssueListItem> {
+  const data = asRecord(asRecord(payload)?.data);
+  const conn = fromSearch ? asRecord(data?.search) : asRecord(asRecord(data?.repository)?.issues);
+  if (!conn) return { items: [], endCursor: null, hasNextPage: false };
+  const items: IssueListItem[] = [];
+  for (const raw of gqlNodes(conn)) {
+    const r = fromSearch ? asRecord(raw.issue ?? raw) : raw;
+    if (!r || typeof r.number !== "number" || typeof r.title !== "string") continue;
+    const author = ghAuthor(r.author);
+    const assignees = gqlNodes(r.assignees).flatMap((n) => (typeof n.login === "string" ? [n.login] : []));
+    const commentsTotal = asRecord(r.comments)?.totalCount;
+    items.push({
+      number: r.number,
+      title: r.title,
+      state: typeof r.state === "string" && r.state.toUpperCase() === "CLOSED" ? "closed" : "open",
+      closeReason: typeof r.stateReason === "string" ? r.stateReason : null,
+      authorLogin: author.login,
+      authorName: author.name,
+      labels: gqlLabels(r.labels),
+      assignees,
+      commentCount: typeof commentsTotal === "number" ? commentsTotal : 0,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      repository: ctx.repository,
+      host: ctx.host,
+      projectId: ctx.projectId,
+      projectTitle: ctx.projectTitle,
+      envId: ctx.envId ?? "local",
+    });
+  }
+  const info = gqlPageInfo(conn.pageInfo);
+  return { items, endCursor: info.endCursor, hasNextPage: info.hasNextPage };
+}
+
+function expandHome(p: string): string {
+  const home = homedir();
+  return home && p.startsWith("~/") ? home + p.slice(1) : p;
+}
+
+/** Runs a shell command string locally (login zsh) or over ssh for an SSH environment. */
+export async function ghRun(
+  args: string,
+  env: GhEnvInput | null,
+  cwdPath?: string,
+  timeoutMs = 30000,
+): Promise<string | null> {
+  const fullArgs = /^(api|pr|issue)\s/.test(args) ? "gh " + args : args;
+  try {
+    if (!env) {
+      return await runQuiet("/bin/zsh", ["-lc", fullArgs], timeoutMs);
+    }
+    const remoteCmd = (cwdPath ? "cd " + shellQuote(expandHome(cwdPath)) + " && " : "") + fullArgs;
+    const sshArgs: string[] = [];
+    if (env.port) sshArgs.push("-p", String(env.port));
+    if (env.identityFile) sshArgs.push("-i", env.identityFile);
+    sshArgs.push(env.target, remoteCmd);
+    const { stdout } = await run("/usr/bin/ssh", sshArgs, { timeoutMs });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+async function ghJsonRun(args: string, env: GhEnvInput | null, cwdPath?: string, timeoutMs = 30000): Promise<unknown> {
+  const out = await ghRun(args, env, cwdPath, timeoutMs);
+  if (!out) throw new Error("gh request failed");
+  return JSON.parse(out) as unknown;
+}
+
+async function ghGraphql(
+  query: string,
+  vars: Record<string, string | number>,
+  env: GhEnvInput | null,
+  cwdPath?: string,
+): Promise<unknown> {
+  const parts = ["api", "graphql", "-f", "query=" + shellQuote(query)];
+  for (const [k, v] of Object.entries(vars)) {
+    parts.push("-F", k + "=" + (typeof v === "number" ? String(v) : shellQuote(v)));
+  }
+  return ghJsonRun(parts.join(" "), env, cwdPath, 45000);
+}
+
+export async function gitRemoteForPath(
+  path: string,
+  env: GhEnvInput | null = null,
+): Promise<{ host: string; repo: string } | null> {
+  const out = await ghRun("git -C " + shellQuote(expandHome(path)) + " remote get-url origin", env, undefined, 15000);
+  return out ? parseGitRemoteRepo(out.trim()) : null;
+}
+
+const ghViewerCache = new Map<string, string | null>();
+export async function fetchGhViewerLogin(env: GhEnvInput | null = null): Promise<string | null> {
+  const key = env?.id ?? "local";
+  const cached = ghViewerCache.get(key);
+  if (cached !== undefined) return cached;
+  let login: string | null = null;
+  try {
+    const out = await ghRun("gh api user --jq .login", env, undefined, 15000);
+    login = out?.trim() || null;
+  } catch {}
+  ghViewerCache.set(key, login);
+  return login;
+}
+
+const GH_PR_SELECTION =
+  "number title state isDraft author{login} labels(first:20){nodes{name color description}} additions deletions createdAt updatedAt url headRefName baseRefName reviewDecision mergeable reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{contexts{nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}";
+const GH_ISSUE_SELECTION =
+  "number title state stateReason author{login} labels(first:20){nodes{name color description}} assignees(first:10){nodes{login}} comments{totalCount} createdAt updatedAt url";
+
+export async function listPullRequestsPage(
+  project: GhProjectInput,
+  env: GhEnvInput | null,
+  state: string,
+  cursor: string | null,
+  pageSize = 50,
+): Promise<GhPage<PullRequestListItem>> {
+  const remote = await gitRemoteForPath(project.path, env);
+  if (!remote) throw new Error("No git remote found for this project.");
+  const states =
+    state === "all" ? "[OPEN,CLOSED,MERGED]" : state === "merged" ? "[MERGED]" : state === "closed" ? "[CLOSED]" : "[OPEN]";
+  const query =
+    "query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:$n,after:$after,states:" +
+    states +
+    ",orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{" +
+    GH_PR_SELECTION +
+    "}}}}";
+  const slash = remote.repo.indexOf("/");
+  const vars: Record<string, string | number> = {
+    owner: remote.repo.slice(0, slash),
+    name: remote.repo.slice(slash + 1),
+    n: pageSize,
+  };
+  if (cursor) vars.after = cursor;
+  const payload = await ghGraphql(query, vars, env, project.path);
+  return parseGhGraphqlPrPage(payload, {
+    host: remote.host,
+    repository: remote.repo,
+    projectId: project.id,
+    projectTitle: project.title,
+    envId: project.envId ?? "local",
+  });
+}
+
+export async function listIssuesPage(
+  project: GhProjectInput,
+  env: GhEnvInput | null,
+  state: string,
+  cursor: string | null,
+  search: string,
+  pageSize = 50,
+): Promise<GhPage<IssueListItem>> {
+  const remote = await gitRemoteForPath(project.path, env);
+  if (!remote) throw new Error("No git remote found for this project.");
+  const ctx = {
+    host: remote.host,
+    repository: remote.repo,
+    projectId: project.id,
+    projectTitle: project.title,
+    envId: project.envId ?? "local",
+  };
+  const slash = remote.repo.indexOf("/");
+  const owner = remote.repo.slice(0, slash);
+  const name = remote.repo.slice(slash + 1);
+  if (search.trim()) {
+    const query =
+      "query($q:String!,$n:Int!,$after:String){search(query:$q,type:ISSUE,first:$n,after:$after){pageInfo{hasNextPage endCursor} nodes{" +
+      GH_ISSUE_SELECTION +
+      "}}}";
+    const vars: Record<string, string | number> = {
+      q: "repo:" + remote.repo + " " + search.trim(),
+      n: pageSize,
+    };
+    if (cursor) vars.after = cursor;
+    const payload = await ghGraphql(query, vars, env, project.path);
+    return parseGhGraphqlIssuePage(payload, ctx, true);
+  }
+  const states = state === "all" ? "[OPEN,CLOSED]" : state === "closed" ? "[CLOSED]" : "[OPEN]";
+  const query =
+    "query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$n,after:$after,states:" +
+    states +
+    ",orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{" +
+    GH_ISSUE_SELECTION +
+    "}}}}";
+  const vars: Record<string, string | number> = { owner, name, n: pageSize };
+  if (cursor) vars.after = cursor;
+  const payload = await ghGraphql(query, vars, env, project.path);
+  return parseGhGraphqlIssuePage(payload, ctx, false);
+}
+
+export interface PullRequestDetailCheck {
+  name: string;
+  status: "success" | "failure" | "pending" | "cancelled" | "skipped" | "action-required";
+}
+
+export interface PullRequestDetailComment {
+  authorLogin: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface PullRequestDetailReview {
+  authorLogin: string;
+  state: string;
+  body: string;
+  submittedAt: string;
+}
+
+export interface PullRequestDetail {
+  title: string;
+  body: string;
+  state: GhPullRequestState;
+  isDraft: boolean;
+  authorLogin: string;
+  labels: GhLabel[];
+  additions: number;
+  deletions: number;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  headRefName: string;
+  baseRefName: string;
+  reviewDecision: "approved" | "changes-requested" | "review-required" | null;
+  checks: PullRequestDetailCheck[];
+  comments: PullRequestDetailComment[];
+  reviews: PullRequestDetailReview[];
+}
+
+export async function fetchPullRequestDetail(
+  repo: string,
+  number: number,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+): Promise<PullRequestDetail | null> {
+  try {
+    const payload = await ghJsonRun(
+      "pr view " + String(number) + " --repo " + shellQuote(repo) +
+        " --json title,body,state,isDraft,author,labels,additions,deletions,createdAt,updatedAt,url,headRefName,baseRefName,reviewDecision,statusCheckRollup,comments,reviews",
+      env,
+      cwdPath,
+      45000,
+    );
+    const r = asRecord(payload);
+    if (!r) return null;
+    const checks: PullRequestDetailCheck[] = [];
+    if (Array.isArray(r.statusCheckRollup)) {
+      for (const raw of r.statusCheckRollup) {
+        const c = asRecord(raw);
+        if (!c) continue;
+        if (c.__typename === "StatusContext") {
+          const st = typeof c.state === "string" ? c.state : "";
+          checks.push({
+            name: typeof c.context === "string" ? c.context : "",
+            status: st === "SUCCESS" ? "success" : st === "FAILURE" || st === "ERROR" ? "failure" : "pending",
+          });
+        } else {
+          const status = typeof c.status === "string" ? c.status : "";
+          const conclusion = typeof c.conclusion === "string" ? c.conclusion : "";
+          checks.push({
+            name: typeof c.name === "string" ? c.name : "",
+            status:
+              status !== "COMPLETED"
+                ? conclusion === "ACTION_REQUIRED" ? "action-required" : "pending"
+                : conclusion === "SUCCESS" ? "success"
+                : conclusion === "FAILURE" || conclusion === "TIMED_OUT" ? "failure"
+                : conclusion === "CANCELLED" ? "cancelled"
+                : conclusion === "ACTION_REQUIRED" ? "action-required"
+                : "skipped",
+          });
+        }
+      }
+    }
+    const comments: PullRequestDetailComment[] = [];
+    if (Array.isArray(r.comments)) {
+      for (const c of r.comments) {
+        const cr = asRecord(c);
+        if (!cr) continue;
+        comments.push({
+          authorLogin: ghAuthor(cr.author).login,
+          body: typeof cr.body === "string" ? cr.body : "",
+          createdAt: typeof cr.createdAt === "string" ? cr.createdAt : "",
+        });
+      }
+    }
+    const reviews: PullRequestDetailReview[] = [];
+    if (Array.isArray(r.reviews)) {
+      for (const rev of r.reviews) {
+        const rr = asRecord(rev);
+        if (!rr) continue;
+        reviews.push({
+          authorLogin: ghAuthor(rr.author).login,
+          state: typeof rr.state === "string" ? rr.state : "",
+          body: typeof rr.body === "string" ? rr.body : "",
+          submittedAt: typeof rr.submittedAt === "string" ? rr.submittedAt : "",
+        });
+      }
+    }
+    const decisionRaw = typeof r.reviewDecision === "string" ? r.reviewDecision : "";
+    return {
+      title: typeof r.title === "string" ? r.title : "",
+      body: typeof r.body === "string" ? r.body : "",
+      state: r.state === "MERGED" ? "merged" : r.state === "CLOSED" ? "closed" : "open",
+      isDraft: r.isDraft === true,
+      authorLogin: ghAuthor(r.author).login,
+      labels: asGhLabels(r.labels),
+      additions: typeof r.additions === "number" ? r.additions : 0,
+      deletions: typeof r.deletions === "number" ? r.deletions : 0,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      headRefName: typeof r.headRefName === "string" ? r.headRefName : "",
+      baseRefName: typeof r.baseRefName === "string" ? r.baseRefName : "",
+      reviewDecision:
+        decisionRaw === "APPROVED" ? "approved" : decisionRaw === "CHANGES_REQUESTED" ? "changes-requested" : decisionRaw === "REVIEW_REQUIRED" ? "review-required" : null,
+      checks,
+      comments,
+      reviews,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPullRequestDiff(
+  repo: string,
+  number: number,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+): Promise<string> {
+  const out = await ghRun("pr diff " + String(number) + " --repo " + shellQuote(repo), env, cwdPath, 60000);
+  return out ? out.slice(0, 400000) : "";
+}
+
+export interface IssueDetailComment {
+  authorLogin: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface IssueDetail {
+  title: string;
+  body: string;
+  state: "open" | "closed";
+  authorLogin: string;
+  labels: GhLabel[];
+  assignees: string[];
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  comments: IssueDetailComment[];
+}
+
+export async function fetchIssueDetail(
+  repo: string,
+  number: number,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+): Promise<IssueDetail | null> {
+  try {
+    const payload = await ghJsonRun(
+      "issue view " + String(number) + " --repo " + shellQuote(repo) +
+        " --json title,body,state,author,labels,assignees,comments,createdAt,updatedAt,url",
+      env,
+      cwdPath,
+      45000,
+    );
+    const r = asRecord(payload);
+    if (!r) return null;
+    const assignees: string[] = [];
+    if (Array.isArray(r.assignees)) {
+      for (const a of r.assignees) {
+        const ar = asRecord(a);
+        if (typeof ar?.login === "string") assignees.push(ar.login);
+      }
+    }
+    const comments: IssueDetailComment[] = [];
+    if (Array.isArray(r.comments)) {
+      for (const c of r.comments) {
+        const cr = asRecord(c);
+        if (!cr) continue;
+        comments.push({
+          authorLogin: ghAuthor(cr.author).login,
+          body: typeof cr.body === "string" ? cr.body : "",
+          createdAt: typeof cr.createdAt === "string" ? cr.createdAt : "",
+        });
+      }
+    }
+    return {
+      title: typeof r.title === "string" ? r.title : "",
+      body: typeof r.body === "string" ? r.body : "",
+      state: r.state === "CLOSED" ? "closed" : "open",
+      authorLogin: ghAuthor(r.author).login,
+      labels: asGhLabels(r.labels),
+      assignees,
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+      url: typeof r.url === "string" ? r.url : "",
+      comments,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function postPullRequestComment(
+  repo: string, number: number, body: string, env: GhEnvInput | null = null, cwdPath?: string,
+): Promise<boolean> {
+  const out = await ghRun(
+    "pr comment " + String(number) + " --repo " + shellQuote(repo) + " --body " + shellQuote(body),
+    env, cwdPath, 45000,
+  );
+  return out !== null;
+}
+
+export async function postIssueComment(
+  repo: string, number: number, body: string, env: GhEnvInput | null = null, cwdPath?: string,
+): Promise<boolean> {
+  const out = await ghRun(
+    "issue comment " + String(number) + " --repo " + shellQuote(repo) + " --body " + shellQuote(body),
+    env, cwdPath, 45000,
+  );
+  return out !== null;
+}
+
+export async function reviewPullRequest(
+  repo: string, number: number, kind: "approve" | "request-changes", body: string,
+  env: GhEnvInput | null = null, cwdPath?: string,
+): Promise<boolean> {
+  const flag = kind === "approve" ? "--approve" : "--request-changes";
+  const out = await ghRun(
+    "pr review " + String(number) + " --repo " + shellQuote(repo) + " " + flag +
+      (body.trim() ? " --body " + shellQuote(body) : ""),
+    env, cwdPath, 45000,
+  );
+  return out !== null;
+}
+
+export async function mergePullRequest(
+  repo: string, number: number, env: GhEnvInput | null = null, cwdPath?: string,
+): Promise<boolean> {
+  const out = await ghRun(
+    "pr merge " + String(number) + " --repo " + shellQuote(repo) + " --merge",
+    env, cwdPath, 60000,
+  );
+  return out !== null;
+}
+
+export async function setIssueState(
+  repo: string, number: number, open: boolean, env: GhEnvInput | null = null, cwdPath?: string,
+): Promise<boolean> {
+  const out = await ghRun(
+    "issue " + (open ? "reopen" : "close") + " " + String(number) + " --repo " + shellQuote(repo),
+    env, cwdPath, 45000,
+  );
+  return out !== null;
+}
+
+const avatarFiles = new Map<string, string>();
+const avatarStarted = new Set<string>();
+
+export function cachedGithubAvatar(login: string): string | null {
+  return avatarFiles.get(login) ?? null;
+}
+
+/** Downloads the GitHub avatar once per login (NSH image fetch is
+ * loopback-scoped; curl through the login shell is not). */
+export async function ensureGithubAvatar(login: string): Promise<string | null> {
+  if (!login || login === "ghost") return null;
+  const cached = avatarFiles.get(login);
+  if (cached) return cached;
+  if (avatarStarted.has(login)) return null;
+  avatarStarted.add(login);
+  try {
+    const dir = appDataDir() + "/avatars";
+    await mkdir(dir, { recursive: true });
+    const path = dir + "/" + login + ".png";
+    const out = await runQuiet(
+      "/bin/zsh",
+      ["-lc", "curl -fsSL --max-time 15 " + shellQuote("https://github.com/" + login + ".png?size=56") + " -o " + shellQuote(path)],
+      20000,
+    );
+    if (out !== null) {
+      avatarFiles.set(login, path);
+      return path;
+    }
+  } catch {}
+  return null;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url)) return;
+  await runQuiet("/bin/zsh", ["-lc", "open " + shellQuote(url)], 10000);
+}
+
+export interface LiteLlmModelRates {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+const LITELLM_PRICES_URL =
+  "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+
+/** LiteLLM price table (original UsageService rate source), fetched via
+ * the login shell (app fetch is loopback-scoped). Per-million USD. */
+export async function fetchLiteLlmPrices(): Promise<Record<string, LiteLlmModelRates> | null> {
+  // The LiteLLM table is ~5.6MB on one line; NSH process stdout cannot
+  // be trusted at that size, so download to a temp file and read it.
+  const tmp = appDataDir() + "/litellm-prices.json";
+  const done = await runQuiet(
+    "/bin/zsh",
+    ["-lc", "curl -fsSL --max-time 25 " + LITELLM_PRICES_URL + " -o " + tmp],
+    30000,
+  );
+  if (done === null) return null;
+  try {
+    const text = await readFile(tmp, "utf8");
+    const parsed = parseLiteLlmRatesForAgent(JSON.parse(text) as unknown);
+    void unlink(tmp).catch(() => {});
+    return Object.keys(parsed).length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseLiteLlmRatesForAgent(payload: unknown): Record<string, LiteLlmModelRates> {
+  const out: Record<string, LiteLlmModelRates> = {};
+  const root = asRecord(payload);
+  if (!root) return out;
+  for (const [model, raw] of Object.entries(root)) {
+    const info = asRecord(raw);
+    if (!info) continue;
+    const num = (k: string) => (typeof info[k] === "number" ? (info[k] as number) : null);
+    const input = num("input_cost_per_token");
+    const output = num("output_cost_per_token");
+    if (input === null || output === null) continue;
+    out[model] = {
+      input: input * 1e6,
+      output: output * 1e6,
+      cacheRead: (num("cache_read_input_token_cost") ?? input) * 1e6,
+      cacheWrite: (num("cache_creation_input_token_cost") ?? input) * 1e6,
+    };
+  }
+  return out;
+}
+
 export async function listTextGeneratorModels(
   baseUrl: string,
   apiKey: string,
@@ -1993,6 +2864,7 @@ export function cliproxyManagementUrl(baseUrl: string, path: string): string {
 export interface HttpQuotaAccountParsed {
   id: string;
   label: string;
+  driver?: string;
   windows: UsageLimitWindow[];
 }
 
@@ -2014,9 +2886,17 @@ export function parseHttpQuotaResponse(payload: unknown): HttpQuotaAccountParsed
         label: typeof wr.label === "string" ? wr.label : wr.id,
         usedPercent: clampPercent(wr.usedPercent),
         ...(typeof wr.resetsAt === "string" && wr.resetsAt ? { resetsAt: wr.resetsAt } : {}),
+        ...(typeof wr.windowDurationMins === "number" && wr.windowDurationMins > 0
+          ? { windowDurationMins: wr.windowDurationMins }
+          : {}),
       });
     }
-    out.push({ id: r.id.trim(), label: r.label, windows: sortUsageWindows(windows) });
+    out.push({
+      id: r.id.trim(),
+      label: r.label,
+      ...(typeof r.driver === "string" && r.driver.trim() ? { driver: r.driver.trim() } : {}),
+      windows: sortUsageWindows(windows),
+    });
   }
   return out;
 }
@@ -2085,7 +2965,12 @@ export async function fetchUsageLimitSource(input: {
       if (!parsed) throw new Error("bad payload");
       return {
         ...base,
-        accounts: parsed.map((a) => ({ id: a.id, driver: "", plan: a.label, windows: a.windows })),
+        accounts: parsed.map((a) => ({
+          id: a.id,
+          driver: a.driver ?? "",
+          plan: a.label,
+          windows: a.windows,
+        })),
       };
     }
     const authPayload = await curlJsonRequest({
@@ -2417,6 +3302,7 @@ export function piToolPartFromEvent(ev: JsonRecord): StreamToolPart | null {
   const outputRaw = result ? piContentText(asRecord(result)?.content) : "";
   const output =
     outputRaw.length > 6000 ? outputRaw.slice(0, 6000) : outputRaw;
+  const patch = toolPatchFields(name, ev.args);
   return {
     id,
     label: name,
@@ -2429,6 +3315,7 @@ export function piToolPartFromEvent(ev: JsonRecord): StreamToolPart | null {
         : "running",
     ...(detail ? { detail } : {}),
     ...(output ? { output } : {}),
+    ...(patch ? { patch } : {}),
   };
 }
 
@@ -2777,6 +3664,97 @@ async function piPromptStreaming(
   });
 }
 
+const PI_THINKING_LABELS: Record<string, string> = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+};
+
+const PI_ANTHROPIC_FAST_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
+
+/** Ported supportedPiThinkingLevelsFromModel: reasoning gate, null map
+ * entries excluded, xhigh/max require a map entry. */
+export function supportedPiThinkingLevels(model: unknown): string[] {
+  const r = asRecord(model);
+  if (r?.reasoning !== true) return [];
+  const map = asRecord(r?.thinkingLevelMap);
+  return PI_THINKING_ORDER.filter((lvl) => {
+    const mapped = map?.[lvl];
+    if (mapped === null) return false;
+    if (lvl === "xhigh" || lvl === "max") return mapped !== undefined;
+    return true;
+  });
+}
+
+export function clampPiThinkingLevel(input: unknown, levels: ReadonlyArray<string>): string | undefined {
+  if (typeof input !== "string") return undefined;
+  const requestedIndex = PI_THINKING_ORDER.indexOf(input);
+  if (requestedIndex === -1) return undefined;
+  const exact = levels.find((l) => l === input);
+  if (exact !== undefined) return exact;
+  for (let i = requestedIndex + 1; i < PI_THINKING_ORDER.length; i += 1) {
+    const higher = levels.find((l) => l === PI_THINKING_ORDER[i]);
+    if (higher !== undefined) return higher;
+  }
+  for (let i = requestedIndex - 1; i >= 0; i -= 1) {
+    const lower = levels.find((l) => l === PI_THINKING_ORDER[i]);
+    if (lower !== undefined) return lower;
+  }
+  return levels[0];
+}
+
+function piThinkingDescriptor(levels: string[], defaultLevel: unknown): CustomModelDescriptor | undefined {
+  if (!levels.length) return undefined;
+  const def = clampPiThinkingLevel(defaultLevel, levels);
+  return {
+    id: "thinking",
+    label: "Thinking",
+    type: "select",
+    options: levels.map((level) => ({
+      id: level,
+      label: PI_THINKING_LABELS[level] ?? titleCaseSlug(level),
+      ...(level === def ? { isDefault: true } : {}),
+    })),
+    ...(def ? { currentValue: def } : {}),
+  };
+}
+
+function piServiceTierDescriptor(r: JsonRecord): CustomModelDescriptor | undefined {
+  const tiersRaw = Array.isArray(r.serviceTiers)
+    ? r.serviceTiers
+    : r.api === "anthropic-messages" && typeof r.id === "string" && PI_ANTHROPIC_FAST_MODELS.has(r.id)
+      ? [{ id: "fast", name: "Fast" }]
+      : undefined;
+  if (!tiersRaw) return undefined;
+  const seen = new Set<string>(["default"]);
+  const options: { id: string; label: string; description?: string }[] = [];
+  for (const raw of tiersRaw) {
+    const tier = asRecord(raw);
+    const id = typeof tier?.id === "string" ? tier.id : "";
+    if (!id.trim() || seen.has(id)) continue;
+    seen.add(id);
+    options.push({
+      id,
+      label: typeof tier?.name === "string" && tier.name.trim() ? tier.name : id,
+      ...(typeof tier?.description === "string" && tier.description.trim()
+        ? { description: tier.description }
+        : {}),
+    });
+  }
+  if (!options.length) return undefined;
+  return {
+    id: "serviceTier",
+    label: "Service Tier",
+    type: "select",
+    options: [{ id: "default", label: "Standard", isDefault: true }, ...options],
+    currentValue: "default",
+  };
+}
+
 /** Pi models + thinking levels via a short-lived RPC discovery. */
 async function fetchPiModelsViaRpc(
   path: string,
@@ -2800,29 +3778,54 @@ async function fetchPiModelsViaRpc(
         stdin: "pipe",
         lines: true,
       });
-      child.on("stdout", (line: string) => {
-        const ev = parsePiRpcLine(line);
-        if (ev?.type !== "response" || ev.id !== "cat") return;
-        const models = asRecord(ev.data)?.models;
-        if (!Array.isArray(models)) {
+      let rawModels: unknown[] | null = null;
+      const build = (defaultLevel: unknown) => {
+        if (!rawModels) {
           finish(null);
           return;
         }
         const out: ProviderEntry["models"] = [];
-        for (const m of models) {
+        for (const m of rawModels) {
           const r = asRecord(m);
           const provider = typeof r?.provider === "string" ? r.provider : "";
           const id = typeof r?.id === "string" ? r.id : "";
           if (!provider || !id) continue;
-          const map = asRecord(r?.thinkingLevelMap);
-          const efforts = PI_THINKING_ORDER.filter((lvl) => map?.[lvl] != null);
+          const efforts = supportedPiThinkingLevels(r);
+          const descriptors = [
+            piThinkingDescriptor(efforts, defaultLevel),
+            piServiceTierDescriptor(r ?? {}),
+          ].filter((d): d is CustomModelDescriptor => d !== undefined);
           out.push({
-            id: `${provider}/${id}`,
+            id: provider + "/" + id,
             label: typeof r?.name === "string" && r.name ? r.name : id,
             ...(efforts.length ? { efforts } : {}),
+            ...(descriptors.length ? { descriptors } : {}),
+            supportsTextGeneration: false,
           });
         }
         finish(out.length ? out : null);
+      };
+      child.on("stdout", (line: string) => {
+        const ev = parsePiRpcLine(line);
+        if (ev?.type !== "response") return;
+        if (ev.id === "cat") {
+          const models = asRecord(ev.data)?.models;
+          if (!Array.isArray(models)) {
+            finish(null);
+            return;
+          }
+          rawModels = models;
+          try {
+            child?.write(JSON.stringify({ type: "get_state", id: "st" }) + "\n");
+          } catch {
+            build(undefined);
+          }
+          return;
+        }
+        if (ev.id === "st") {
+          const data = asRecord(ev.data);
+          build(data?.thinkingLevel ?? data?.defaultThinkingLevel);
+        }
       });
       child.on("exit", () => finish(null));
       child.write(JSON.stringify({ type: "get_available_models", id: "cat" }) + "\n");
@@ -3219,6 +4222,21 @@ export function acpToolPartFromUpdate(update: unknown): StreamToolPart | null {
         .join("\n")
     : "";
   const detail = acpToolDetail(u.rawInput);
+  let patch: StreamToolPart["patch"];
+  if (Array.isArray(u.content)) {
+    for (const c of u.content) {
+      const rec = asRecord(c);
+      if (rec?.type === "diff" && typeof rec.path === "string") {
+        patch = {
+          path: rec.path,
+          oldText: typeof rec.oldText === "string" ? rec.oldText : "",
+          newText: typeof rec.newText === "string" ? rec.newText : "",
+        };
+        break;
+      }
+    }
+  }
+  patch ??= toolPatchFields(kind || undefined, u.rawInput);
   return {
     id,
     label: title,
@@ -3226,6 +4244,7 @@ export function acpToolPartFromUpdate(update: unknown): StreamToolPart | null {
     text,
     ...(detail ? { detail } : {}),
     ...(contentText ? { output: contentText.slice(0, 6000) } : {}),
+    ...(patch ? { patch } : {}),
   };
 }
 
@@ -3891,10 +4910,10 @@ export function codexTurnPolicy(mode: PermissionMode): {
 }
 
 /** Parse a model/list response ({data:[{id,displayName,description,defaultReasoningEffort,supportedReasoningEfforts?}]}). */
-export function parseCodexModelList(payload: unknown): { id: string; label: string; efforts?: string[] }[] {
+export function parseCodexModelList(payload: unknown): CatalogModelItem[] {
   const root = asRecord(payload);
   const data = Array.isArray(root?.data) ? root.data : [];
-  const out: { id: string; label: string; efforts?: string[] }[] = [];
+  const out: CatalogModelItem[] = [];
   for (const entry of data) {
     const m = asRecord(entry);
     const id = typeof m?.id === "string" ? m.id : typeof m?.model === "string" ? m.model : "";
@@ -3908,10 +4927,32 @@ export function parseCodexModelList(payload: unknown): { id: string; label: stri
         return typeof r?.reasoningEffort === "string" ? r.reasoningEffort : typeof e === "string" ? e : "";
       })
       .filter(Boolean);
+    const defaultEffort = typeof m?.defaultReasoningEffort === "string" ? m.defaultReasoningEffort : undefined;
     out.push({
       id,
       label: typeof m?.displayName === "string" && m.displayName ? m.displayName : id,
       ...(efforts.length ? { efforts: ["default", ...efforts] } : {}),
+      ...(efforts.length
+        ? {
+            descriptors: [
+              {
+                id: "variant",
+                label: "Reasoning",
+                type: "select" as const,
+                options: [
+                  { id: "default", label: "Default" },
+                  ...efforts.map((e) => ({
+                    id: e,
+                    label: reasoningVariantLabel(e),
+                    ...(e === defaultEffort ? { isDefault: true } : {}),
+                  })),
+                ],
+                currentValue: "default",
+              },
+            ],
+          }
+        : {}),
+      ...catalogFlags(m),
     });
   }
   return out;
@@ -4080,12 +5121,17 @@ function codexToolPartFromItem(
     const paths = changes
       .map((c) => asRecord(c)?.path)
       .filter((x): x is string => typeof x === "string");
+    const diffText = changes
+      .map((c) => asRecord(c)?.diff)
+      .filter((x): x is string => typeof x === "string")
+      .join("\n");
     return {
       id,
       label: "Edit",
       tool: "edit",
       text,
       ...(paths.length ? { detail: paths.join(", ").slice(0, 300) } : {}),
+      ...(diffText ? { patch: { path: paths[0], text: diffText } } : {}),
     };
   }
   if (type === "mcpToolCall") {
@@ -4807,6 +5853,7 @@ async function claudePromptStreaming(
             if (block.type === "tool_use" && typeof block.id === "string") {
               const name = typeof block.name === "string" ? block.name : "tool";
               toolNames.set(block.id, name);
+              const claudePatch = toolPatchFields(name, block.input);
               handlers.onTool({
                 id: block.id,
                 label: name,
@@ -4815,6 +5862,7 @@ async function claudePromptStreaming(
                 ...(toolInputDetail(block.input)
                   ? { detail: toolInputDetail(block.input) }
                   : {}),
+                ...(claudePatch ? { patch: claudePatch } : {}),
               });
             } else if (
               block.type === "text" &&
@@ -7239,16 +8287,26 @@ export async function promptOpenCode(
     );
   }
   const sessionId = await ensureSessionId(threadKey, title, permissionMode, target);
-  const reply = await fetchJson(`/session/${sessionId}/message`, {
-    method: "POST",
+  const controller =
+    typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (controller) promptAbortByThread.set(threadKey, controller);
+  let reply: unknown;
+  try {
+    reply = await fetchJson(`/session/${sessionId}/message`, {
+      ...(controller ? { signal: controller.signal } : {}),
+      method: "POST",
     body: JSON.stringify({
       ...(model
         ? { model: { providerID: model.providerID, modelID: model.modelID } }
         : {}),
       ...(sendableEffort(model) ? { variant: sendableEffort(model) } : {}),
+      ...(modelOptionAgent(model) ? { agent: modelOptionAgent(model) } : {}),
       parts: buildV1Parts(text, attachments),
     }),
-  }, target);
+    }, target);
+  } finally {
+    if (promptAbortByThread.get(threadKey) === controller) promptAbortByThread.delete(threadKey);
+  }
   return parseAssistantText(reply);
 }
 
@@ -7272,8 +8330,11 @@ const stopRequested = new Set<string>();
  * execution (v1 POST /session/{id}/abort; v2 POST
  * /api/session/{id}/interrupt). Idempotent; never throws.
  */
+const promptAbortByThread = new Map<string, AbortController>();
+
 export async function stopGeneration(threadKey: string, env?: EnvironmentRecord): Promise<void> {
   stopRequested.add(threadKey);
+  promptAbortByThread.get(threadKey)?.abort();
   const pi = piSessions.get(threadKey);
   if (pi && !pi.dead) {
     piSend(pi, { type: "abort" });
@@ -7603,6 +8664,37 @@ export interface StreamToolPart {
   detail?: string;
   /** Tool output text for the expanded row (capped). */
   output?: string;
+  /** Edit/write old/new content for a two-text DiffView (original toolCallDiff). */
+  patch?: { path?: string; oldText?: string; newText?: string; text?: string };
+}
+
+/** Extract edit/write patch fields from a tool call input (edit/write tools). */
+export function toolPatchFields(
+  toolName: string | undefined,
+  input: unknown,
+): { path?: string; oldText?: string; newText?: string } | undefined {
+  const rec = asRecord(input);
+  if (!rec) return undefined;
+  const name = (toolName ?? "").toLowerCase();
+  const path =
+    typeof rec.filePath === "string"
+      ? rec.filePath
+      : typeof rec.path === "string"
+        ? rec.path
+        : typeof rec.file === "string"
+          ? rec.file
+          : undefined;
+  const oldRaw = rec.oldText ?? rec.old_string ?? rec.old;
+  const newRaw = rec.newText ?? rec.new_string ?? rec.new ?? rec.content;
+  const oldText = typeof oldRaw === "string" ? oldRaw : undefined;
+  const newText = typeof newRaw === "string" ? newRaw : undefined;
+  if (name === "edit" && (oldText !== undefined || newText !== undefined)) {
+    return { ...(path ? { path } : {}), oldText: oldText ?? "", newText: newText ?? "" };
+  }
+  if (name === "write" && newText !== undefined) {
+    return { ...(path ? { path } : {}), oldText: "", newText };
+  }
+  return undefined;
 }
 
 /** Extract/cap a tool part's output text for the expanded row. */
@@ -7701,11 +8793,22 @@ export function parseStreamSnapshot(
   excludeAssistantId?: string | null,
   sinceCreatedMs?: number,
 ): StreamSnapshot {
+  const all = parseStreamSnapshots(payload, excludeAssistantId, sinceCreatedMs);
+  return all.length ? all[all.length - 1] : { found: false, text: "", tools: [], completed: false };
+}
+
+/** All qualifying assistant snapshots in order (poll first-sight of a
+ * later message must not lose earlier segments of the same turn). */
+export function parseStreamSnapshots(
+  payload: unknown,
+  excludeAssistantId?: string | null,
+  sinceCreatedMs?: number,
+): StreamSnapshot[] {
   const root = Array.isArray(payload)
     ? payload
     : (asRecord(payload)?.data as unknown[] | undefined);
   const messages = Array.isArray(root) ? root : [];
-  let lastAssistant: JsonRecord | null = null;
+  const assistants: JsonRecord[] = [];
   for (const entry of messages) {
     const message = asRecord(entry);
     const info = asRecord(message?.info);
@@ -7719,11 +8822,10 @@ export function parseStreamSnapshot(
     ) {
       continue;
     }
-    lastAssistant = message;
+    if (message) assistants.push(message);
   }
-  if (!lastAssistant) {
-    return { found: false, text: "", tools: [], completed: false };
-  }
+  const out: StreamSnapshot[] = [];
+  for (const lastAssistant of assistants) {
   const parts = Array.isArray(lastAssistant.parts) ? lastAssistant.parts : [];
   const text = parts
     .map((part) => {
@@ -7740,23 +8842,27 @@ export function parseStreamSnapshot(
     const state = asRecord(p.state);
     const detail = toolInputDetail(state?.input);
     const output = toolOutputText(state);
+    const patch = toolPatchFields(typeof p.tool === "string" ? p.tool : undefined, state?.input);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.tool === "string" ? p.tool : "tool",
       text: typeof state?.status === "string" ? state.status : "",
       ...(detail ? { detail } : {}),
       ...(output ? { output } : {}),
+      ...(patch ? { patch } : {}),
     });
   }
   const info = asRecord(lastAssistant.info);
   const time = asRecord(info?.time);
-  return {
+  out.push({
     found: true,
     text,
     tools,
     completed: time?.completed != null,
     ...(typeof info?.id === "string" ? { assistantId: info.id } : {}),
-  };
+  });
+  }
+  return out;
 }
 
 /** Default permission ruleset from the original adapter
@@ -7824,7 +8930,7 @@ export function parsePermissionRequest(
   };
 }
 
-export type PermissionReply = "once" | "always" | "reject";
+export type PermissionReply = "once" | "always" | "reject" | "cancel";
 
 /** Reply to a pending permission request. */
 export async function replyPermission(
@@ -7833,6 +8939,9 @@ export async function replyPermission(
   reply: PermissionReply,
   env?: EnvironmentRecord,
 ): Promise<void> {
+  // Original decision mapping: cancel declines on the wire for every
+  // provider (OpenCodeRuntime toOpenCodePermissionReply).
+  if (reply === "cancel") reply = "reject";
   if (sessionId.startsWith("replay-")) {
     if (!resolveReplayPermission(permissionId, reply)) {
       throw new Error(`replay permission ${permissionId} is no longer pending`);
@@ -7919,10 +9028,23 @@ export interface ModelSelection {
   options?: Record<string, string | boolean>;
 }
 
+export interface CatalogModelItem {
+  id: string;
+  label: string;
+  efforts?: string[];
+  contextWindow?: number;
+  descriptors?: CustomModelDescriptor[];
+  isDefault?: boolean;
+  badge?: string;
+  isLegacy?: boolean;
+  isUnavailable?: boolean;
+  supportsTextGeneration?: boolean;
+}
+
 export interface ProviderEntry {
   id: string;
   name: string;
-  models: { id: string; label: string; efforts?: string[]; contextWindow?: number }[];
+  models: CatalogModelItem[];
 }
 
 export interface ModelCatalog {
@@ -7931,6 +9053,67 @@ export interface ModelCatalog {
   defaults: Record<string, string>;
   offline?: boolean;
   offlineReason?: string;
+}
+
+export function titleCaseSlug(value: string): string {
+  const segments: Array<string> = [];
+  for (const segment of value.split(/[-_/]+/)) {
+    if (segment.length > 0) {
+      segments.push(segment.charAt(0).toUpperCase() + segment.slice(1));
+    }
+  }
+  return segments.join(" ");
+}
+
+export function reasoningVariantLabel(value: string): string {
+  return value === "xhigh" ? "Extra High" : titleCaseSlug(value);
+}
+
+/** Ported from the original openCodeVariantDescriptors/inferDefaultVariant:
+ * the Default choice sends no variant (id "default"). */
+export function inferDefaultVariant(providerID: string, variants: ReadonlyArray<string>): string | undefined {
+  if (variants.length === 1) return variants[0];
+  if (providerID === "anthropic" || providerID.startsWith("google")) {
+    return variants.includes("high") ? "high" : undefined;
+  }
+  if (providerID === "openai" || providerID === "opencode" || providerID === "opencode-go") {
+    return variants.includes("medium") ? "medium" : variants.includes("high") ? "high" : undefined;
+  }
+  return undefined;
+}
+
+export function openCodeVariantDescriptors(
+  providerID: string,
+  variants: ReadonlyArray<string>,
+): CustomModelDescriptor[] {
+  if (variants.length === 0) return [];
+  const inferred = inferDefaultVariant(providerID, variants);
+  return [
+    {
+      id: "variant",
+      label: "Reasoning",
+      type: "select",
+      options: [
+        { id: "default", label: "Default" },
+        ...variants.map((id) => ({
+          id,
+          label: reasoningVariantLabel(id),
+          ...(id === inferred ? { isDefault: true } : {}),
+        })),
+      ],
+      currentValue: "default",
+    },
+  ];
+}
+
+function catalogFlags(m: JsonRecord | null): Partial<CatalogModelItem> {
+  return {
+    ...(m?.isDefault === true ? { isDefault: true } : {}),
+    ...(typeof m?.badge === "string" && m.badge ? { badge: m.badge } : {}),
+    ...(m?.isLegacy === true ? { isLegacy: true } : {}),
+    ...(m?.isUnavailable === true ? { isUnavailable: true } : {}),
+    ...(m?.supportsTextGeneration === false ? { supportsTextGeneration: false } : {}),
+  };
 }
 
 /** Parse GET /provider (1.x): { all: [{id,name,models:{id:{id,name}}}], connected, default }. */
@@ -7958,12 +9141,7 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
     if (!p || typeof p.id !== "string") continue;
     if (!connectedSet.has(p.id)) continue;
     const modelsObj = asRecord(p.models) ?? {};
-    const models: {
-      id: string;
-      label: string;
-      efforts?: string[];
-      contextWindow?: number;
-    }[] = [];
+    const models: CatalogModelItem[] = [];
     for (const [modelId, modelValue] of Object.entries(modelsObj)) {
       const m = asRecord(modelValue);
       const variantIds = variantIdsOf(m?.variants);
@@ -7972,9 +9150,13 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
         id: typeof m?.id === "string" ? m.id : modelId,
         label: typeof m?.name === "string" && m.name ? m.name : modelId,
         ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
+        ...(variantIds.length
+          ? { descriptors: openCodeVariantDescriptors(p.id, variantIds) }
+          : {}),
         ...(typeof limitCtx === "number" && limitCtx > 0
           ? { contextWindow: limitCtx }
           : {}),
+        ...catalogFlags(m),
       });
     }
     providers.push({
@@ -8432,6 +9614,23 @@ function catalogEffortsFor(
 }
 
 /** Validated effort for sending: listed for the model, non-default. */
+/** A model picker's pick: re-picking the current model keeps its
+ * effort/options, another model starts fresh (original pickModelSelection). */
+export function pickModelSelection(
+  current: ModelSelection | null | undefined,
+  next: { providerID: string; modelID: string; label: string },
+): ModelSelection {
+  if (current && current.providerID === next.providerID && current.modelID === next.modelID) {
+    return { ...next, effort: current.effort, options: current.options };
+  }
+  return { ...next };
+}
+
+export function modelOptionAgent(sel: ModelSelection | null | undefined): string | undefined {
+  const a = sel?.options?.agent;
+  return typeof a === "string" && a.trim() ? a : undefined;
+}
+
 function sendableEffort(sel: ModelSelection | null | undefined): string | undefined {
   const effort = sel?.effort;
   if (!sel || !effort || effort === "default") return undefined;
@@ -8470,6 +9669,10 @@ export function parseV2ModelList(
       id: modelId,
       label: typeof m?.name === "string" && m.name ? m.name : modelId,
       ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
+      ...(variantIds.length
+        ? { descriptors: openCodeVariantDescriptors(providerID, variantIds) }
+        : {}),
+      ...catalogFlags(m),
     });
   }
   return [...byProvider.values()];
@@ -8524,8 +9727,17 @@ export function parseStreamSnapshotV2(
   excludeAssistantId?: string | null,
   sinceCreatedMs?: number,
 ): StreamSnapshot {
+  const all = parseStreamSnapshotsV2(payload, excludeAssistantId, sinceCreatedMs);
+  return all.length ? all[all.length - 1] : { found: false, text: "", tools: [], completed: false };
+}
+
+export function parseStreamSnapshotsV2(
+  payload: unknown,
+  excludeAssistantId?: string | null,
+  sinceCreatedMs?: number,
+): StreamSnapshot[] {
   const entries = v2MessageEntries(payload);
-  let lastAssistant: JsonRecord | null = null;
+  const assistants: JsonRecord[] = [];
   for (const entry of entries) {
     if (entry.type !== "assistant") continue;
     if (excludeAssistantId && entry.id === excludeAssistantId) continue;
@@ -8536,13 +9748,11 @@ export function parseStreamSnapshotV2(
     ) {
       continue;
     }
-    if (!lastAssistant || v2EntryTime(entry) >= v2EntryTime(lastAssistant)) {
-      lastAssistant = entry;
-    }
+    assistants.push(entry);
   }
-  if (!lastAssistant) {
-    return { found: false, text: "", tools: [], completed: false };
-  }
+  assistants.sort((a, b) => v2EntryTime(a) - v2EntryTime(b));
+  const out: StreamSnapshot[] = [];
+  for (const lastAssistant of assistants) {
   const content = Array.isArray(lastAssistant.content)
     ? lastAssistant.content
     : [];
@@ -8561,19 +9771,21 @@ export function parseStreamSnapshotV2(
     const state = asRecord(p.state);
     const detail = toolInputDetail(state?.input);
     const output = toolOutputText(state);
+    const patch = toolPatchFields(typeof p.name === "string" ? p.name : undefined, state?.input);
     tools.push({
       id: typeof p.id === "string" ? p.id : "",
       label: typeof p.name === "string" ? p.name : "tool",
       text: typeof state?.status === "string" ? state.status : "",
       ...(detail ? { detail } : {}),
       ...(output ? { output } : {}),
+      ...(patch ? { patch } : {}),
     });
   }
   const lastCreated = v2EntryTime(lastAssistant);
   const hasIdleAfter = entries.some(
     (e) => e.type === "idle" && v2EntryTime(e) >= lastCreated,
   );
-  return {
+  out.push({
     found: true,
     text,
     tools,
@@ -8581,7 +9793,9 @@ export function parseStreamSnapshotV2(
     ...(typeof lastAssistant.id === "string"
       ? { assistantId: lastAssistant.id }
       : {}),
-  };
+  });
+  }
+  return out;
 }
 
 async function ensureSessionId(
@@ -9472,6 +10686,9 @@ export async function promptOpenCodeStreaming(
                 },
               }
             : {}),
+          ...(opts.model && modelOptionAgent(opts.model)
+            ? { agent: modelOptionAgent(opts.model) }
+            : {}),
           ...(skillIds.length
             ? { skills: skillIds.map((id) => ({ id })) }
             : {}),
@@ -9552,10 +10769,12 @@ export async function promptOpenCodeStreaming(
     try {
       const payload = await fetchT(messagesPath);
       consumeSteerIds(payload);
-      const snap = v2
-        ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
-        : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
-      return recordSnap(snap);
+      const snaps = v2
+        ? parseStreamSnapshotsV2(payload, baselineAssistantId, submittedAt - 2000)
+        : parseStreamSnapshots(payload, baselineAssistantId, submittedAt - 2000);
+      let joined = "";
+      for (const s of snaps) joined = recordSnap(s) || joined;
+      return joined;
     } catch {
       return "";
     }
@@ -9631,16 +10850,20 @@ export async function promptOpenCodeStreaming(
       }
       const payload = await fetchT(messagesPath);
       consumeSteerIds(payload);
-      const snap = v2
-        ? parseStreamSnapshotV2(payload, baselineAssistantId, submittedAt - 2000)
-        : parseStreamSnapshot(payload, baselineAssistantId, submittedAt - 2000);
-      if (snap.found) {
-        const joined = recordSnap(snap);
+      const snaps = v2
+        ? parseStreamSnapshotsV2(payload, baselineAssistantId, submittedAt - 2000)
+        : parseStreamSnapshots(payload, baselineAssistantId, submittedAt - 2000);
+      const snap = snaps.length ? snaps[snaps.length - 1] : null;
+      if (snap?.found) {
+        let joined = "";
+        for (const s of snaps) {
+          joined = recordSnap(s) || joined;
+          for (const tool of s.tools) emitTool(tool);
+        }
         if (joined && joined !== lastText) {
           lastText = joined;
           emitReal(joined);
         }
-        for (const tool of snap.tools) emitTool(tool);
         if (snap.completed && snap.text) {
           // A completed step does not mean the turn is over (tool-call
           // steps complete with no text, then a final step speaks).

@@ -10,9 +10,11 @@ import {
   errorText,
   fetchModelCatalog,
   loadCatalogCache,
+  pickModelSelection,
   withReplayProvider,
   effortLabel,
   PERMISSION_MODE_LABELS,
+  type CatalogModelItem,
   type ModelCatalog,
   type ModelSelection,
   type CatalogProviderInstanceFilter,
@@ -126,7 +128,7 @@ export function ModelPicker(props: {
       : isOpenCodeSubProvider(providerId)
         ? "opencode"
         : providerId;
-  const modelsForProvider = (provider: { id: string; models: { id: string; label: string }[] }) => {
+  const modelsForProvider = (provider: { id: string; models: CatalogModelItem[] }) => {
     const inst = instanceForProvider(provider.id);
     const isStdio = STDIO_CATALOG_IDS.has(provider.id) || provider.id.startsWith("acp:");
     const hidden = new Set(inst?.hiddenModels ?? []);
@@ -148,7 +150,7 @@ export function ModelPicker(props: {
         })
       : [];
     const merged = [
-      ...built.map((m) => ({ id: m.id, label: m.label })),
+      ...built.map((m) => ({ ...m })),
       ...customs.map((c) => ({ id: c.slug, label: c.name || c.slug })),
     ];
     const sel = props.selected;
@@ -215,7 +217,12 @@ export function ModelPicker(props: {
     if (!sel) return [];
     const inst = instanceForProvider(sel.providerID);
     const c = inst?.customModels?.find((x) => x.slug === sel.modelID);
-    return c?.descriptors ?? [];
+    if (c?.descriptors?.length) return c.descriptors;
+    return (
+      catalog()
+        ?.providers.find((p) => p.id === sel.providerID)
+        ?.models.find((m) => m.id === sel.modelID)?.descriptors ?? []
+    );
   };
   const customSelEntry = () => {
     const selectable = selectedDescriptors().filter(
@@ -236,8 +243,15 @@ export function ModelPicker(props: {
   // remaining selects render as radio groups, booleans as On/Off.
   const traitSelects = () => {
     const entry = customSelEntry();
+    const effortDescId =
+      entry?.descId ??
+      selectedDescriptors().find(
+        (d) =>
+          d.type === "select" &&
+          ["variant", "effort", "reasoningEffort", "thinking", "reasoning"].includes(d.id),
+      )?.id;
     return selectedDescriptors().filter(
-      (d) => d.type === "select" && (d.options?.length ?? 0) > 0 && d.id !== entry?.descId,
+      (d) => d.type === "select" && (d.options?.length ?? 0) > 0 && d.id !== effortDescId,
     );
   };
   const traitBooleans = () =>
@@ -271,12 +285,26 @@ export function ModelPicker(props: {
   const selEntry = () => {
     const sel = props.selected;
     if (!sel || !catalog()) return customSelEntry();
-    return (
+    const found =
       catalog()!.providers
         .find((p) => p.id === sel.providerID)
-        ?.models.find((m) => m.id === sel.modelID) ??
-      customSelEntry()
-    );
+        ?.models.find((m) => m.id === sel.modelID) ?? null;
+    if (found?.efforts?.length) return found;
+    if (found?.descriptors?.length) {
+      const d =
+        found.descriptors.find(
+          (x) =>
+            x.type === "select" &&
+            ["variant", "effort", "reasoningEffort", "thinking", "reasoning"].includes(x.id),
+        ) ?? found.descriptors.find((x) => x.type === "select");
+      if (d?.options?.length) {
+        return {
+          efforts: d.options.map((o) => o.id),
+          effortDefault: d.currentValue ?? d.options.find((o) => o.isDefault)?.id,
+        };
+      }
+    }
+    return found ?? customSelEntry();
   };
   const effortLevels = (): string[] => selEntry()?.efforts ?? [];
   const effortCurrent = () => {
@@ -289,7 +317,7 @@ export function ModelPicker(props: {
   // the first nine carry ⌘N jump labels and mod+1..9 selection.
   const visibleRows = (): {
     provider: ReturnType<typeof visibleProviders>[number];
-    model: { id: string; label: string };
+    model: CatalogModelItem;
     jumpIndex: number;
   }[] => {
     const rail = effectiveRail();
@@ -323,17 +351,52 @@ export function ModelPicker(props: {
         jump += 1;
       }
     }
-    return rows;
+    const legacy = rows.filter((r) => r.model.isLegacy);
+    if (!legacy.length) return rows;
+    const main = rows.filter((r) => !r.model.isLegacy);
+    let j = main.length;
+    for (const r of legacy) {
+      r.jumpIndex = j < 9 ? j : -1;
+      j += 1;
+    }
+    return [...main, ...legacy];
+  };
+  const legacyExpanded = signal(false);
+  const legacySection = () => {
+    const legacy = visibleRows().filter((r) => r.model.isLegacy);
+    if (!legacy.length || query().trim()) return null;
+    const expanded = legacyExpanded();
+    return (
+      <View>
+        <Button
+          class="w-full flex-row items-center gap-2 rounded-md px-2 h-8 hover:bg-accent"
+          accessibilityLabel={t("Legacy")}
+          aria-expanded={expanded}
+          onPress={() => legacyExpanded.set(!expanded)}
+        >
+          <Text class="flex-1 text-left text-sm text-foreground">{t("Legacy")}</Text>
+          <Text class="text-xs text-muted-foreground">
+            {legacy.length === 1
+              ? t("%{count} model", { count: "1" })
+              : t("%{count} models", { count: String(legacy.length) })}
+          </Text>
+          <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />
+        </Button>
+        {expanded ? legacy.map(renderModelRow) : null}
+      </View>
+    );
   };
   const selectHighlighted = () => {
     const rows = visibleRows();
     const row = rows[Math.min(highlighted(), rows.length - 1)];
     if (!row) return;
-    props.onSelect({
-      providerID: row.provider.id,
-      modelID: row.model.id,
-      label: row.model.label,
-    });
+    props.onSelect(
+      pickModelSelection(props.selected, {
+        providerID: row.provider.id,
+        modelID: row.model.id,
+        label: row.model.label,
+      }),
+    );
   };
   const groupingActive = () =>
     effectiveRail() === "opencode" &&
@@ -439,7 +502,7 @@ export function ModelPicker(props: {
                         // popup; selection (and the effort bar) update
                         // in place. Close via X, trigger toggle, or
                         // outside press (NSH: X/trigger only for now).
-                        props.onSelect(sel);
+                        props.onSelect(pickModelSelection(props.selected, sel));
                       }}
                     >
                       <View class="size-[18px] items-center justify-center rounded-[5px] bg-muted shrink-0">
@@ -454,6 +517,13 @@ export function ModelPicker(props: {
                       <Text class="flex-1 text-sm text-foreground">
                         {displayName}
                       </Text>
+                      {model.badge ? (
+                        <View class="shrink rounded-full bg-muted px-1.5 py-0.5">
+                          <Text class="text-[10px] leading-none text-muted-foreground" style={{ numberOfLines: 1 }}>
+                            {model.badge}
+                          </Text>
+                        </View>
+                      ) : null}
                       {showSubBadge ? (
                         <View class="shrink rounded-full border border-dashed border-border/80 bg-muted/40 px-1.5 py-0.5">
                           <Text
@@ -532,11 +602,13 @@ export function ModelPicker(props: {
     keymap.bind(`mod+${i}`, () => {
       const row = visibleRows()[i - 1];
       if (!row) return;
-      props.onSelect({
-        providerID: row.provider.id,
-        modelID: row.model.id,
-        label: row.model.label,
-      });
+      props.onSelect(
+        pickModelSelection(props.selected, {
+          providerID: row.provider.id,
+          modelID: row.model.id,
+          label: row.model.label,
+        }),
+      );
     });
   }
   return (
@@ -621,11 +693,12 @@ export function ModelPicker(props: {
             ) : !catalog() ? (
               <Text class="text-sm text-muted-foreground px-2 py-3">{t("Loading models…")}</Text>
             ) : groupingActive() ? (
-              visibleProviders()
+              <View>
+              {visibleProviders()
                 .filter((p) => railKeyFor(p.id) === "opencode")
                 .map((provider) => {
                   const groupRows = visibleRows().filter(
-                    (r) => r.provider.id === provider.id,
+                    (r) => r.provider.id === provider.id && !r.model.isLegacy,
                   );
                   const expanded = expandedSubs()[provider.id] === true;
                   const count = modelsForProvider(provider).length;
@@ -663,9 +736,14 @@ export function ModelPicker(props: {
                       {expanded ? groupRows.map(renderModelRow) : null}
                     </View>
                   );
-                })
+                })}
+              {legacySection()}
+              </View>
             ) : (
-              visibleRows().map(renderModelRow)
+              <View>
+                {visibleRows().filter((r) => !r.model.isLegacy).map(renderModelRow)}
+                {legacySection()}
+              </View>
             )}
             {catalog() && !error() && !groupingActive() && visibleRows().length === 0 ? (
               <Text class="text-xs text-muted-foreground px-2 py-2">

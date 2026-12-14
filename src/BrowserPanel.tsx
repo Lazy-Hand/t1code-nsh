@@ -11,7 +11,7 @@ import {
   type WebViewNavigation,
   type WebViewRef,
 } from "nsh";
-import { Button, Input, Menu, MenuItem, Select } from "nsh/base";
+import { Button, Input, Menu, MenuItem, MenuSeparator, Select, Submenu } from "nsh/base";
 import { homedir } from "os";
 import { Icon } from "./Icon";
 import { t } from "./i18n";
@@ -639,6 +639,8 @@ export function BrowserPanel(props: {
 
   const chromeBtn =
     "size-7 shrink-0 items-center justify-center rounded-md hover:bg-accent disabled:opacity-40";
+  const menuItemClass =
+    "flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent";
   const isFixedViewport = () => deviceToolbarOpen() && viewportPreset() !== "responsive";
 
   return (
@@ -845,38 +847,70 @@ export function BrowserPanel(props: {
               {deviceToolbarOpen() ? t("Hide device toolbar") : t("Show device toolbar")}
             </Text>
           </MenuItem>
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() =>
-              setScheme(
-                previewScheme() === "system"
-                  ? "light"
-                  : previewScheme() === "light"
-                    ? "dark"
-                    : "system",
-              )
+          {/* Original PreviewMoreMenu: Appearance is a radio submenu and
+              Zoom a row with its own -/percent/+/reset controls. */}
+          <Submenu
+            trigger={
+              <View class={menuItemClass + " justify-between"}>
+                <Text>{t("Appearance")}</Text>
+                <Icon name="chevron-right" size={13} />
+              </View>
+            }
+            back={
+              <View class={menuItemClass}>
+                <Icon name="undo-2" size={13} />
+                <Text>{t("Back")}</Text>
+              </View>
             }
           >
-            <Text>{t("Appearance") + ": " + (previewScheme() === "system" ? t("System") : previewScheme() === "light" ? t("Light") : t("Dark"))}</Text>
+            {(["system", "light", "dark"] as const).map((value) => (
+              <MenuItem
+                class={menuItemClass}
+                role="menuitemradio"
+                checked={previewScheme() === value}
+                indicator={<Icon name="check" size={13} />}
+                onSelect={() => setScheme(value)}
+              >
+                <Text>
+                  {value === "system" ? t("System") : value === "light" ? t("Light") : t("Dark")}
+                </Text>
+              </MenuItem>
+            ))}
+          </Submenu>
+          <MenuSeparator />
+          <MenuItem class={menuItemClass + " justify-between"} closeOnSelect={false}>
+            <Text>{t("Zoom")}</Text>
+            <View class="flex-row items-center gap-1">
+              <Button
+                class="size-5 items-center justify-center rounded border border-border hover:bg-accent"
+                accessibilityLabel={t("Zoom out")}
+                onPress={() => setZoom(zoom() - 0.1)}
+              >
+                <Icon name="minus" size={11} />
+              </Button>
+              <Text
+                class="text-xs tabular-nums text-muted-foreground"
+                style={{ width: 40, textAlign: "center" }}
+              >
+                {Math.round(zoom() * 100) + "%"}
+              </Text>
+              <Button
+                class="size-5 items-center justify-center rounded border border-border hover:bg-accent"
+                accessibilityLabel={t("Zoom in")}
+                onPress={() => setZoom(zoom() + 0.1)}
+              >
+                <Icon name="plus" size={11} />
+              </Button>
+              <Button
+                class="size-5 items-center justify-center rounded hover:bg-accent"
+                accessibilityLabel={t("Reset zoom")}
+                onPress={() => setZoom(1)}
+              >
+                <Icon name="rotate-ccw" size={11} />
+              </Button>
+            </View>
           </MenuItem>
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(zoom() + 0.1)}
-          >
-            <Text>{t("Zoom in")}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(zoom() - 0.1)}
-          >
-            <Text>{t("Zoom out")}</Text>
-          </MenuItem>
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => setZoom(1)}
-          >
-            <Text>{t("Reset zoom")}</Text>
-          </MenuItem>
+          <MenuSeparator />
           <MenuItem
             class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
             onSelect={() => {

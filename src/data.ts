@@ -36,6 +36,8 @@ export interface Message {
   toolStatus?: string;
   /** tool rows: tool output text shown in the expanded detail. */
   output?: string;
+  /** tool rows: edit/write patch for the two-text DiffView. */
+  toolPatch?: { path?: string; oldText?: string; newText?: string; text?: string };
   /** First message of a turn: when the turn started (drives the duration header). */
   turnStartedAt?: number;
   /** Header-carrying message of a finished turn: elapsed ms. */
@@ -47,7 +49,7 @@ export interface Message {
   permissionType?: string;
   patterns?: string[];
   approvalSessionId?: string;
-  approvalState?: "pending" | "once" | "session" | "reject" | "expired";
+  approvalState?: "pending" | "once" | "session" | "reject" | "expired" | "cancel";
 }
 
 export interface Thread {

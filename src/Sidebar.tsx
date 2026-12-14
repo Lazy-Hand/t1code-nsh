@@ -20,11 +20,15 @@ function IconButton(props: {
   icon: string;
   label: string;
   color?: string;
+  active?: boolean;
   onPress?: () => void;
 }) {
   return (
     <Button
-      class="size-8 items-center justify-center rounded-lg hover:bg-sidebar-row-hover"
+      class={
+        "size-8 items-center justify-center rounded-lg hover:bg-sidebar-row-hover" +
+        (props.active ? " bg-accent" : "")
+      }
       accessibilityLabel={props.label}
       onPress={props.onPress}
     >
@@ -421,6 +425,8 @@ export function Sidebar(props: {
   navigationEntries: NavigationEntries;
   onOpenPullRequests: () => void;
   onOpenIssues: () => void;
+  pullRequestsActive?: boolean;
+  issuesActive?: boolean;
   onOpenUsage: () => void;
   bots: BotRecord[];
   onOpenBotHomeChat: (slug: string) => void;
@@ -1741,10 +1747,10 @@ export function Sidebar(props: {
         <IconButton icon="settings" label={t("Settings")} onPress={props.onOpenSettings} />
         <IconButton icon="bot" label={t("Bots")} onPress={props.onOpenBots} />
         {props.navigationEntries.pullRequests ? (
-          <IconButton icon="git-pull-request" label={t("Pull requests")} onPress={props.onOpenPullRequests} />
+          <IconButton icon="git-pull-request" label={t("Pull requests")} active={props.pullRequestsActive} onPress={props.onOpenPullRequests} />
         ) : null}
         {props.navigationEntries.issues ? (
-          <IconButton icon="info" label={t("Issues")} onPress={props.onOpenIssues} />
+          <IconButton icon="info" label={t("Issues")} active={props.issuesActive} onPress={props.onOpenIssues} />
         ) : null}
         {props.navigationEntries.usage ? (
           <IconButton icon="chart-column" label={t("Usage")} onPress={props.onOpenUsage} />

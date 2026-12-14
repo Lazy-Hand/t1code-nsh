@@ -4166,3 +4166,246 @@ NSH 0.9.0 升级（2026-12-14）：
   （0.9 回归修正：bot chat row menu 测试在 0.9 macOS 宿主下 waitUntil
   轮询 texts() 时菜单未稳定出现，改固定等待 + keyboard Escape 关闭后
   复跑通过；全量 185/185，耗时 1m40s，较 0.8 的 2m28s 明显缩短。）
+
+
+用量页实现（2026-12-14，承接 M26）：
+  原版依据：apps/web/src/components/usage/UsagePage.tsx 与
+  routes/_chat.usage（全窗路由页：环境/提供方筛选、24h/7d/30d/90d
+  时间窗、Cost/Tokens/Limits 指标、provider 汇总与占比条、SVG
+  图表+逐桶悬停、Totals、Model/Hour 明细、模型复制价格对话框、
+  usageShortcuts.ts 的 c/t/l 与 mod+shift+1..4）、
+  apps/server/src/usage/UsageService.ts（LiteLLM 定价
+  model_prices_and_context_window.json、聚合口径）、
+  packages/provider-opencode 与 provider-pi 的 usage.ts
+  （本地转录格式）。NSH 实现：src/UsagePage.tsx（全窗模态，
+  侧边栏 Usage 按钮与 mod+u 打开，Escape 关闭，筛选与窗
+  口径 prefs 持久化 t1code-nsh.usage-page-prefs.v1）+
+  src/usageScan.ts。数据层为 PTY broker 同款的 python3 进程
+  （USAGE_BROKER_PY 写入数据目录后 spawn，请求行含 days/
+  home/env 目录覆盖）：Codex ~/.codex/sessions rollout 的
+  token_count 累计差分、Claude ~/.claude/projects 的
+  message.usage、Pi ~/.pi/agent/sessions 的 usage 条目、
+  OpenCode storage/message 与 opencode.db 的 message/
+  session_message 表（只读 sqlite，按 id 去重，modelID 可为
+  {id,providerID} 对象）；env 覆盖经登录 shell 读取
+  CODEX_HOME/CLAUDE_CONFIG_DIR/OPENCODE_DATA_DIR/XDG_DATA_HOME。
+  定价：LiteLLM 5.6MB 表经 curl 落临时文件再 readFile 解析
+  （进程 stdout 不可靠），Storage 缓存 7 天，用户覆盖价存
+  t1code-nsh.usage-price-overrides.v1；模型匹配为 exact ->
+  裸名 -> 大小写不敏感 -> LiteLLM 后缀段匹配（opencode-go/
+  deepseek-v4.1-flash -> coralbricks/deepseek-v4.1-flash）。
+  Limits 指标复用既有 fetchUsageLimitSource 采集器展示已配
+  置源的账号窗口条。快捷键页新增 Usage 分组（Toggle/Cost/
+  Tokens/Limits/Period: *，对齐原版 COMMAND_LABELS）。
+  偏差（记于此）：仅本机扫描，无多环境合并、无 SSH 环境扫描
+  （环境菜单仅本机一项置灰）；grok/cursor/antigravity/muse
+  无本地转录扫描；图表为 SVG polyline（原版 Recharts），
+  横轴按首末桶补零垫齐；无 ChatGPT 共享用量按钮、无并发
+  复制分享线；价格对话框仅四档单价（无缓存 5m/1h 拆分、无
+  上下文阶梯与快速档）；Limits 无直连提供方额度（未配源时
+  文案提示）；无用量横幅/详情卡额度面。残余风险：图表面板
+  悬停在 headless 不可达，仅 macOS 截图核验渲染。
+  验证：broker 本机 1d/90d 直跑产出 claude/opencode/pi
+  真实聚合；nsh check 干净；新增聚合纯函数测试与页面降级
+  测试（headless 无 spawn 显示错误行后 testID 关闭）；全量
+  187/187 通过；macOS 截图（--target macos）确认真实数据
+  渲染（Pi/OpenCode 会话、576M token、费用 $0.01、图表线与
+  明细行）。
+
+
+用量页 UI 完全还原（2026-12-14，承接上条）：
+  依据原版 UsagePage.tsx 全文、UsageProviderChart.tsx（960x260
+  视图、monotone 平滑曲线、niceScale、面积填充 0.12、悬停竖线与
+  浮层定位）、UsageShareBar.tsx 与 usageBreakdown.ts（ink 色阶
+  color-mix、Cost/Tokens by type）、UsageLimitsPooled.tsx
+  （窗口卡片 11rem 左栏 + 3xl 百分比 + pace 图标 + 32px 条 +
+  重置徽章、pace 竖线）、UsageModelDialog.tsx（统计格、单提供
+  方图表、双 ShareBar）、AppRouteModal（max-w-80rem/max-h-60rem/
+  rounded-2xl）与 WorkspacePageContainer wide（max-w-5xl）、
+  usageFormat 的 formatTokens/formatPercent 原样移植。
+  NSH 侧重写 src/UsagePage.tsx：80rem 模态卡、面包屑筛选
+  （品牌图标、提供方勾选菜单含 All/No providers 规则）、
+  Limits 模式隐藏时间窗（原版行为）、18rem 左栏大数字与提供方
+  行（品牌 mark、未定价 info 提示）、平滑曲线图（整窗枚举、
+  y 轴刻度、悬停竖线与浮层、x 轴首中尾）、Totals 五列、
+  Cost/Tokens by type 分段条与图例、Model 明细（份额下划横条、
+  Unpriced 态）与 Hour/Day 时间明细（逐提供方列+Total+Tokens）、
+  Limits 卡片（Show used 设置生效、pace 图标与竖线、重置徽章）、
+  模型对话框（四格统计、单系图、双分段条、未定价脚注）。
+  关键坑：NSH Image 对 SVG 按固有宽高比 contain 裁剪（忽略
+  preserveAspectRatio="none" 效果），960x260 图表在 648x224
+  框内被裁掉两端——图表改用 onLayout 实测宽度生成 viewBox
+  （宽=实测 px、高=224），任意窗宽下曲线完整。
+  数据层补强：broker 新增 records 计数、聚合新增分类费用
+  （input/cacheRead/cacheWrite/output）与未定价记录占比，
+  HTTP 配额解析透传 driver 与 windowDurationMins。
+  偏差（记于此）：悬停浮层位置按列取中近似（原版跟随光标 x/y
+  并翻转）；pace 竖线无 6px 透明切口；Limits 无 refill 条纹、
+  无多账号池化与段落 popover、无重置额度兑换；无 Cost by
+  speed 分段条（本地转录无速度档数据）；价格编辑仍为对话框
+  内联编辑区（原版为独立 Model prices 对话框，且脚注仅未定价
+  模型显示，NSH 全模型可见入口）；骨架屏以加载文本代替。
+  验证：nsh check 干净；全量回归见提交记录；macOS 截图核验
+  24h/7d/Tokens/时间明细/模型对话框/Limits 卡片（本地配额
+  服务造数）六态与原版截图逐项对齐。
+
+
+PR 与 Issues 页面实现（2026-12-14）：
+  原版依据：routes/_chat.pull-requests.tsx 与 _chat.issues.tsx、
+  components/pullRequest/PullRequestsPage.tsx、
+  PullRequestsColumn.tsx（WorkspacePageHeader 面包屑 + 工具行：
+  搜索、Sort、Filters、SavedViews、Host(Plug2 All)、Refresh）、
+  PullRequestListRow/PullRequestRow（glyph 状态色、checks/review
+  信号、diff 统计、标签槽位、相对时间）、pullRequestList.logic
+  （按参与分组 Authored/Review requested/Others、merge readiness
+  与 blocked 排序层级移植）、pullRequestListOptions（STATE/
+  INVOLVEMENT/SORT 选项）、PullRequestListFilters（State/
+  Involvement/Author/Labels/Draft/Review/Checks/Project 子菜单
+  与 filterCount）、pullRequestSavedViews + SavedViewsMenu、
+  PullRequestsUnavailableState / PullRequestListEmptyState、
+  components/issue/IssuesPage.tsx + IssueRow.tsx +
+  issuePresentation.tsx（tracker 分组头、状态 glyph 色、assignee
+  头像重叠、评论数）。
+  NSH 实现：src/GitHubPages.tsx（两页全列替换 ThreadView，
+  侧边栏页脚按钮切换，选线程/Escape 关闭，prefs 持久化）+
+  src/agent.ts gh 采集（git remote 推导 repo、gh pr/issue list
+  --json、gh api user 取 viewer、pr/issue view 详情、open 外部
+  链接）。行与工具栏按原版尺寸色值（glyph 16px emerald/violet/
+  red、标签徽章 color-mix 8%/30%（dark 12%/45%）、diff 统计
+  emerald/red mono、组头 11px muted/70 + 分隔线）。筛选菜单
+  平铺 sections 实现（NSH Menu 无子菜单），保存视图为菜单 +
+  命名对话框（80 字符/重名校验对齐 savedViews.ts）。
+  偏差（记于此）：仅本机 gh 数据（原版服务端多环境合并；
+  SSH 项目跳过）；详情为右侧面板近似（body 纯文本渲染，无
+  Markdown/Diff/评论/审查动作与 checks popover）；头像为首字
+  圆（原版真实头像图，NSH 远程图不可达）；Issues 的 mentioned
+  经 gh --search mentions:viewer 获取；分页为 limit 递增
+  重取（原版游标）；紧凑顶栏（condensed）形态未实现，桌面
+  宽度恒用页内工具行；未接命令面板/快捷键注册。
+  验证：nsh check 干净；gh 解析纯函数测试 + 两页降级测试；
+  macOS 截图核验 PR 列表/详情与 Issues 分组头/错误行/空状态
+  （本机两仓库 issues 均不可读/为空，行渲染由解析测试覆盖）。
+
+
+PR/Issues 对齐补强（2026-12-14，承接上条，消除行为偏差）：
+  数据层改 GraphQL 游标分页（gh api graphql，pullRequests/
+  issues connection + pageInfo.endCursor，Load more 按项目游标
+  续取并去重；mentions 走 search 连接）；SSH 环境项目经 ssh
+  在远端执行 gh（git remote 推导、viewer 按环境缓存、详情/动作
+  同通道）；头像经 curl 下载到数据目录 avatars 缓存后本地
+  加载（失败回退首字圆）。详情面板改为 Summary/Timeline/Code
+  页签：Summary 含 MetaRow（Author/Reviewers/Labels/Branches）、
+  Approve/Request changes/Merge 动作（gh pr review/merge）、
+  Description 分区（TextView Markdown 渲染）、Checks 分区；
+  Timeline 为评论+审查条目合并时间线（Markdown）+ 评论框
+  （gh pr comment）；Code 为 gh pr diff 经 DiffView 渲染。
+  Issues 详情按原版分区：MetaRow（Author/Assignees/Labels）、
+  Close/Reopen 动作、Description、Activity（评论卡片 +
+  gh issue comment）。PR 页头实现滚动紧缩（Scroll onScroll
+  偏移过工具行标记线后切紧凑顶栏：面包屑 + State/Involvement
+  紧凑菜单 + 可展开搜索 + 刷新，原版 IntersectionObserver
+  标记同机制）；两页页头加 PanelRight 开关（未选行禁用并提示
+  先选行）；侧边栏页脚 PR/Issues 按钮 active 态。
+  剩余偏差（平台限制，记于此）：Guide 页签未实现（服务端
+  AI 导览生成 NSH 无对应服务）；详情动作无确认弹层（原版
+  合并走 MergeMethod 菜单与自动合并，NSH 直合并）；评论框为
+  单行 Input（原版富文本编辑器）；checks 行不可点开详情、无
+  fix-check 动作；已保存视图无重命名/删除（原版菜单可改名）；
+  紧凑顶栏的搜索聚焦交接简化（无 blur 收起）。
+  验证：nsh check 干净；GraphQL 解析与分页游标纯函数测试；
+  macOS 截图核验列表真实头像、Summary（Markdown/动作行）、
+  Code（DiffView 真实 diff）；全量回归见提交记录。
+
+偏差清零轮（2026-12-14，承接上方 PR/Issues 补强；按四条审计清单逐项消除 PLAN 记录的偏差）：
+  方法：把既往 PLAN 里所有“偏差/未实现”条目汇总成清单，按四组并行审计
+  （agent/chat 数据面、ThreadView、外壳/设置、diff/浏览器/bots/用量/面板/
+  快捷键/i18n）逐条判定“可做/平台阻塞”，可做项分批落地，每批 nsh check +
+  目标测试，里程碑跑全量。原版引用写在每条内。
+  批次 1a（agent 数据面）：轮询快照解析全部助手消息
+  （parseStreamSnapshots/parseStreamSnapshotsV2，单数版取末条，出处
+  packages/provider-opencode/src/server/OpenCodeRuntime.ts 的 messages 遍历）；
+  v1 阻塞式 prompt 可中止（promptAbortByThread + stopGeneration abort）；
+  pickModelSelection 抽成纯函数供行/高亮/mod+N 三处共用（出处
+  components/chat/modelPicker.logic.ts）。
+  批次 1b（目录 traits）：CatalogModelItem 增 descriptors/isDefault/badge/
+  isLegacy/isUnavailable/supportsTextGeneration；移植
+  openCodeVariantDescriptors/inferDefaultVariant/reasoningVariantLabel/
+  titleCaseSlug（v1+v2+Codex 解析均接入，出处 provider-opencode 与
+  provider-codex 的 model 目录构造）；Pi 思考档位移植
+  （supportedPiThinkingLevels/clampPiThinkingLevel、thinking + serviceTier
+  descriptors、两阶段 RPC cat→get_state、supportsTextGeneration:false，
+  出处 provider-pi/src/server/）；getDefaultServerModelSlug 增 isDefault 档；
+  v1/v2 请求体带 modelOptionAgent；ModelPicker 消费 descriptors（选中项
+  descriptors 回退、traitSelects 排除 effort 轴、badge 徽章、Legacy 折叠
+  区），设置页 effortControl 渲染非 effort trait 选择器。
+  批次 2a（ThreadView 停止/转向）：停止分阶段（pending 10s→timedOut、
+  landed 500ms 发送守卫、提示 Stopping…/Interrupt，出处
+  components/chat/useStopGeneration 与 StopButton）；thread.steerQueuedMessage
+  （App dispatchSteer 抽出、fromQueue 队首回填、steerNextQueued、
+  ThreadView onSteerQueued，mod+shift+enter 先查队列再翻转）；用户消息改
+  TextView preserveLineBreaks（原版 composer 多行语义）。
+  批次 2b（输入面）：workspace.searchProjectFiles（本地递归走查 + 远程 find，
+  skip 集沿用 loadProjectFiles，上限 80）供 @ 提及；src/slashSearch.ts 移植
+  原版 packages/shared/src/searchRanking.ts + composerSlashCommandSearch.ts
+  + providerSkillSearch.ts 的评分基线与并列规则（normalizeSearchQuery/
+  scoreSubsequenceMatch/scoreQueryMatch/insertRankedSearchResult/
+  scoreProviderSkill）；ThreadView 斜杠菜单改为统一排名项（内置 /model
+  /side /btw /clear + provider 命令 + 技能，出处 useComposerMenuItems.ts），
+  内置项行为按原版（/model 开选择器、/side|/btw 新侧聊、/clear
+  resetProviderSession）；# 触发 PR 搜索（listPullRequestsPage 缓存 + 编号/
+  标题过滤，插入 #编号 + URL，出处 useComposerMenuItems 的
+  COMPOSER_PULL_REQUEST_RESULT_LIMIT=12 与 mention 插入规则）。
+  批次 2c（查看器/工具行/审批）：图片查看器补滚轮（Ctrl 缩放、否则平移）、
+  捏合缩放、拖拽平移、键盘 +/-/0（transform scale/translate，布局尺寸不变，
+  出处 components/chat/ZoomableImage.tsx）；工具行携带 toolPatch
+  （toolPatchFields 从 edit/write 输入取 path/oldText/newText，ACP diff 内容
+  与 Codex fileChange diff 文本，v1/v2/Pi/Claude/ACP 各转换点接入），展开时
+  用两文本 DiffView 渲染并置于 280px 内滚动区；审批更多菜单补 Cancel 项
+  （replyPermission 把 cancel 归一为 reject，出处
+  provider-opencode/OpenCodeRuntime.ts toOpenCodePermissionReply）。
+  批次 3（设置/外壳，已完成部分）：设置搜索索引改为原版静态表逐项移植
+  （src/settingsSearchData.ts，182 项，含 title/targetId/searchTerms/scope/
+  平台与能力标记；NSH 独有行保留在 settingsSearch 的 NSH_ONLY 列表并去重），
+  排序移植原版 searchSettings（normalizeSearchText NFKD 去重音、token 全含
+  判定、titleMatchRank 5/4/3/2、非 secondary 优先、原索引序）；结果行悬停
+  置为当前项（onMouseMove 置 active 并停自动滚动，出处 SettingsSidebarNav
+  的 onMouseMove/setScrollActiveResult）、↑↓ 滚动当前项入视野（ViewRef.reveal
+  nearest）、选中结果揭示目标（settingsSearchTarget 信号 + SettingRow 按
+  title/searchId 匹配后 reveal center 并短暂高亮，1.6s 清除；AdvancedSettings
+  按 targetIds 自动展开，separate-fonts 目标先打开该开关，出处
+  settingsLayout.tsx scrollAndFocusSettingsTarget + AdvancedSettings
+  targetIds）；Tools/Secrets 搜索侧按能力过滤（secretProvidersOnly/
+  mcpGatewayOnly 标记）。退出确认落地（src/quitHold.ts：direct 立即退出、
+  hold 1200ms 窗、double-click 500ms 窗，第二请求即退出，常量与判定出处
+  apps/desktop/src/window/QuitHold.ts；App 用 Application.on("quitRequest")
+  + cancelQuitRequest 等待，提示浮层文案/位置按 QuitHoldOverlay.tsx：顶部
+  22% 居中胶囊，Hold ⌘Q or press twice to quit / Press ⌘Q again to quit）。
+  PR 链接按设置走应用内页面（general.pullRequestLinksOpenInApp，默认 true；
+  parsePullRequestWebUrl 认 GitHub pull / GitLab merge_requests / Bitbucket
+  pull-requests，App 打开 PR 页并选中该编号，出处 lib/openPullRequestLink.ts
+  + DesktopWebLinkCoordinator）；主动面板（general.proactivePanelsEnabled：
+  回合成功后刷新 git，diff 非空则开 diff 页签；用户自回合开始后动过面板则
+  不抢，出处 hooks/useProactivePanels.ts 的 observeProactivePanelUserChoice）；
+  命令面板打字错误容忍（paletteSearch 新增 typoMatch：词首、保留首字母、单次
+  增删改、纯数字不模糊，评分 55 介于前缀与子序列之间，出处
+  packages/shared/src/paletteSearch.ts 的 matchToken typo 段）。
+  验证：nsh check 干净；新增测试（设置搜索排序、退出判定表与提示、PR 链接
+  路由、主动面板、palette 错字、斜杠菜单）与既有套件目标回归绿；全量见下。
+  阻塞/待办（本轮判定，仍未做）：Tools/Secrets 导航门控（原版按服务端
+  serverConfig 特性开关隐藏，NSH 无服务端配置面，隐藏会让唯一管理入口
+  不可达——保留入口并记偏差）；全局字体平滑（NSH 仅 TextStyle.fontSmoothing
+  逐 Text 生效，无 document 级开关，出处 .nsh/types/nsh/types.d.ts:459）；
+  自定义主题编辑器/导入；面板动画时长应用面；键盘改绑注册表（keymap.load
+  已具备，设置页仍只读）；其余按各 Wave 待办清单（侧边栏批量/拖拽、终端
+  多组、diff 懒加载与提交子菜单、浏览器子菜单/迷你播放器障碍、bots 预算、
+  用量 SSH 合并、i18n 九语种等）逐条保留在 MODULE-COMPARISON 对应模块。
+  注：headless 下 Application.quit() 为 no-op（探针实测 app.quit() 恒 false），
+  退出确认的按键判定改由纯函数单测覆盖，提示浮层由 UI 测试覆盖。
+  补记（同轮，Submenu 可用性）：NSH 0.9 的 nsh/base 提供 Submenu（触发项+子菜单弹层，
+  sheet 下带返回行，出处 .nsh/types/nsh/base.d.ts:5269-5287），原版“菜单子菜单”
+  类偏差不再属平台限制，本轮已改：浏览器更多菜单按 PreviewMoreMenu.tsx 重排
+  （Appearance 改单选子菜单 System/Light/Dark 带勾选，Zoom 改单行内联 −/百分比/
+  +/重置按钮，两组之间加分隔线）；PR 筛选按 PullRequestListFilters.tsx 改为子菜单
+  （每组触发行=图标+组名+当前选择+右箭头，选项在子菜单内，带 Back 行），
+  Issues 筛选按 IssueListFilterPickers.tsx 同样处理。仍待改：命令面板的线程/项目
+  动作与主题选择子菜单（面板行结构需重构）。

@@ -5924,3 +5924,756 @@ _version: 2
 "Agent access drives the sidecar browser (Rust + system Chrome in dev builds); link target, viewport, appearance, and recording preferences are stored for now. Zoom, homepage, tab restore, and search apply in the browser panel.":
   en: "Agent access drives the sidecar browser (Rust + system Chrome in dev builds); link target, viewport, appearance, and recording preferences are stored for now. Zoom, homepage, tab restore, and search apply in the browser panel."
   zh: "智能体访问通过 sidecar 浏览器驱动（开发构建使用 Rust + 系统 Chrome）；链接目标、视口、外观和录制偏好目前仅存储。缩放、主页、标签恢复和搜索在浏览器面板中生效。"
+"All providers":
+  en: "All providers"
+  zh: "所有提供方"
+"Past 24h":
+  en: "Past 24h"
+  zh: "过去 24 小时"
+"7 days":
+  en: "7 days"
+  zh: "7 天"
+"30 days":
+  en: "30 days"
+  zh: "30 天"
+"90 days":
+  en: "90 days"
+  zh: "90 天"
+"Cost":
+  en: "Cost"
+  zh: "费用"
+"Tokens":
+  en: "Tokens"
+  zh: "token"
+"Limits":
+  en: "Limits"
+  zh: "限制"
+"Hourly cost":
+  en: "Hourly cost"
+  zh: "每小时费用"
+"Daily cost":
+  en: "Daily cost"
+  zh: "每天费用"
+"Hourly processed tokens":
+  en: "Hourly processed tokens"
+  zh: "每小时处理的 token"
+"Daily processed tokens":
+  en: "Daily processed tokens"
+  zh: "每天处理的 token"
+"Processed tokens":
+  en: "Processed tokens"
+  zh: "处理的 token"
+"Cached input":
+  en: "Cached input"
+  zh: "缓存的输入"
+"Uncached input":
+  en: "Uncached input"
+  zh: "未缓存的输入"
+"Output":
+  en: "Output"
+  zh: "输出"
+"Cache savings":
+  en: "Cache savings"
+  zh: "缓存节省"
+"Breakdown":
+  en: "Breakdown"
+  zh: "明细"
+"Hour":
+  en: "Hour"
+  zh: "小时"
+"Share":
+  en: "Share"
+  zh: "占比"
+"API estimate":
+  en: "API estimate"
+  zh: "API 估算"
+"%{sessions} · API estimate":
+  en: "%{sessions} · API estimate"
+  zh: "%{sessions} · API 估算"
+"%{share} of cost · %{tokens} tokens":
+  en: "%{share} of cost · %{tokens} tokens"
+  zh: "占费用的 %{share} · %{tokens}"
+"%{share} of tokens · %{cost}":
+  en: "%{share} of tokens · %{cost}"
+  zh: "占 token 的 %{share} · %{cost}"
+"1 session":
+  en: "1 session"
+  zh: "1 个会话"
+"%{count} sessions":
+  en: "%{count} sessions"
+  zh: "%{count} 个会话"
+"%{count} providers hidden":
+  en: "%{count} providers hidden"
+  zh: "已隐藏 %{count} 个提供方"
+"This machine (local scan)":
+  en: "This machine (local scan)"
+  zh: "本机（本地扫描）"
+"Totals":
+  en: "Totals"
+  zh: "总计"
+"Loading usage history...":
+  en: "Loading usage history..."
+  zh: "正在加载用量历史..."
+"Could not read local usage history.":
+  en: "Could not read local usage history."
+  zh: "无法读取本地用量历史。"
+"No usage in this period yet":
+  en: "No usage in this period yet"
+  zh: "此时间段暂无用量"
+"No accounts reported.":
+  en: "No accounts reported."
+  zh: "暂无账户报告。"
+"Direct provider limits (without a configured source) are not read in this build.":
+  en: "Direct provider limits (without a configured source) are not read in this build."
+  zh: "直接提供方限额（未配置用量源时）在本构建中不读取。"
+"Cache write":
+  en: "Cache write"
+  zh: "缓存写入"
+"Price per 1M tokens (USD)":
+  en: "Price per 1M tokens (USD)"
+  zh: "每百万 token 价格（USD）"
+"Input":
+  en: "Input"
+  zh: "输入"
+"Cache read":
+  en: "Cache read"
+  zh: "缓存读取"
+"Set price":
+  en: "Set price"
+  zh: "设置价格"
+"Leave all fields empty to clear the override and use published rates.":
+  en: "Leave all fields empty to clear the override and use published rates."
+  zh: "留空全部字段可清除覆盖价并使用发布价。"
+"Chart":
+  en: "Chart"
+  zh: "图表"
+"Loading...":
+  en: "Loading..."
+  zh: "加载中..."
+"Usage: Toggle":
+  en: "Usage: Toggle"
+  zh: "用量：开关"
+"Usage: Cost":
+  en: "Usage: Cost"
+  zh: "用量：费用"
+"Usage: Tokens":
+  en: "Usage: Tokens"
+  zh: "用量：token"
+"Usage: Limits":
+  en: "Usage: Limits"
+  zh: "用量：限制"
+"Usage: Period: Past 24h":
+  en: "Usage: Period: Past 24h"
+  zh: "用量：时间段：过去 24 小时"
+"Usage: Period: 7 days":
+  en: "Usage: Period: 7 days"
+  zh: "用量：时间段：7 天"
+"Usage: Period: 30 days":
+  en: "Usage: Period: 30 days"
+  zh: "用量：时间段：30 天"
+"Usage: Period: 90 days":
+  en: "Usage: Period: 90 days"
+  zh: "用量：时间段：90 天"
+"Cost by type":
+  en: "Cost by type"
+  zh: "按类型统计的费用"
+"Tokens by type":
+  en: "Tokens by type"
+  zh: "按类型统计的 token"
+"Other":
+  en: "Other"
+  zh: "其他"
+"No activity in this window.":
+  en: "No activity in this window."
+  zh: "此时间段暂无活动。"
+"Unpriced":
+  en: "Unpriced"
+  zh: "未定价"
+"Per 1M tokens":
+  en: "Per 1M tokens"
+  zh: "每百万 token"
+"Cache hit":
+  en: "Cache hit"
+  zh: "缓存命中"
+"API estimate excludes %{share} unpriced records.":
+  en: "API estimate excludes %{share} unpriced records."
+  zh: "API 估算不包括 %{share} 条未定价记录。"
+"%{days}d %{hours}h":
+  en: "%{days}d %{hours}h"
+  zh: "%{days} 天 %{hours} 小时"
+"%{hours}h %{minutes}m":
+  en: "%{hours}h %{minutes}m"
+  zh: "%{hours} 小时 %{minutes} 分钟"
+"%{minutes}m":
+  en: "%{minutes}m"
+  zh: "%{minutes} 分钟"
+"%{hour} today":
+  en: "%{hour} today"
+  zh: "%{hour} 今天"
+"%{hour} yesterday":
+  en: "%{hour} yesterday"
+  zh: "%{hour} 昨天"
+"resets now":
+  en: "resets now"
+  zh: "立即重置"
+"Resets momentarily":
+  en: "Resets momentarily"
+  zh: "即将重置"
+"left":
+  en: "left"
+  zh: "剩余"
+"used":
+  en: "used"
+  zh: "已用"
+"No providers":
+  en: "No providers"
+  zh: "没有提供方"
+"%{count} providers":
+  en: "%{count} providers"
+  zh: "%{count} 个提供方"
+"%{share} of cost":
+  en: "%{share} of cost"
+  zh: "占费用的 %{share}"
+"%{tokens} token has no known price":
+  en: "%{tokens} token has no known price"
+  zh: "%{tokens} token 没有已知价格"
+"%{tokens} tokens have no known price":
+  en: "%{tokens} tokens have no known price"
+  zh: "%{tokens} token 没有已知价格"
+"No provider on the selected environments reports subscription limits.":
+  en: "No provider on the selected environments reports subscription limits."
+  zh: "选中的环境上没有提供方报告订阅限额。"
+"Day":
+  en: "Day"
+  zh: "天"
+"Unpriced usage details":
+  en: "Unpriced usage details"
+  zh: "未定价用量详情"
+"Refresh limits":
+  en: "Refresh limits"
+  zh: "刷新限制"
+"Refresh usage":
+  en: "Refresh usage"
+  zh: "刷新用量"
+"↻ %{duration}":
+  en: "↻ %{duration}"
+  zh: "↻ %{duration}"
+"Sort":
+  en: "Sort"
+  zh: "排序"
+"Filters":
+  en: "Filters"
+  zh: "筛选条件"
+"Views":
+  en: "Views"
+  zh: "视图"
+"State":
+  en: "State"
+  zh: "状态"
+"Involvement":
+  en: "Involvement"
+  zh: "参与方式"
+"Author":
+  en: "Author"
+  zh: "作者"
+"Labels":
+  en: "Labels"
+  zh: "标签"
+"Draft":
+  en: "Draft"
+  zh: "草稿"
+"Review":
+  en: "Review"
+  zh: "审查"
+"Checks":
+  en: "Checks"
+  zh: "检查"
+"Host":
+  en: "Host"
+  zh: "主机"
+"Retry":
+  en: "Retry"
+  zh: "重试"
+"Open":
+  en: "Open"
+  zh: "打开"
+"Closed":
+  en: "Closed"
+  zh: "已关闭"
+"Merged":
+  en: "Merged"
+  zh: "已合并"
+"Authored":
+  en: "Authored"
+  zh: "我创建的"
+"Others":
+  en: "Others"
+  zh: "其他"
+"Review requested":
+  en: "Review requested"
+  zh: "待我审查"
+"Reviewing":
+  en: "Reviewing"
+  zh: "待审查"
+"Merge readiness":
+  en: "Merge readiness"
+  zh: "合并就绪状态"
+"Blocked on me":
+  en: "Blocked on me"
+  zh: "我被阻塞"
+"Recently updated":
+  en: "Recently updated"
+  zh: "最近更新"
+"Newest shown":
+  en: "Newest shown"
+  zh: "最新显示"
+"Oldest shown":
+  en: "Oldest shown"
+  zh: "最早显示"
+"Largest shown":
+  en: "Largest shown"
+  zh: "最大显示"
+"Smallest shown":
+  en: "Smallest shown"
+  zh: "最小显示"
+"Drafts only":
+  en: "Drafts only"
+  zh: "仅草稿"
+"Hide drafts":
+  en: "Hide drafts"
+  zh: "隐藏草稿"
+"Approved":
+  en: "Approved"
+  zh: "已批准"
+"Changes requested":
+  en: "Changes requested"
+  zh: "要求更改"
+"Review required":
+  en: "Review required"
+  zh: "需要审查"
+"No reviews":
+  en: "No reviews"
+  zh: "暂无审查"
+"Passing":
+  en: "Passing"
+  zh: "通过"
+"Failing":
+  en: "Failing"
+  zh: "失败"
+"All authors":
+  en: "All authors"
+  zh: "全部作者"
+"Could not load pull requests":
+  en: "Could not load pull requests"
+  zh: "无法加载拉取请求"
+"Could not load pull requests for this project.":
+  en: "Could not load pull requests for this project."
+  zh: "无法加载此项目的拉取请求。"
+"Could not load issues":
+  en: "Could not load issues"
+  zh: "无法加载议题"
+"Issues unavailable":
+  en: "Issues unavailable"
+  zh: "议题不可用"
+"Update this environment's T3 Code server to browse issues.":
+  en: "Update this environment's T3 Code server to browse issues."
+  zh: "更新此环境的 T3 Code 服务器以浏览议题。"
+"No projects in this workspace":
+  en: "No projects in this workspace"
+  zh: "此工作区没有项目"
+"Add a project, and the pull requests from its repository appear here.":
+  en: "Add a project, and the pull requests from its repository appear here."
+  zh: "添加项目后，其仓库的拉取请求会显示在此处。"
+"Clear search":
+  en: "Clear search"
+  zh: "清除搜索"
+"Check again":
+  en: "Check again"
+  zh: "再次检查"
+"Checking...":
+  en: "Checking..."
+  zh: "检查中..."
+"Nothing under these filters":
+  en: "Nothing under these filters"
+  zh: "这些筛选条件下没有内容"
+"No pull requests":
+  en: "No pull requests"
+  zh: "没有拉取请求"
+"Widen the state, involvement or project filter to see more.":
+  en: "Widen the state, involvement or project filter to see more."
+  zh: "放宽状态、参与方式或项目筛选以查看更多。"
+"Pull requests from every project in this workspace appear here.":
+  en: "Pull requests from every project in this workspace appear here."
+  zh: "此工作区每个项目的拉取请求都会显示在这里。"
+"Load more pull requests":
+  en: "Load more pull requests"
+  zh: "加载更多拉取请求"
+"Nothing matches “%{query}”":
+  en: "Nothing matches “%{query}”"
+  zh: "没有与“%{query}”匹配的内容"
+"The hosts were searched for it. Try fewer words, or search by number, author or branch.":
+  en: "The hosts were searched for it. Try fewer words, or search by number, author or branch."
+  zh: "已在各主机中搜索。试着减少词语，或按编号、作者或分支搜索。"
+"Searching every host for “%{query}”":
+  en: "Searching every host for “%{query}”"
+  zh: "正在所有主机中搜索“%{query}”"
+"All checks have passed":
+  en: "All checks have passed"
+  zh: "全部检查已通过"
+"Some checks were not successful":
+  en: "Some checks were not successful"
+  zh: "某些检查未成功"
+"Some checks haven't completed yet":
+  en: "Some checks haven't completed yet"
+  zh: "某些检查尚未完成"
+"Passed":
+  en: "Passed"
+  zh: "已通过"
+"Awaiting action":
+  en: "Awaiting action"
+  zh: "等待处理"
+"Cancelled":
+  en: "Cancelled"
+  zh: "已取消"
+"Skipped":
+  en: "Skipped"
+  zh: "已跳过"
+"Neutral":
+  en: "Neutral"
+  zh: "中立"
+"Save current view…":
+  en: "Save current view…"
+  zh: "保存当前视图…"
+"Save PR view":
+  en: "Save PR view"
+  zh: "保存 PR 视图"
+"Save issue view":
+  en: "Save issue view"
+  zh: "保存议题视图"
+"Rename PR view":
+  en: "Rename PR view"
+  zh: "重命名 PR 视图"
+"Rename issue view":
+  en: "Rename issue view"
+  zh: "重命名议题视图"
+"Save your search, filters, and sort order on this device.":
+  en: "Save your search, filters, and sort order on this device."
+  zh: "在此设备上保存你的搜索、筛选条件和排序方式。"
+"View name":
+  en: "View name"
+  zh: "视图名称"
+"Enter a name for this view.":
+  en: "Enter a name for this view."
+  zh: "请输入名称。"
+"Use %{max} characters or fewer.":
+  en: "Use %{max} characters or fewer."
+  zh: "最多使用 %{max} 个字符。"
+"A view with this name already exists.":
+  en: "A view with this name already exists."
+  zh: "已存在同名视图。"
+"PRs Requesting My Review":
+  en: "PRs Requesting My Review"
+  zh: "请求我审查的 PR"
+"Search pull requests, or label:bug":
+  en: "Search pull requests, or label:bug"
+  zh: "搜索 PR，或 label:bug"
+"Search issues":
+  en: "Search issues"
+  zh: "搜索 issue"
+"issues":
+  en: "Issues"
+  zh: "issue"
+"Sort issues":
+  en: "Sort issues"
+  zh: "排序议题"
+"Refresh pull requests":
+  en: "Refresh pull requests"
+  zh: "刷新拉取请求"
+"Refresh issues":
+  en: "Refresh issues"
+  zh: "刷新议题"
+"Everyone":
+  en: "Everyone"
+  zh: "所有人"
+"Assigned to me":
+  en: "Assigned to me"
+  zh: "指派给我"
+"Opened by me":
+  en: "Opened by me"
+  zh: "我创建的"
+"Mentioning me":
+  en: "Mentioning me"
+  zh: "提及我的"
+"Newest":
+  en: "Newest"
+  zh: "最新"
+"This tracker cannot be read right now.":
+  en: "This tracker cannot be read right now."
+  zh: "暂时无法读取此跟踪器。"
+"Nothing matches that.":
+  en: "Nothing matches that."
+  zh: "没有匹配的内容。"
+"No issues under these filters.":
+  en: "No issues under these filters."
+  zh: "这些筛选条件下没有议题。"
+"Load more":
+  en: "Load more"
+  zh: "加载更多"
+"%{count} project":
+  en: "%{count} project"
+  zh: "%{count} 个项目"
+"%{count} projects":
+  en: "%{count} projects"
+  zh: "%{count} 个项目"
+"Open in browser":
+  en: "Open in browser"
+  zh: "在浏览器中打开"
+"Comments":
+  en: "Comments"
+  zh: "评论"
+"Assignees":
+  en: "Assignees"
+  zh: "指派对象"
+"Search pull requests":
+  en: "Search pull requests"
+  zh: "搜索拉取请求"
+"Could not load pull requests.":
+  en: "Could not load pull requests."
+  zh: "无法加载拉取请求。"
+"Could not load issues.":
+  en: "Could not load issues."
+  zh: "无法加载议题。"
+"Select a pull request first":
+  en: "Select a pull request first"
+  zh: "先选择一个拉取请求"
+"Select an issue first":
+  en: "Select an issue first"
+  zh: "先选择一个议题"
+"Summary":
+  en: "Summary"
+  zh: "摘要"
+"Timeline":
+  en: "Timeline"
+  zh: "时间线"
+"Description":
+  en: "Description"
+  zh: "描述"
+"Reviewers":
+  en: "Reviewers"
+  zh: "审查者"
+"Request changes":
+  en: "Request changes"
+  zh: "要求修改"
+"Pull request merged.":
+  en: "Pull request merged."
+  zh: "拉取请求已合并。"
+"Review submitted.":
+  en: "Review submitted."
+  zh: "审查已提交。"
+"Could not complete that action.":
+  en: "Could not complete that action."
+  zh: "无法完成该操作。"
+"Could not post the comment.":
+  en: "Could not post the comment."
+  zh: "无法发表评论。"
+"Comment":
+  en: "Comment"
+  zh: "评论"
+"Leave a comment":
+  en: "Leave a comment"
+  zh: "留下评论"
+"Commented":
+  en: "Commented"
+  zh: "已评论"
+"Activity (%{count})":
+  en: "Activity (%{count})"
+  zh: "动态 (%{count})"
+"Nothing has happened here yet.":
+  en: "Nothing has happened here yet."
+  zh: "这里还没有任何动态。"
+"Close issue":
+  en: "Close issue"
+  zh: "关闭议题"
+"Reopen issue":
+  en: "Reopen issue"
+  zh: "重新打开议题"
+"Right panel":
+  en: "Right panel"
+  zh: "右栏"
+"No checks reported.":
+  en: "No checks reported."
+  zh: "暂无检查报告。"
+"_No description provided._":
+  en: "_No description provided._"
+  zh: "_未提供描述。_"
+"Legacy":
+  en: "Legacy"
+  zh: "遗留"
+"Interrupt":
+  en: "Interrupt"
+  zh: "中断"
+"Switch response model for this thread":
+  en: "Switch response model for this thread"
+  zh: "切换此线程的回复模型"
+"Ask a side question in a new side chat":
+  en: "Ask a side question in a new side chat"
+  zh: "在新侧聊中提问"
+"Same as /side":
+  en: "Same as /side"
+  zh: "与 /side 相同"
+"Start a fresh session; earlier messages stay visible":
+  en: "Start a fresh session; earlier messages stay visible"
+  zh: "开启新会话；之前的消息依然可见"
+"Session cleared. The next message starts a fresh session.":
+  en: "Session cleared. The next message starts a fresh session."
+  zh: "会话已清除。下一条消息将开启新会话。"
+"Delete now":
+  en: "Delete now"
+  zh: "立即删除"
+"Worktree cleanup":
+  en: "Worktree cleanup"
+  zh: "工作树清理"
+"Project defaults and overrides":
+  en: "Project defaults and overrides"
+  zh: "项目默认值与覆盖"
+"Project overview":
+  en: "Project overview"
+  zh: "项目概览"
+"Background compaction":
+  en: "Background compaction"
+  zh: "后台压缩"
+"Transcribe with":
+  en: "Transcribe with"
+  zh: "转写方式"
+"Microphone":
+  en: "Microphone"
+  zh: "麦克风"
+"Transcription language":
+  en: "Transcription language"
+  zh: "转写语言"
+"Dictionary":
+  en: "Dictionary"
+  zh: "词典"
+"Project dictionary":
+  en: "Project dictionary"
+  zh: "项目词典"
+"Cleanup model":
+  en: "Cleanup model"
+  zh: "清理模型"
+"Correction cue":
+  en: "Correction cue"
+  zh: "更正提示词"
+"Silence filtering":
+  en: "Silence filtering"
+  zh: "静音过滤"
+"Remove filler words":
+  en: "Remove filler words"
+  zh: "移除填充词"
+"Clean up transcripts":
+  en: "Clean up transcripts"
+  zh: "整理转写文本"
+"Transcription models":
+  en: "Transcription models"
+  zh: "转写模型"
+"Transcription hardware and model unloading":
+  en: "Transcription hardware and model unloading"
+  zh: "转写硬件与模型卸载"
+"Streaming transcription":
+  en: "Streaming transcription"
+  zh: "流式转写"
+"Test microphone":
+  en: "Test microphone"
+  zh: "测试麦克风"
+"Test model":
+  en: "Test model"
+  zh: "测试模型"
+"Resize image attachments":
+  en: "Resize image attachments"
+  zh: "缩放图片附件"
+"Provider update checks":
+  en: "Provider update checks"
+  zh: "提供方更新检查"
+"Submodules":
+  en: "Submodules"
+  zh: "子模块"
+"Start from remote":
+  en: "Start from remote"
+  zh: "从远端开始"
+"Update track":
+  en: "Update track"
+  zh: "更新通道"
+"t3 command":
+  en: "t3 command"
+  zh: "t3 命令"
+"Mobile app":
+  en: "Mobile app"
+  zh: "移动应用"
+"Welcome page":
+  en: "Welcome page"
+  zh: "欢迎页"
+"OpenTelemetry export":
+  en: "OpenTelemetry export"
+  zh: "OpenTelemetry 导出"
+"Usage providers":
+  en: "Usage providers"
+  zh: "用量提供方"
+"Browser profiles":
+  en: "Browser profiles"
+  zh: "浏览器配置文件"
+"Default browser profile":
+  en: "Default browser profile"
+  zh: "默认浏览器配置文件"
+"Default merge method":
+  en: "Default merge method"
+  zh: "默认合并方式"
+"Issue trackers":
+  en: "Issue trackers"
+  zh: "问题跟踪器"
+"Git fetch interval":
+  en: "Git fetch interval"
+  zh: "Git 拉取间隔"
+"Review guides (beta)":
+  en: "Review guides (beta)"
+  zh: "审查指南（测试版）"
+"Environment icon":
+  en: "Environment icon"
+  zh: "环境图标"
+"Tailscale HTTPS":
+  en: "Tailscale HTTPS"
+  zh: "Tailscale HTTPS"
+"WSL backend":
+  en: "WSL backend"
+  zh: "WSL 后端"
+"T3 Connect":
+  en: "T3 Connect"
+  zh: "T3 Connect"
+"MCP URL":
+  en: "MCP URL"
+  zh: "MCP URL"
+"Require approval for new devices":
+  en: "Require approval for new devices"
+  zh: "新设备需审批"
+"Hold webhooks while offline":
+  en: "Hold webhooks while offline"
+  zh: "离线时暂存 Webhook"
+"Publish agent activity":
+  en: "Publish agent activity"
+  zh: "发布智能体活动"
+"Preview tunnel":
+  en: "Preview tunnel"
+  zh: "预览隧道"
+"Add secret provider":
+  en: "Add secret provider"
+  zh: "添加密钥提供方"
+"Hold %{shortcut} or press twice to quit":
+  en: "Hold %{shortcut} or press twice to quit"
+  zh: "按住 %{shortcut} 或连按两次以退出"
+"Press %{shortcut} again to quit":
+  en: "Press %{shortcut} again to quit"
+  zh: "再次按下 %{shortcut} 以退出"
+"Zoom":
+  en: "Zoom"
+  zh: "缩放"
+"Anyone":
+  en: "Anyone"
+  zh: "任何人"

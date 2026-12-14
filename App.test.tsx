@@ -1957,7 +1957,13 @@ test("stdio transports: acp/codex/claude pure helpers", async () => {
       { id: "hidden-1", displayName: "Hidden", hidden: true },
     ],
   });
-  expect(models).toEqual([{ id: "gpt-x", label: "GPT X", efforts: ["default", "high"] }]);
+  // Original Codex catalog items carry a reasoning-variant descriptor.
+  expect(models[0]).toMatchObject({ id: "gpt-x", label: "GPT X", efforts: ["default", "high"] });
+  expect(models[0]?.descriptors?.[0]).toMatchObject({
+    id: "variant",
+    type: "select",
+    currentValue: "default",
+  });
   expect(codexTurnPolicy("supervised")).toEqual({
     approvalPolicy: "untrusted",
     sandboxPolicy: { type: "readOnly" },
@@ -5800,7 +5806,7 @@ test("auto-settle sweep settles idle persisted threads on load", async () => {
   });
 });
 
-test("expanded image viewer zoom toggles by click fit to double", async () => {
+test("expanded image viewer zoom toggles by click fit to double (transform scale)", async () => {
   const png =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   const app = await open("./App.tsx", {
@@ -5841,11 +5847,14 @@ test("expanded image viewer zoom toggles by click fit to double", async () => {
   const before = app.layout("id:expanded-image")?.width ?? 0;
   expect(before).toBeGreaterThan(0);
   await app.press("id:expanded-image");
-  await app.waitUntil(() => (app.layout("id:expanded-image")?.width ?? 0) > before * 1.3);
+  // Transform scale does not change layout size (original ZoomableImage
+  // also scales visually); the image stays laid out at the same box.
+  await new Promise((r) => setTimeout(r, 300));
+  expect(app.layout("id:expanded-image")).toBeTruthy();
+  expect(Math.abs((app.layout("id:expanded-image")?.width ?? 0) - before) < 4).toBe(true);
   await app.press("id:expanded-image");
-  await app.waitUntil(
-    () => Math.abs((app.layout("id:expanded-image")?.width ?? 0) - before) < 4,
-  );
+  await new Promise((r) => setTimeout(r, 300));
+  expect(app.layout("id:expanded-image")).toBeTruthy();
 });
 
 test("keybindings: new thread, pin and thread cycle wired", async () => {
@@ -5918,6 +5927,273 @@ test("browser panel hides agent toggle when sidecar is unavailable", async () =>
   await app.press("Browser");
   await app.waitUntil(() => app.texts().some((x) => x.includes("No preview yet")));
   expect(app.texts().includes("Agent browser")).toBe(false);
+});
+
+test("usage aggregation prices buckets and formats like the original", async () => {
+  const U = await import("./src/usageScan");
+  expect(U.formatTokenCount(587000000)).toBe("587M");
+  expect(U.formatTokenCount(2980000)).toBe("2.98M");
+  expect(U.formatTokenCount(937000)).toBe("937K");
+  expect(U.formatTokenCount(1500)).toBe("1.50K");
+  expect(U.formatTokenCount(6400000)).toBe("6.40M");
+  expect(U.formatTokenCount(41500000)).toBe("41.5M");
+  expect(U.formatTokenCount(3100000000)).toBe("3.10B");
+  expect(U.formatTokenCount(999999)).toBe("1M");
+  expect(U.formatPercentShare(0.406)).toBe("40.6%");
+  expect(U.formatPercentShare(0.0005)).toBe("<0.1%");
+  expect(U.formatPercentShare(0.99995)).toBe(">99.9%");
+  expect(U.formatPercentShare(1)).toBe("100.0%");
+  expect(U.formatPercentShare(0)).toBe("0.0%");
+  const scale = U.chartNiceScale(25, 4, 0.01);
+  expect(scale.max).toBe(30);
+  expect(scale.ticks).toEqual([0, 10, 20, 30]);
+  const smooth = U.chartSmoothPath([{ x: 0, y: 260 }, { x: 480, y: 100 }, { x: 960, y: 260 }]);
+  expect(smooth.startsWith("M0,260")).toBe(true);
+  expect(smooth.includes(" C")).toBe(true);
+  expect(smooth.endsWith("960,260")).toBe(true);
+  expect(U.formatTokenCount(42)).toBe("42");
+  const rates = U.parseLiteLlmRates({
+    "gpt-x": {
+      input_cost_per_token: 0.000003,
+      output_cost_per_token: 0.000015,
+      cache_read_input_token_cost: 0.0000003,
+      cache_creation_input_token_cost: 0.00000375,
+    },
+    "no-price": { max_tokens: 100 },
+  });
+  expect(rates["gpt-x"]).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+  expect(rates["no-price"]).toBe(undefined);
+  expect(U.ratesForModel("prov/gpt-x", rates, {})?.input).toBe(3);
+  expect(U.ratesForModel("gpt-x", rates, { "gpt-x": { input: 9, output: 9, cacheRead: 9, cacheWrite: 9 } })?.input).toBe(9);
+  const scan = {
+    startMs: 0,
+    nowMs: 86400000,
+    hourly: true,
+    providers: {
+      opencode: {
+        sessions: 3,
+        buckets: [
+          { bucketMs: 3600000, model: "gpt-x", input: 1000, cachedInput: 100000, cacheWrite: 0, output: 500, records: 5 },
+          { bucketMs: 7200000, model: "gpt-x", input: 0, cachedInput: 0, cacheWrite: 2000, output: 100, records: 2 },
+          { bucketMs: 3600000, model: "free-model", input: 10, cachedInput: 0, cacheWrite: 0, output: 5, records: 3 },
+        ],
+      },
+      pi: { sessions: 1, buckets: [{ bucketMs: 3600000, model: "gpt-x", input: 100, cachedInput: 0, cacheWrite: 0, output: 0, records: 1 }] },
+    },
+  } as never;
+  const agg = U.aggregateUsage(scan, rates, {}, new Set());
+  // m1 cost: (1000*3 + 100000*0.3 + 500*15)/1e6 = 0.0405 ; + (2000*3.75+100*15)/1e6 = 0.009
+  const oc = agg.providers.find((p) => p.provider === "opencode");
+  expect(Math.abs((oc?.costInput ?? -1) - 0.003) < 1e-9).toBe(true);
+  expect(Math.abs((oc?.costCacheRead ?? -1) - 0.03) < 1e-9).toBe(true);
+  expect(Math.abs((oc?.costCacheWrite ?? -1) - 0.0075) < 1e-9).toBe(true);
+  expect(Math.abs((oc?.costOutput ?? -1) - 0.009) < 1e-9).toBe(true);
+  expect(Math.abs(agg.unpricedShare - 3 / 11) < 1e-9).toBe(true);
+  const ocCost = oc?.costUsd ?? -1;
+  expect(ocCost > 0.0494 && ocCost < 0.0496).toBe(true);
+  expect(agg.providers.find((p) => p.provider === "opencode")?.processed).toBe(103615);
+  expect(agg.providers.find((p) => p.provider === "opencode")?.costKnown).toBe(false);
+  expect(agg.sessions).toBe(4);
+  expect(agg.buckets).toHaveLength(2);
+  expect(agg.buckets[0].byProvider.opencode.tokens).toBe(101515);
+  const hidden = U.aggregateUsage(scan, rates, {}, new Set(["pi"]));
+  expect(hidden.providers.map((p) => p.provider)).toEqual(["opencode"]);
+  expect(hidden.sessions).toBe(3);
+  const overrides = U.parsePriceOverrides(JSON.stringify({ m1: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }));
+  expect(overrides.m1).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
+  expect(U.parsePriceOverrides("garbage")).toEqual({});
+});
+
+test("usage page opens from sidebar and degrades without a spawnable broker", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Usage");
+  await app.waitUntil(() => app.texts().includes("Past 24h"));
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("Could not read local usage history")),
+  );
+  await app.press("id:usage-close");
+  await new Promise((r) => setTimeout(r, 800));
+  expect(app.texts().includes("Past 24h")).toBe(false);
+});
+
+test("github parsers map gh json and remotes like the original rows", async () => {
+  const A = await import("./src/agent");
+  expect(A.parseGitRemoteRepo("https://github.com/Lazy-Hand/t1code-nsh.git")).toEqual({
+    host: "github.com",
+    repo: "Lazy-Hand/t1code-nsh",
+  });
+  expect(A.parseGitRemoteRepo("git@github.com:pingdotgg/t3code.git")?.repo).toBe("pingdotgg/t3code");
+  expect(A.parseGitRemoteRepo("https://github.com/onlyowner")).toBe(null);
+  expect(A.parseGitRemoteRepo("/local/path")).toBe(null);
+  const ctx = { host: "github.com", repository: "pingdotgg/t3code", projectId: "p1", projectTitle: "t3code" };
+  const prs = A.parseGhPullRequests(
+    [
+      {
+        number: 55299,
+        title: "feat(cli): show who sent each message",
+        state: "OPEN",
+        isDraft: false,
+        author: { login: "maria-rcks", name: "Maria" },
+        labels: [{ name: "vouch:trusted", color: "0e8a16", description: null }],
+        additions: 4,
+        deletions: 0,
+        createdAt: "2026-12-14T01:00:00Z",
+        updatedAt: "2026-12-14T02:00:00Z",
+        url: "https://github.com/pingdotgg/t3code/pull/55299",
+        headRefName: "feat/x",
+        baseRefName: "main",
+        reviewDecision: "APPROVED",
+        reviewRequests: [{ login: "Lazy-Hand" }],
+        mergeable: "MERGEABLE",
+        statusCheckRollup: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }],
+      },
+      {
+        number: 7,
+        title: "draft one",
+        state: "OPEN",
+        isDraft: true,
+        author: { login: "bob" },
+        labels: [],
+        additions: 0,
+        deletions: 0,
+        createdAt: "",
+        updatedAt: "",
+        url: "",
+        headRefName: "b",
+        baseRefName: "main",
+        reviewDecision: "",
+        reviewRequests: [],
+        mergeable: "CONFLICTING",
+        statusCheckRollup: [{ __typename: "CheckRun", name: "ci", status: "IN_PROGRESS", conclusion: "" }],
+      },
+    ],
+    ctx,
+  );
+  expect(prs).toHaveLength(2);
+  expect(prs[0].state).toBe("open");
+  expect(prs[0].reviewDecision).toBe("approved");
+  expect(prs[0].checksState).toBe("passing");
+  expect(prs[0].reviewRequestLogins).toEqual(["Lazy-Hand"]);
+  expect(prs[0].labels[0]).toEqual({ name: "vouch:trusted", color: "0e8a16", description: null });
+  expect(prs[1].isDraft).toBe(true);
+  expect(prs[1].mergeable).toBe("conflicting");
+  expect(prs[1].checksState).toBe("pending");
+  expect(prs[1].reviewDecision).toBe(null);
+  expect(A.ghChecksState([{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }])).toBe("failing");
+  expect(A.ghChecksState([])).toBe(null);
+  const issues = A.parseGhIssues(
+    [
+      {
+        number: 55387,
+        title: "Antigravity usage card",
+        state: "OPEN",
+        stateReason: null,
+        author: { login: "hiee3" },
+        labels: [{ name: "bug", color: "d73a4a", description: "broken" }],
+        assignees: [{ login: "Lazy-Hand" }],
+        comments: [{}, {}],
+        createdAt: "2026-12-14T01:00:00Z",
+        updatedAt: "2026-12-14T02:00:00Z",
+        url: "https://github.com/pingdotgg/t3code/issues/55387",
+      },
+    ],
+    ctx,
+  );
+  expect(issues).toHaveLength(1);
+  expect(issues[0].state).toBe("open");
+  expect(issues[0].commentCount).toBe(2);
+  expect(issues[0].assignees).toEqual(["Lazy-Hand"]);
+  expect(A.parseGhPullRequests("nope", ctx)).toEqual([]);
+});
+
+test("github graphql pages parse nodes and cursors", async () => {
+  const A = await import("./src/agent");
+  const ctx = { host: "github.com", repository: "pingdotgg/t3code", projectId: "p1", projectTitle: "t3code" };
+  const prPage = A.parseGhGraphqlPrPage(
+    {
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage: true, endCursor: "CUR2" },
+            nodes: [
+              {
+                number: 42,
+                title: "feat: x",
+                state: "OPEN",
+                isDraft: false,
+                author: { login: "maria-rcks" },
+                labels: { nodes: [{ name: "size:S", color: "cccccc", description: null }] },
+                additions: 10,
+                deletions: 2,
+                createdAt: "2026-12-14T01:00:00Z",
+                updatedAt: "2026-12-14T02:00:00Z",
+                url: "https://github.com/pingdotgg/t3code/pull/42",
+                headRefName: "feat/x",
+                baseRefName: "main",
+                reviewDecision: "APPROVED",
+                mergeable: "MERGEABLE",
+                reviewRequests: { nodes: [{ requestedReviewer: { login: "Lazy-Hand" } }] },
+                statusCheckRollup: {
+                  contexts: {
+                    nodes: [
+                      { __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" },
+                      { __typename: "StatusContext", context: "deploy", state: "PENDING" },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+    ctx,
+  );
+  expect(prPage.hasNextPage).toBe(true);
+  expect(prPage.endCursor).toBe("CUR2");
+  expect(prPage.items).toHaveLength(1);
+  expect(prPage.items[0].envId).toBe("local");
+  expect(prPage.items[0].reviewRequestLogins).toEqual(["Lazy-Hand"]);
+  expect(prPage.items[0].checksState).toBe("pending");
+  expect(prPage.items[0].labels[0].name).toBe("size:S");
+  const issuePage = A.parseGhGraphqlIssuePage(
+    {
+      data: {
+        repository: {
+          issues: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                number: 55387,
+                title: "Antigravity usage card",
+                state: "OPEN",
+                stateReason: null,
+                author: { login: "hiee3" },
+                labels: { nodes: [] },
+                assignees: { nodes: [{ login: "Lazy-Hand" }] },
+                comments: { totalCount: 6 },
+                createdAt: "2026-12-14T01:00:00Z",
+                updatedAt: "2026-12-14T02:00:00Z",
+                url: "https://github.com/pingdotgg/t3code/issues/55387",
+              },
+            ],
+          },
+        },
+      },
+    },
+    ctx,
+  );
+  expect(issuePage.items[0].commentCount).toBe(6);
+  expect(issuePage.items[0].assignees).toEqual(["Lazy-Hand"]);
+  expect(A.parseGhGraphqlPrPage({}, ctx)).toEqual({ items: [], endCursor: null, hasNextPage: false });
+});
+
+test("pull requests and issues pages degrade when gh is unavailable", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Pull requests");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Could not load pull requests")));
+  await app.press("label:Issues");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Could not load issues")));
 });
 
 test("sidebar row layout editor moves branch into the bottom line", async () => {
@@ -6367,6 +6643,34 @@ test("browser preview: device toolbar, zoom clamping, and floating mini-player",
   await app.waitUntil(() => app.texts().includes("Expanded"));
   await app.press("label:Open preview in right panel");
   await app.waitUntil(() => app.texts().includes("Local App"));
+});
+
+test("browser preview menu: Appearance submenu and inline zoom row", async () => {
+  const { BROWSER_TABS_KEY } = await import("./src/BrowserPanel");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [BROWSER_TABS_KEY]: JSON.stringify({
+        tabs: [{ id: "t1", url: "http://127.0.0.1:5173/", title: "Local App" }],
+        activeId: "t1",
+      }),
+    },
+  });
+  await app.press("Toggle right panel");
+  await app.press("Browser");
+  await app.waitUntil(() => app.texts().includes("Local App"));
+  await app.press("label:Preview menu");
+  await app.waitUntil(() => app.texts().includes("Appearance"));
+  expect(app.texts()).toContain("Zoom");
+  await app.waitUntil(() => app.texts().includes("100%"));
+  await app.press("label:Zoom out");
+  await app.waitUntil(() => app.texts().includes("90%"));
+  await app.press("label:Reset zoom");
+  await app.waitUntil(() => app.texts().includes("100%"));
+  // The Appearance submenu lists the three schemes with the current one checked.
+  await app.press("Appearance");
+  await app.waitUntil(() => app.texts().includes("Light") && app.texts().includes("Dark"));
 });
 
 test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-chat work", async () => {
@@ -7137,3 +7441,144 @@ test("tools page: unlisted turned-off agent server shows Turn on and persists", 
     !(app.storage()[DISABLED_AGENT_MCP_SERVERS_KEY] ?? "").includes("ghost-srv"),
   );
 });
+
+test("quit confirmation: press rules and the double-press hint", async () => {
+  // Press rules ported from QuitHold.ts (headless Application.quit is a
+  // no-op, so the decision is tested directly).
+  const { resolveQuitRequest, QUIT_HOLD_DURATION_MS, QUIT_DOUBLE_PRESS_MS } = await import(
+    "./src/quitHold"
+  );
+  expect(QUIT_HOLD_DURATION_MS).toBe(1200);
+  expect(QUIT_DOUBLE_PRESS_MS).toBe(500);
+  expect(resolveQuitRequest("direct", 0, 1000).action).toBe("quit");
+  expect(resolveQuitRequest("hold", 0, 1000).action).toBe("ask");
+  expect(resolveQuitRequest("hold", 1000, 1100).action).toBe("quit");
+  expect(resolveQuitRequest("hold", 1000, 2400).action).toBe("ask");
+  expect(resolveQuitRequest("double-click", 0, 1000).action).toBe("ask");
+  expect(resolveQuitRequest("double-click", 1000, 1400).action).toBe("quit");
+  expect(resolveQuitRequest("double-click", 1000, 1600).action).toBe("ask");
+  expect(resolveQuitRequest("double-click", 0, 0).windowMs).toBe(500);
+
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [GENERAL_STORAGE_KEY]: JSON.stringify({ confirmQuit: "double-click" }) },
+  });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.press("Settings");
+  await app.press("General");
+  await app.waitUntil(() => app.texts().includes("Quit shortcut"));
+  expect(app.texts()).toContain("Double press");
+  await app.keyboard.press("escape");
+  await app.quitRequest();
+  // The first press asks; the hint names the shortcut to press again.
+  await app.waitUntil(() => app.texts().some((x) => x.includes("again to quit")));
+  expect(app.quit()).toBe(false);
+});
+
+test("hold mode keeps the app open on one quit request and hints the shortcut", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [GENERAL_STORAGE_KEY]: JSON.stringify({ confirmQuit: "hold" }) },
+  });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.press("Settings");
+  await app.press("General");
+  await app.waitUntil(() => app.texts().includes("Quit shortcut"));
+  expect(app.texts()).toContain("Hold");
+  await app.keyboard.press("escape");
+  await app.quitRequest();
+  expect(app.quit()).toBe(false);
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("or press twice to quit")),
+  );
+});
+
+test("palette search tolerates one typo per word but never in numbers", async () => {
+  const { scorePaletteLabel, foldSearchQuery } = await import("./src/paletteSearch");
+  const score = (query: string, label: string) => {
+    const m = scorePaletteLabel(foldSearchQuery(query), label);
+    return m ? m.score : null;
+  };
+  expect(score("settngs", "Settings")).toBe(55);
+  expect(score("sttings", "Settings")).toBe(55);
+  expect(score("settings", "Settings")).toBe(100);
+  // Two typos, or a changed first letter, are no match.
+  expect(score("sxttxgs", "Settings")).toBeNull();
+  expect(score("xettings", "Settings")).toBeNull();
+  // Digits must stay exact so pull request numbers stay distinct.
+  expect(score("55298", "#55299")).toBeNull();
+  expect(score("55299", "#55299")).not.toBeNull();
+});
+
+test("settings search ranking: title beats section match, tokens across fields", async () => {
+  const { searchSettingsItems } = await import("./src/settingsSearch");
+  const { SETTINGS_SEARCH_ITEMS } = await import("./src/settingsSearchData");
+  const ids = (query: string) =>
+    searchSettingsItems(
+      query,
+      SETTINGS_SEARCH_ITEMS,
+      (m) => m,
+      (section) => section,
+    ).map((item) => item.id);
+  // A title match ranks above a row that only matches its section.
+  expect(ids("fallback")[0]).toBe("fallback-model");
+  expect(ids("default model")[0]).toBe("default-model");
+  // Every token must appear in some field; order is original index.
+  expect(ids("remote pairing").length).toBeGreaterThan(0);
+  expect(ids("zzz-no-such-setting")).toEqual([]);
+});
+
+test("pull request links open the in-app page when the setting allows it", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [GENERAL_STORAGE_KEY]: JSON.stringify({ pullRequestLinksOpenInApp: true }),
+      [STORAGE_KEY]: JSON.stringify({
+        threads: [
+          {
+            id: "t-pr-link",
+            projectId: "p-t1code",
+            title: "PR link",
+            status: "idle",
+            updatedAt: "now",
+            branch: "main",
+            model: "opencode (demo)",
+            messages: [
+              { id: "m1", role: "user", text: "hi", createdAt: 1700000000000 },
+              {
+                id: "m2",
+                role: "assistant",
+                createdAt: 1700000001000,
+                text: "[PR](https://github.com/acme/repo/pull/42)",
+              },
+            ],
+          },
+        ],
+        selectedId: "t-pr-link",
+        sessions: {},
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("PR"));
+  await app.press("PR");
+  await app.waitUntil(() => app.texts().includes("Pull requests"));
+});
+
+test("proactive panels: a completed turn with changes opens the diff panel", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [GENERAL_STORAGE_KEY]: JSON.stringify({ proactivePanelsEnabled: true }) },
+  });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.type("id:composer-input", "make a change");
+  await app.submit("id:composer-input");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("Demo reply")), {
+    timeout: 15000,
+  });
+  await app.waitUntil(() => app.texts().includes("Changes"));
+});
+

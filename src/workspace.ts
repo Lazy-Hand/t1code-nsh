@@ -598,6 +598,59 @@ export function filterPatchTestFiles(
 }
 
 /** Back-compat wrapper: patch text only. */
+/** Composer @-mention path search (original server searchEntries):
+ * recursive walk with the loadProjectFiles skip set, substring match
+ * on relative paths, capped at the composer limit (80). */
+export async function searchProjectFiles(
+  query: string,
+  root: string,
+  env?: EnvironmentRecord,
+  limit = 80,
+): Promise<string[]> {
+  const q = query.trim().toLowerCase();
+  if (env) {
+    const prune = [...SKIP].map((d) => "-name " + shellQuote(d)).join(" -o ");
+    const r = await runRemote(
+      env,
+      "find " + shellQuote(root) + " \( " + prune + " \) -prune -o -type d -print -o -type f -print 2>/dev/null | head -n 4000",
+      20000,
+    );
+    if (r.code !== 0) throw remoteError(r.stderr, r.code, "ssh path search failed");
+    const base = root.replace(/\/$/, "");
+    return r.stdout
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .map((l) => (l.startsWith(base + "/") ? l.slice(base.length + 1) : l))
+      .filter((rel) => !q || rel.toLowerCase().includes(q))
+      .slice(0, limit);
+  }
+  const out: string[] = [];
+  const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
+    if (depth > 12 || out.length >= limit) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const sorted = [...entries]
+      .filter((e) => !SKIP.has(e.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of sorted) {
+      if (out.length >= limit) return;
+      const childRel = rel ? rel + "/" + entry.name : entry.name;
+      if (!q || childRel.toLowerCase().includes(q)) {
+        out.push(childRel + (entry.isDirectory() ? "/" : ""));
+        if (out.length >= limit) return;
+      }
+      if (entry.isDirectory()) await walk(dir + "/" + entry.name, childRel, depth + 1);
+    }
+  };
+  await walk(root, "", 0);
+  return out;
+}
+
 export async function loadGitDiff(cwd: string, env?: EnvironmentRecord): Promise<string> {
   return (await loadGitDiffResult(cwd, env)).patch;
 }
