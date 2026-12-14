@@ -5060,3 +5060,8 @@ PR checks 摘要（2026-12-14，P1-f）：
   fork，避免启动即 resize），并给 resize 加 80ms 防抖与 <2 行列保护。
   验证：macOS 测试宿主复现 3 pane 时 2 个 "%" → 修复后 count=0，截图三 pane 干净带
   分隔线/侧栏；终端测试 14/14（含新的 stripPromptEolMark 测试）。
+
+详情卡去掉滚动条（2026-12-14）：
+  用户反馈右上角详情卡右侧有滚动条。DetailsCard 的 Scroll 改为 scrollbar={false}
+  （NSH Scroll 支持关闭平台滚动指示），内容超出仍可滚轮滚动，但不再画滚动条；
+  卡片高度仍按内容/可用高度收敛。验证：macOS 测试宿主截图确认右缘干净，nsh check 0。

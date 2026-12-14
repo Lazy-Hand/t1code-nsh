@@ -463,7 +463,7 @@ export function DetailsCard(props: {
       }}
       onContextMenu={(e) => openItemsMenu(e.pagePosition)}
     >
-      <Scroll class="flex-1">
+      <Scroll class="flex-1" scrollbar={false}>
         <View
           class="px-1.5 py-1.5 gap-0.5"
           onLayout={({ bounds }) => measureContent(bounds.size.height)}
