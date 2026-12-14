@@ -4486,3 +4486,13 @@ Mixed 行改为可点选择器（2026-12-14，P0 批次续）：
   为可测试性给侧边栏行加 testID=sidebar-thread-<id>。
   验证：新增测试 sidebar hover card: last error and running terminals rows
   （usage limit 文案 + 终端计数）。
+
+Diff 截断后的"加载完整差异"（2026-12-14）：
+  原版对过大文件给逐文件 Load anyway 重试；NSH 的截断发生在整包
+  （workspace.capDiffText 20k 字符，按 hunk 边界切），故在截断提示行给出等效入口：
+  提示行改为 flex 行 + "Load the full diff" 按钮，点击以 FULL_DIFF_MAX_CHARS
+  （2MB）重读同一 diff 并刷新 patch/总数/截断标志（loadGitDiffResult 增
+  options.maxChars，capDiffText/finishDiffResult 支持自定义上限）。逐文件懒加载仍
+  不可控：NSH 的 DiffView 以整包 patch 渲染并把逐文件展开收起放在原生侧
+  （ref.files/expandFile/collapseFile），TS 侧没有逐文件取数面，记偏差。
+  验证：capDiffText 新参数的纯函数断言（FULL_DIFF_MAX_CHARS > DIFF_PREVIEW_MAX_CHARS）。

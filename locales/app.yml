@@ -6704,3 +6704,6 @@ _version: 2
 "Error occurred":
   en: "Error occurred"
   zh: "发生错误"
+"Load the full diff":
+  en: "Load the full diff"
+  zh: "加载完整差异"

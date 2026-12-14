@@ -944,6 +944,8 @@ export function RightColumn(props: {
   diffIgnoreWhitespace?: boolean;
   diffExpandAll?: boolean;
   diffTruncated?: boolean;
+  /** Re-read the patch past the preview cap (the notice's button). */
+  onLoadFullDiff?: () => void;
   diffTotals?: { additions: number; deletions: number };
   branchDiffText?: string | null;
   branchDiffTruncated?: boolean;
@@ -1564,10 +1566,19 @@ export function RightColumn(props: {
             ) : null}
           </View>
           {activeTruncated() && parsedEntries().length > 0 ? (
-            <View class="border-b border-border/60 bg-muted/40 px-3 py-1.5">
-              <Text class="text-[10px] text-muted-foreground">
+            <View class="border-b border-border/60 bg-muted/40 px-3 py-1.5 flex-row items-center gap-2">
+              <Text class="flex-1 text-[10px] text-muted-foreground">
                 {t("This preview exceeds the size limit. Changes shown are incomplete. Totals include all changes.")}
               </Text>
+              {props.onLoadFullDiff ? (
+                <Button
+                  class="h-6 items-center justify-center rounded-md border border-border bg-background px-2"
+                  accessibilityLabel={t("Load the full diff")}
+                  onPress={() => props.onLoadFullDiff?.()}
+                >
+                  <Text class="text-[10px] text-foreground">{t("Load the full diff")}</Text>
+                </Button>
+              ) : null}
             </View>
           ) : null}
           <View class="flex-1 min-h-0 flex-row">

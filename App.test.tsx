@@ -4182,6 +4182,9 @@ test("remote workspace: quoting, command builders, parsers, user projects", asyn
   expect(capped.length).toBe(19990);
   expect(capped.endsWith("xxx")).toBe(true);
   expect(ws.capDiffText("short")).toBe("short");
+  // The panel's "load the full diff" raises the cap for the same body.
+  expect(ws.capDiffText(longDiff, ws.FULL_DIFF_MAX_CHARS)).toBe(longDiff);
+  expect(ws.FULL_DIFF_MAX_CHARS).toBeGreaterThan(ws.DIFF_PREVIEW_MAX_CHARS);
   expect(ws.buildRemotePreviewCommand("/x/a.ts", 1024).endsWith("'/x/a.ts' 1024")).toBe(true);
   const { parseUserProjects } = await import("./src/persistence");
   expect(parseUserProjects(null)).toEqual([]);

@@ -258,6 +258,7 @@ import {
   countPatchLines,
   loadBranchDiffResult,
   loadGitDiffResult,
+  FULL_DIFF_MAX_CHARS,
   loadProjectFiles,
   loadFilePreview,
 } from "./src/workspace";
@@ -791,6 +792,19 @@ function App() {
       projectDefaultsFor(selected().id)?.model ??
       effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
     );
+  };
+  /** Pull the patch past the preview cap (the diff panel's notice button). */
+  const loadFullDiff = () => {
+    if (!lastRootDir) return;
+    void loadGitDiffResult(lastRootDir, lastWorkspaceEnv, {
+      maxChars: FULL_DIFF_MAX_CHARS,
+    })
+      .then((result) => {
+        diffText.set(result.patch);
+        diffTruncated.set(result.truncated);
+        diffTotals.set({ additions: result.additions, deletions: result.deletions });
+      })
+      .catch(() => {});
   };
   const refreshGit = async () => {
     if (!lastRootDir) return;
@@ -4529,6 +4543,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               branchDiffTotals={branchDiffTotals()}
               onRequestBranchDiff={loadBranchDiff}
               onRefreshDiff={() => refreshGit()}
+              onLoadFullDiff={loadFullDiff}
               onDiffLayoutChange={(layout) => updateGeneral({ diffLayout: layout })}
               fileEditorLabel={preferredEditorDef()?.label ?? null}
               onOpenFileInEditor={(absPath) => {

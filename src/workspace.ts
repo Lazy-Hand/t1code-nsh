@@ -239,15 +239,18 @@ export function diffStats(patch: string): { additions: number; deletions: number
 }
 
 /** Pure: cap a diff body at whole hunks (shared by local + remote reads). */
-export function capDiffText(body: string): string {
-  if (body.length <= 20000) return body;
-  const cut = body.lastIndexOf("\n@@ ", 20000);
-  return (cut > 0 ? body.slice(0, cut) : body.slice(0, 20000)).trimEnd();
+export function capDiffText(body: string, maxChars = 20000): string {
+  if (body.length <= maxChars) return body;
+  const cut = body.lastIndexOf("\n@@ ", maxChars);
+  return (cut > 0 ? body.slice(0, cut) : body.slice(0, maxChars)).trimEnd();
 }
 
 /** `git diff HEAD` summary plus the patch body, capped for display. */
 export const NO_CHANGES_PATCH = "(no changes against HEAD)";
 export const DIFF_PREVIEW_MAX_CHARS = 20000;
+
+/** The whole diff past the preview cap (the panel pulls it on demand). */
+export const FULL_DIFF_MAX_CHARS = 2_000_000;
 
 export interface DiffLoadResult {
   patch: string;
@@ -267,12 +270,12 @@ export function countPatchLines(body: string): { additions: number; deletions: n
   return { additions, deletions };
 }
 
-function finishDiffResult(body: string): DiffLoadResult {
+function finishDiffResult(body: string, maxChars = DIFF_PREVIEW_MAX_CHARS): DiffLoadResult {
   const trimmed = body.trim();
   const counts = countPatchLines(trimmed);
   return {
-    patch: trimmed ? capDiffText(trimmed) : NO_CHANGES_PATCH,
-    truncated: trimmed.length > DIFF_PREVIEW_MAX_CHARS,
+    patch: trimmed ? capDiffText(trimmed, maxChars) : NO_CHANGES_PATCH,
+    truncated: trimmed.length > maxChars,
     additions: counts.additions,
     deletions: counts.deletions,
   };
@@ -353,18 +356,20 @@ export function buildRemoteBranchDiffCommand(cwd: string): string {
 export async function loadGitDiffResult(
   cwd: string,
   env?: EnvironmentRecord,
+  options?: { maxChars?: number },
 ): Promise<DiffLoadResult> {
+  const maxChars = options?.maxChars ?? DIFF_PREVIEW_MAX_CHARS;
   if (env) {
     const r = await runRemote(env, buildRemoteDiffCommandWithUntracked(cwd));
     const body = r.stdout.trim();
-    if (body) return finishDiffResult(body);
+    if (body) return finishDiffResult(body, maxChars);
     if (r.code !== 0) throw remoteError(r.stderr, r.code, "git diff failed");
-    return finishDiffResult("");
+    return finishDiffResult("", maxChars);
   }
   const { stdout, stderr } = await run("git", ["diff", "HEAD"], { cwd, timeoutMs: 15000 });
   const body = stdout.trim();
   if (!body && stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
-  return finishDiffResult(await appendUntrackedLocal(cwd, body));
+  return finishDiffResult(await appendUntrackedLocal(cwd, body), maxChars);
 }
 
 /** Branch-range diff result (original Changes scope). */
