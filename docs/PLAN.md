@@ -4886,3 +4886,13 @@ Bots Kubai 图标选择器（2026-12-14，P1-f）：
   providerHealthRefreshInterval 的整体 TTL 刷新）；包装脚本内容变化只能靠 mtime；
   真实探针在 headless 不可验证（指纹与持久化有测试）。
   验证：provider probes 测试补充指纹格式、大小/mtime 变化即变化、缓存解析与非法值归零。
+
+Limits 重置额度提示（2026-12-14，P1-f）：
+  原版池化卡显示各账号的 reset credits 并可兑换。NSH 的 hub 采集已解析
+  resetCredits（availableCount/nextExpiresAt），但页面未展示。本轮：
+  src/usageLimits.ts 的 LimitPool 增 resetCredits（池内 availableCount 求和、
+  nextExpiresAt 取最早，无额度则不出现）；UsagePage 在池的说明行追加
+  "有 N 次重置额度"（与不可用原因以 · 连接，原版文案的计数形态）。
+  偏差（记于此）：只展示不兑换（原版 ResetCreditDialog 需服务端 consume 接口）；
+  无到期倒计时文案；headless 下 hub 源不可达（池化聚合有测试）。
+  验证：usage limits 池化测试补充额度求和与最早到期、无额度时字段缺省。

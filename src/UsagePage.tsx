@@ -900,6 +900,16 @@ export function UsagePage(props: {
     // (original collectLimitPools); a lone account renders as before.
     for (const pool of poolLimitAccounts(accounts)) {
       const kind = pool.driver === "claudeAgent" ? "claude" : pool.driver;
+      const credits = pool.resetCredits?.available ?? 0;
+      const notes: string[] = [];
+      if (pool.unavailable) notes.push(pool.unavailable);
+      if (credits > 0) {
+        notes.push(
+          credits === 1
+            ? t("1 reset available")
+            : t("%{count} resets available", { count: String(credits) }),
+        );
+      }
       sections.push({
         kind,
         label: PROVIDER_LABELS[kind] ?? (pool.plan?.trim() || pool.driver),
@@ -916,7 +926,7 @@ export function UsagePage(props: {
             limitPoolDetail(w) ?? undefined,
           ),
         ),
-        note: pool.unavailable,
+        note: notes.length ? notes.join(" · ") : undefined,
       });
     }
     if (!anyLoaded) {

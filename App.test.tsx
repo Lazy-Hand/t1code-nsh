@@ -7005,6 +7005,32 @@ test("usage limits: accounts pool per window weighted by plan capacity", async (
     },
   ]);
   expect(blocked[0]?.unavailable).toBe("Sign in again.");
+  // Reset credits sum across the pool; the earliest expiry wins.
+  const withCredits = L.poolLimitAccounts([
+    {
+      id: "e",
+      driver: "codex",
+      plan: "ChatGPT Plus Subscription",
+      windows: [win("session", "session", 10)],
+      resetCredits: { availableCount: 2, nextExpiresAt: "2027-01-01T00:00:00Z" },
+    },
+    {
+      id: "f",
+      driver: "codex",
+      plan: "ChatGPT Pro 100 Subscription",
+      windows: [win("session", "session", 20)],
+      resetCredits: { availableCount: 1, nextExpiresAt: "2026-12-20T00:00:00Z" },
+    },
+  ]);
+  expect(withCredits[0]?.resetCredits).toEqual({
+    available: 3,
+    nextExpiresAt: "2026-12-20T00:00:00Z",
+  });
+  expect(
+    L.poolLimitAccounts([
+      { id: "g", driver: "claudeAgent", windows: [win("session", "s", 10)] },
+    ])[0]?.resetCredits,
+  ).toBeUndefined();
 });
 
 test("usage page: the environment filter lists this machine", async () => {

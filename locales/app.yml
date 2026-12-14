@@ -7130,3 +7130,9 @@ _version: 2
 "Search icons":
   en: "Search icons"
   zh: "搜索图标"
+"1 reset available":
+  en: "1 reset available"
+  zh: "有 1 次重置额度"
+"%{count} resets available":
+  en: "%{count} resets available"
+  zh: "有 %{count} 次重置额度"

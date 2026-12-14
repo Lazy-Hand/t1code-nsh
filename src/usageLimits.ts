@@ -78,6 +78,8 @@ export interface LimitPool {
   windows: LimitPoolWindow[];
   unavailable?: string;
   accountCount: number;
+  /** Sum of the members' reset credits and the earliest expiry. */
+  resetCredits?: { available: number; nextExpiresAt?: string };
 }
 
 function memberLabel(account: UsageLimitAccount): string {
@@ -153,6 +155,19 @@ export function poolLimitAccounts(accounts: readonly UsageLimitAccount[]): Limit
     const unavailable = members.find((account) => account.unavailable)?.unavailable
       ?.message;
     const head = ordered[0]!;
+    const credits = members
+      .map((account) => account.resetCredits)
+      .filter((value): value is { availableCount: number; nextExpiresAt?: string } =>
+        Boolean(value && value.availableCount > 0),
+      );
+    const creditCount = credits.reduce(
+      (total, value) => total + value.availableCount,
+      0,
+    );
+    const creditExpiry = credits
+      .map((value) => value.nextExpiresAt)
+      .filter((value): value is string => Boolean(value))
+      .sort()[0];
     pools.push({
       driver,
       label: memberLabel(head),
@@ -160,6 +175,14 @@ export function poolLimitAccounts(accounts: readonly UsageLimitAccount[]): Limit
       windows,
       ...(unavailable ? { unavailable } : {}),
       accountCount: members.length,
+      ...(creditCount > 0
+        ? {
+            resetCredits: {
+              available: creditCount,
+              ...(creditExpiry ? { nextExpiresAt: creditExpiry } : {}),
+            },
+          }
+        : {}),
     });
   }
   return pools;
