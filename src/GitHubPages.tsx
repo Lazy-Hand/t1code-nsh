@@ -818,6 +818,36 @@ export function parsePullRequestWebUrl(
   return null;
 }
 
+/** Pure: the prompt a "fix failing checks" run starts with (original fix
+ * findings: the failing checks and where their logs are). */
+export function fixChecksPrompt(
+  detail: Pick<PullRequestDetail, "url" | "checks">,
+  number?: number,
+): string | null {
+  const failing = detail.checks.filter(
+    (check) => check.status === "failure" || check.status === "action-required",
+  );
+  if (!failing.length) return null;
+  const target =
+    (number ? "pull request #" + String(number) : "this pull request") +
+    (detail.url ? " (" + detail.url + ")" : "");
+  return [
+    "Fix the failing checks on " + target + ".",
+    "",
+    ...failing.map(
+      (check) =>
+        "- " +
+        check.name +
+        " (" +
+        check.status +
+        ")" +
+        (check.detailsUrl ? " " + check.detailsUrl : ""),
+    ),
+    "",
+    "Read the failing logs, fix the cause, run the checks locally, and summarize what changed.",
+  ].join(String.fromCharCode(10));
+}
+
 export function PullRequestsPage(props: {
   projects: GitHubProjectRef[];
   environments: GhEnvInput[];
@@ -825,6 +855,8 @@ export function PullRequestsPage(props: {
   /** A PR a link asked for (original pullRequestLinksOpenInApp). */
   openTarget?: { number: number } | null;
   onOpenTargetConsumed?: () => void;
+  /** Start a fix run for failing checks (original fix findings). */
+  onFixChecks?: (projectId: string, prompt: string) => void;
 }) {
   const prefs = signal<PrPrefs>(normalizePrPrefs({}));
   const items = signal<PullRequestListItem[]>([]);
@@ -1377,6 +1409,21 @@ export function PullRequestsPage(props: {
             ) : (
               <Text class="text-xs text-muted-foreground">{t("No checks reported.")}</Text>
             )}
+            {props.onFixChecks && fixChecksPrompt(d, item.number) ? (
+              <Button
+                class="mt-2 h-8 self-start px-3 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Fix failing checks")}
+                onPress={() =>
+                  props.onFixChecks?.(
+                    item.projectId,
+                    fixChecksPrompt(d, item.number) ?? "",
+                  )
+                }
+              >
+                <Icon name="wrench" size={13} />
+                <Text class="text-sm text-foreground">{t("Fix failing checks")}</Text>
+              </Button>
+            ) : null}
           </DetailSection>
         </View>
       ) : (

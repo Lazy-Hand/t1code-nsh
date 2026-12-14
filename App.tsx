@@ -4136,6 +4136,12 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     selectedId.set(id);
   };
 
+  /** Start a thread in a project with a first prompt (PR fix findings). */
+  const startThreadWithPrompt = (projectId: string, prompt: string) => {
+    newThread(projectId);
+    if (prompt.trim()) send(prompt);
+  };
+
   return (
     <Window id="main" titleBar={{ style: "hidden", height: 52, controlsOffset: { x: 12, y: 19 } }}>
       <View class="flex-1 bg-background">
@@ -4294,6 +4300,10 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                   onAddProject={() => openSettingsAt("projects")}
                   openTarget={prOpenTarget()}
                   onOpenTargetConsumed={() => prOpenTarget.set(null)}
+                  onFixChecks={(projectId, prompt) => {
+                    closeGitHubPages();
+                    startThreadWithPrompt(projectId, prompt);
+                  }}
                 />
               ) : issuesOpen() ? (
                 <IssuesPage

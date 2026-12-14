@@ -7124,3 +7124,6 @@ _version: 2
 "Install location":
   en: "Install location"
   zh: "安装位置"
+"Fix failing checks":
+  en: "Fix failing checks"
+  zh: "修复失败的检查"

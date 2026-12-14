@@ -7173,6 +7173,31 @@ test("provider probes: shim detection and the persisted real path", async () => 
   expect(junk.opencode?.realPath).toBe(null);
 });
 
+test("fix failing checks: the prompt lists failures and their logs", async () => {
+  const G = await import("./src/GitHubPages");
+  const detail = {
+    url: "https://github.com/acme/app/pull/12",
+    checks: [
+      { name: "build", status: "failure" as const, detailsUrl: "https://ci/1" },
+      { name: "lint", status: "success" as const },
+      { name: "codeql", status: "action-required" as const },
+    ],
+  };
+  const prompt = G.fixChecksPrompt(detail, 12);
+  expect(prompt).toContain("pull request #12");
+  expect(prompt).toContain("https://github.com/acme/app/pull/12");
+  expect(prompt).toContain("build (failure) https://ci/1");
+  expect(prompt).toContain("codeql (action-required)");
+  expect(prompt?.includes("lint")).toBe(false);
+  expect(prompt?.includes("Run")).toBe(false);
+  expect(
+    G.fixChecksPrompt({ url: "", checks: [{ name: "a", status: "success" }] }),
+  ).toBe(null);
+  expect(G.fixChecksPrompt({ url: "", checks: [] })).toBe(null);
+  // Without a number the prompt still names the change request by URL.
+  expect(G.fixChecksPrompt(detail)?.includes("this pull request")).toBe(true);
+});
+
 test("auto-merge: gh command and autoMergeRequest parsing", async () => {
   const A = await import("./src/agent");
   expect(A.autoMergeCommand("owner/repo", 12, true)).toBe(

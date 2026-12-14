@@ -4839,3 +4839,17 @@ PR 自动合并（2026-12-14，P1-f）：
   未按账户级 models/workspace 细分；headless 下 limits 源不可达，纯池化数学有测试。
   验证：新增 usage limits 池化测试（加权 57%、窗口并集、单账号不变、权重表、
   codex/其它 pool key、clamp、unavailable 透传）。
+
+PR 失败检查修复（2026-12-14，P1-f）：
+  原版详情有 canFixFindings/startFixFindings：勾选 findings 后启动 agent 修复。
+  NSH 本轮落地可运行近似：GitHubPages 导出 fixChecksPrompt（纯函数，取 failure/
+  action-required 的检查，生成 "Fix the failing checks on pull request #N (url)" +
+  逐条 "- name (status) detailsUrl" + 要求读日志、修因、跑检查、总结；无失败返回 null），
+  Checks 段末尾在存在失败检查且传入 onFixChecks 时显示 "Fix failing checks" 按钮；
+  App 新增 startThreadWithPrompt（newThread(projectId) 后 send(prompt)）并作为
+  onFixChecks 传入，点击先关闭 PR 页再新开线程发送。
+  偏差（记于此）：一次性提示词而非勾选 findings；不自动附上检查日志正文（只给链接，
+  需 agent 自己拉取）；不区分 stack/多 PR；headless 无 gh，按钮仅桌面可见（提示词
+  构造有测试）。
+  验证：新增 fix failing checks 测试（失败/待处理检查入选、通过项排除、URL 与
+  detailsUrl、无失败返回 null、无编号时用 this pull request）。
