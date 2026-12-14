@@ -87,9 +87,12 @@ test("shows a thread and replies to a message (real or demo fallback)", async ()
       app.texts().some((t) => t.includes("Demo patch")),
     { timeout: 15000 },
   );
+  // The tab strip settles a frame after the diff panel opens.
+  await app.wait(150);
   await app.press("label:New panel tab");
   await app.press("text:Terminal");
   await app.waitFor("label:Terminal");
+  await app.wait(150);
   await app.press("label:New panel tab");
   await app.press("text:Files");
   // Real listing (project path note) or demo fallback — either proves the
