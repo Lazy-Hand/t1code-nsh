@@ -10,6 +10,7 @@ import {
   parseLocalBranches,
   type BranchInfo,
 } from "./branchPicker";
+import { parseRemoteRefs, type VcsRefLike } from "./baseRefChoices";
 
 // Real workspace reads (Milestone 2 of docs/PLAN.md), with demo fallback.
 // fs reads and the git child's cwd need capabilities.fs roots for the
@@ -384,6 +385,18 @@ export interface GitCommitRef {
 }
 
 const COMMIT_SHA = /^[0-9a-fA-F]{4,40}$/;
+/** A branch, tag or remote ref the diff may compare against. */
+const SAFE_GIT_REF = /^[A-Za-z0-9._/-]{1,200}$/;
+export function isSafeGitRef(ref: string): boolean {
+  return (
+    SAFE_GIT_REF.test(ref) &&
+    !ref.startsWith("-") &&
+    !ref.startsWith("/") &&
+    !ref.includes("..") &&
+    !ref.includes("//") &&
+    !ref.includes("@{")
+  );
+}
 
 /** Recent commits, newest first, for the scope menu. */
 export async function listRecentCommits(
@@ -425,7 +438,7 @@ export async function loadGitDiffSinceResult(
   base: string,
   env?: EnvironmentRecord,
 ): Promise<DiffLoadResult> {
-  if (!COMMIT_SHA.test(base)) throw new Error("invalid commit");
+  if (!COMMIT_SHA.test(base) && !isSafeGitRef(base)) throw new Error("invalid ref");
   if (env) {
     const r = await runRemote(
       env,
@@ -459,6 +472,24 @@ export async function listLocalBranches(
     { cwd, timeoutMs: 10000 },
   );
   return parseLocalBranches(stdout);
+}
+
+/** Remote-tracking branches (branch choices for the diff base). */
+export async function listRemoteRefs(
+  cwd: string,
+  env?: EnvironmentRecord,
+): Promise<VcsRefLike[]> {
+  if (env) {
+    const r = await runRemote(env, 'git -C "$p" for-each-ref --format=%(refname:short) refs/remotes | cat');
+    if (r.code !== 0) throw remoteError(r.stderr, r.code, "git remote refs failed");
+    return parseRemoteRefs(r.stdout);
+  }
+  const { stdout } = await run(
+    "git",
+    ["for-each-ref", "--format=%(refname:short)", "refs/remotes"],
+    { cwd, timeoutMs: 10000 },
+  );
+  return parseRemoteRefs(stdout);
 }
 
 /** Whether the checkout has uncommitted changes (original BranchRestoreConfirm). */

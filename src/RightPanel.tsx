@@ -17,6 +17,7 @@ import { t, type TranslationKey } from "./i18n";
 import { PROJECT_ACTION_ICON_NAMES, type DeviceHostsState, type EnvironmentRecord, type ProjectAction, type ScheduledTask, type SshDeviceHost } from "./persistence";
 import { panelTerminalSessionKey, TerminalPane } from "./TerminalPane";
 import { branchNameProblem, filterBranches, type BranchInfo } from "./branchPicker";
+import type { BaseRefChoice } from "./baseRefChoices";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import {
   diffStats,
@@ -251,6 +252,10 @@ export function DetailsCard(props: {
   onLoadBranches?: () => void;
   /** Switch to (or create) a branch; the app confirms on uncommitted changes. */
   onSwitchBranch?: (name: string, create?: boolean) => void;
+  /** Base refs the diff can compare against (local/remote branch choices). */
+  baseRefChoices?: BaseRefChoice[];
+  onLoadBaseRefs?: () => void;
+  onSelectBaseRef?: (ref: string | null) => void;
 }) {
   const prsExpanded = signal(true);
   const branchQuery = signal("");
@@ -1110,6 +1115,10 @@ export function RightColumn(props: {
   onSelectDiffBase?: (sha: string | null) => void;
   /** Re-read the patch past the preview cap (the notice's button). */
   onLoadFullDiff?: () => void;
+  /** Base refs the diff can compare against (local/remote branch choices). */
+  baseRefChoices?: BaseRefChoice[];
+  onLoadBaseRefs?: () => void;
+  onSelectBaseRef?: (ref: string | null) => void;
   diffTotals?: { additions: number; deletions: number };
   branchDiffText?: string | null;
   branchDiffTruncated?: boolean;
@@ -1263,11 +1272,17 @@ export function RightColumn(props: {
     if (diffScope() === "branch") return props.branchDiffTotals ?? diffStats(activePatch());
     return props.diffTotals ?? diffStats(props.diffText);
   };
+  const baseShort = () =>
+    props.diffBase
+      ? props.diffBase.length > 12
+        ? props.diffBase.slice(0, 7)
+        : props.diffBase
+      : "";
   const scopeLabel = () =>
     diffScope() === "branch"
       ? t("Changes")
       : props.diffBase
-        ? t("Since %{sha}", { sha: props.diffBase.slice(0, 7) })
+        ? t("Since %{sha}", { sha: baseShort() })
         : t("Uncommitted");
   const parsedEntries = () => parsePatchFiles(activePatch());
   const testFileCount = () => parsedEntries().filter((e) => isTestChangedFile(e.path)).length;
@@ -1641,6 +1656,55 @@ export function RightColumn(props: {
                       {props.diffBase === commit.sha ? <Icon name="check" size={14} /> : null}
                     </MenuItem>
                   ))}
+                </Submenu>
+              ) : null}
+              {props.onSelectBaseRef ? (
+                <Submenu
+                  trigger={
+                    <View class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent justify-between">
+                      <Text class="flex-1">{t("Base branch")}</Text>
+                      <Text class="text-xs text-muted-foreground" style={{ maxWidth: 120, numberOfLines: 1 }}>
+                        {props.diffBase ? baseShort() : t("HEAD")}
+                      </Text>
+                      <Icon name="chevron-right" size={13} />
+                    </View>
+                  }
+                  onOpenChange={(event: { open: boolean }) => {
+                    if (event.open) props.onLoadBaseRefs?.();
+                  }}
+                  back={
+                    <View class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground">
+                      <Icon name="undo-2" size={13} />
+                      <Text>{t("Back")}</Text>
+                    </View>
+                  }
+                >
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                    onSelect={() => props.onSelectBaseRef?.(null)}
+                  >
+                    <Text class="flex-1">{t("Working tree against HEAD")}</Text>
+                    {props.diffBase ? null : <Icon name="check" size={14} />}
+                  </MenuItem>
+                  {(props.baseRefChoices ?? []).map((choice: BaseRefChoice) => {
+                    const value = choice.local?.name ?? choice.remote?.name ?? null;
+                    return (
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        onSelect={() => props.onSelectBaseRef?.(value)}
+                      >
+                        <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                          {choice.label}
+                        </Text>
+                        {choice.local === null ? (
+                          <Text class="text-[10px] text-muted-foreground">{t("Remote only")}</Text>
+                        ) : null}
+                        {value !== null && props.diffBase === value ? (
+                          <Icon name="check" size={14} />
+                        ) : null}
+                      </MenuItem>
+                    );
+                  })}
                 </Submenu>
               ) : null}
             </Menu>

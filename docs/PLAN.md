@@ -4661,3 +4661,19 @@ SnapShot 截屏附件（2026-12-14，P1-d）：
   快捷键触发、快门声/闪光/动画未接；测试宿主不能 spawn，捕获路径仅桌面可验证，
   测试覆盖参数与按钮-错误路径。
   验证：新增 snapshot 测试（参数 + 启用后按钮出现、点击上报无法 spawn 的原因）。
+
+Diff 基准分支选择（2026-12-14，P1-b）：
+  原版 DiffPanel 的基准是 base-ref 选择器：src/lib/baseRefChoices.ts 把本地分支与同名
+  远程分支配对（优先 origin），没有本地对应项的远程分支作为 remote-only 条目列出，
+  remote-only 在行尾以图标标注 "Remote only"。NSH 之前只有 Changes/Uncommitted 两个
+  作用域。本轮：新增 src/baseRefChoices.ts（buildBaseRefChoices 原样移植配对规则、
+  parseRemoteRefs 解析 for-each-ref 输出并跳过 HEAD/符号引用、filterBaseRefChoices
+  按小写 token 全含过滤）；workspace.ts 增 listRemoteRefs（本地/SSH），
+  loadGitDiffSinceResult 的校验放宽为安全 ref 字符集（commit sha 是子集，仍拒绝
+  ".."、前导 "-"、空白等）；右栏作用域菜单在 Commits 之后加 "Base branch" 子菜单
+  （首项 "Working tree against HEAD"，分支条目 remote-only 标注、当前基准打勾，
+  打开时加载分支列表），选中后以该 ref 为基准重读 diff，作用域标签显示
+  "Since <ref>"；diffNote 同步。
+  偏差（记于此）：原版基准选择器带搜索输入与本地/远程切换开关（同一 choice 选
+  local 或 remote），NSH 取本地优先、无本地时用远程；no base-ref 缓存。
+  验证：新增 diff base refs（配对/remote-only/过滤/解析）与 Base 子菜单 UI 两个测试。

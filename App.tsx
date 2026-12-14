@@ -245,6 +245,7 @@ import {
 import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import { loadTerminalThreads, noteTerminalThread } from "./src/terminalSessions";
 import type { BranchInfo } from "./src/branchPicker";
+import { buildBaseRefChoices, type BaseRefChoice } from "./src/baseRefChoices";
 import { bulkTargetsFor, clearBulkSelection } from "./src/threadSelection";
 import {
   keybindingKey,
@@ -270,6 +271,7 @@ import {
   loadGitDiffSinceResult,
   checkoutBranch,
   listLocalBranches,
+  listRemoteRefs,
   workingTreeDirty,
   listRecentCommits,
   FULL_DIFF_MAX_CHARS,
@@ -933,6 +935,22 @@ function App() {
   const selectDiffBase = (sha: string | null) => {
     diffBase.set(sha);
     void refreshGit();
+  };
+  const loadBaseRefs = () => {
+    if (!lastRootDir) return;
+    void Promise.all([
+      listLocalBranches(lastRootDir, lastWorkspaceEnv),
+      listRemoteRefs(lastRootDir, lastWorkspaceEnv),
+    ])
+      .then(([locals, remotes]) =>
+        baseRefChoices.set(
+          buildBaseRefChoices(
+            locals.map((branch) => ({ name: branch.name })),
+            remotes,
+          ),
+        ),
+      )
+      .catch(() => baseRefChoices.set([]));
   };
   const loadBranchDiff = () => {
     if (branchDiffText() !== null || branchDiffLoading()) return;
@@ -2171,6 +2189,8 @@ function App() {
   /** The commit the uncommitted diff is compared against (diff panel scope). */
   const diffBase = signal<string | null>(null);
   const commitOptions = signal<{ sha: string; subject: string }[]>([]);
+  /** Local/remote branch choices for the diff base (original base refs). */
+  const baseRefChoices = signal<BaseRefChoice[]>([]);
   const diffNote = signal("Demo patch (loading git diff…)");
   const diffTruncated = signal(false);
   const diffTotals = signal(countPatchLines(demoPatch));
@@ -4691,6 +4711,9 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               diffBase={diffBase()}
               commitOptions={commitOptions()}
               onSelectDiffBase={selectDiffBase}
+              baseRefChoices={baseRefChoices()}
+              onLoadBaseRefs={loadBaseRefs}
+              onSelectBaseRef={selectDiffBase}
               onDiffLayoutChange={(layout) => updateGeneral({ diffLayout: layout })}
               fileEditorLabel={preferredEditorDef()?.label ?? null}
               onOpenFileInEditor={(absPath) => {

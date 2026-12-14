@@ -6905,3 +6905,15 @@ _version: 2
 "Take snapshot":
   en: "Take snapshot"
   zh: "截取屏幕快照"
+"HEAD":
+  en: "HEAD"
+  zh: "HEAD"
+"Working tree against HEAD":
+  en: "Working tree against HEAD"
+  zh: "工作区对比 HEAD"
+"Remote only":
+  en: "Remote only"
+  zh: "仅远程"
+"Base branch":
+  en: "Base branch"
+  zh: "基准分支"

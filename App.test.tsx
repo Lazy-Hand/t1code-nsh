@@ -2306,6 +2306,53 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => order()[0] === "p-t1code");
 });
 
+test("diff base refs: pairing, remote-only entries and filtering", async () => {
+  const B = await import("./src/baseRefChoices");
+  const choices = B.buildBaseRefChoices(
+    [{ name: "main" }, { name: "feat/x" }],
+    [
+      { name: "origin/main", remoteName: "origin" },
+      { name: "origin/feat/x", remoteName: "origin" },
+      { name: "origin/release", remoteName: "origin" },
+    ],
+  );
+  expect(choices.map((c) => c.id)).toEqual([
+    "local:main",
+    "local:feat/x",
+    "remote:origin/release",
+  ]);
+  expect(choices[0]?.remote?.name).toBe("origin/main");
+  expect(choices[2]).toMatchObject({ local: null, label: "origin/release" });
+  // Upstream preference: origin wins over another remote of the same name.
+  const prefer = B.buildBaseRefChoices(
+    [{ name: "main" }],
+    [
+      { name: "fork/main", remoteName: "fork" },
+      { name: "origin/main", remoteName: "origin" },
+    ],
+  );
+  expect(prefer[0]?.remote?.name).toBe("origin/main");
+  expect(
+    B.parseRemoteRefs(
+      ["origin/main", "origin/HEAD -> origin/main", "upstream/x"].join(String.fromCharCode(10)),
+    ),
+  ).toEqual([
+    { name: "origin/main", remoteName: "origin" },
+    { name: "upstream/x", remoteName: "upstream" },
+  ]);
+});
+
+test("diff scope menu: the Base submenu offers the working tree against HEAD", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.press("Diff");
+  await app.waitUntil(() => app.texts().includes("Uncommitted"));
+  await app.press("label:Diff scope: Uncommitted");
+  await app.waitUntil(() => app.texts().includes("Base branch"));
+  await app.press("Base branch");
+  await app.waitUntil(() => app.texts().includes("Working tree against HEAD"));
+});
+
 test("snapshot: capture arguments and the composer button", async () => {
   const A = await import("./src/agent");
   expect(A.snapshotArgs("/tmp/snap.png")).toEqual(["-x", "-t", "png", "/tmp/snap.png"]);
