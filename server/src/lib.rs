@@ -441,6 +441,76 @@ async fn terminal_output(
     )
 }
 
+/// Streams a session's output over a WebSocket: the source streams terminal
+/// deltas to its clients, and polling stays as the fallback. Each frame is one
+/// snapshot past the client's mark; the socket ends with the session.
+#[cfg(unix)]
+async fn terminal_stream(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<TerminalOutputQuery>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> axum::response::Response {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+    state.touch();
+    let Some(session) = state.terminals.get(&query.key) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no session" })),
+        )
+            .into_response();
+    };
+    let after = query.after;
+    upgrade
+        .on_upgrade(move |socket| stream_terminal(session, socket, after))
+        .into_response()
+}
+
+#[cfg(unix)]
+async fn stream_terminal(
+    session: Arc<terminal::TerminalSession>,
+    mut socket: axum::extract::ws::WebSocket,
+    mut after: u64,
+) {
+    use axum::extract::ws::Message;
+    loop {
+        // Register first: a chunk that lands between the read and the wait
+        // still wakes it (notify_one keeps a permit).
+        let notified = session.notify().notified();
+        let snapshot = session.output_after(after);
+        after = snapshot.seq;
+        let frame = json!({
+            "seq": snapshot.seq,
+            "data": snapshot.data,
+            "exited": snapshot.exited,
+            "exitCode": snapshot.exit_code,
+        })
+        .to_string();
+        if socket.send(Message::Text(frame)).await.is_err() {
+            return;
+        }
+        if snapshot.exited {
+            let _ = socket.close().await;
+            return;
+        }
+        tokio::select! {
+            _ = notified => {}
+            // A ping also finds a client that went away without a close frame.
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -748,6 +818,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/terminal/resize", post(terminal_resize))
         .route("/api/terminal/kill", post(terminal_kill))
         .route("/api/terminal/output", get(terminal_output))
+        .route("/api/terminal/stream", get(terminal_stream))
         .route("/api/provider/start", post(provider_start))
         .route("/api/provider/status", get(provider_status))
         .route("/api/provider/stop", post(provider_stop));
@@ -830,6 +901,18 @@ mod tests {
     use axum::http::Request;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+
+    #[cfg(unix)]
+    async fn start_test_server() -> (Arc<AppState>, u16) {
+        let state = test_state();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = app(Arc::clone(&state));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (state, port)
+    }
 
     fn test_state() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!("nsh-server-test-{}", std::process::id()));
@@ -1071,6 +1154,86 @@ mod tests {
         }))
         .await;
         assert_eq!(timed_out["result"]["timedOut"], true);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_stream_sends_output_over_a_websocket() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (state, port) = start_test_server().await;
+
+        let session = state
+            .terminals
+            .ensure("stream-key", vec!["/bin/sh".to_string()], None, 80, 24)
+            .expect("a session");
+        session
+            .write_input("printf 'hello-from-stream\\n'\n")
+            .unwrap();
+
+        let mut request = format!(
+            "ws://127.0.0.1:{port}/api/terminal/stream?key=stream-key&after=0"
+        )
+        .into_client_request()
+        .unwrap();
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            "Bearer secret-token".parse().unwrap(),
+        );
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+
+        // The first frame carries what the shell wrote before the socket
+        // opened; later ones carry it once it arrives.
+        use futures_util::StreamExt;
+        let mut frames = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !frames.contains("hello-from-stream") {
+            let next = tokio::time::timeout_at(deadline, socket.next())
+                .await
+                .expect("a frame before the deadline");
+            match next {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                    frames.push_str(&text);
+                }
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(error)) => panic!("the socket failed: {error}"),
+            }
+        }
+        assert!(frames.contains("hello-from-stream"), "frames: {frames}");
+        state.terminals.kill_all();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_stream_refuses_a_wrong_token() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (state, port) = start_test_server().await;
+        state
+            .terminals
+            .ensure("stream-key", vec!["/bin/sh".to_string()], None, 80, 24)
+            .expect("a session");
+
+        let mut request = format!(
+            "ws://127.0.0.1:{port}/api/terminal/stream?key=stream-key&after=0"
+        )
+        .into_client_request()
+        .unwrap();
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            "Bearer wrong-token".parse().unwrap(),
+        );
+        let error = tokio_tungstenite::connect_async(request)
+            .await
+            .expect_err("the handshake must be refused");
+        match error {
+            tokio_tungstenite::tungstenite::Error::Http(response) => {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        state.terminals.kill_all();
     }
 
     #[cfg(unix)]

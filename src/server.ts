@@ -109,6 +109,19 @@ export function authHeader(token: string): Record<string, string> {
   return { Authorization: "Bearer " + token };
 }
 
+/** Pure: a loopback WebSocket URL on the server's port. */
+export function serverSocketUrl(port: number, path: string): string {
+  return "ws://127.0.0.1:" + String(port) + path;
+}
+
+/** The running server's socket URL for a path and its token; null when no
+ * server is running. */
+export function environmentSocket(path: string): { url: string; token: string } | null {
+  const info = runtime;
+  if (!info) return null;
+  return { url: serverSocketUrl(info.port, path), token: info.token };
+}
+
 /** Pure: the RPC envelope body. */
 export function rpcBody(method: string, params?: unknown): string {
   return JSON.stringify({ method, params: params === undefined ? null : params });

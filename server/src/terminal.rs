@@ -42,6 +42,8 @@ pub struct TerminalSession {
     total: AtomicU64,
     exited: AtomicBool,
     exit_code: Mutex<Option<i32>>,
+    /// Wakes the sockets streaming this session when output arrives.
+    notify: tokio::sync::Notify,
 }
 
 impl TerminalSession {
@@ -60,6 +62,12 @@ impl TerminalSession {
 
     pub fn exited(&self) -> bool {
         self.exited.load(Ordering::Relaxed)
+    }
+
+    /// Told after every chunk (and the exit): a streaming reader waits on it
+    /// instead of polling, as the source streams terminal deltas to viewers.
+    pub fn notify(&self) -> &tokio::sync::Notify {
+        &self.notify
     }
 
     pub fn exit_code(&self) -> Option<i32> {
@@ -191,6 +199,7 @@ pub fn spawn_session(
         total: AtomicU64::new(0),
         exited: AtomicBool::new(false),
         exit_code: Mutex::new(None),
+        notify: tokio::sync::Notify::new(),
     });
 
     // A thread reads the master until the shell ends (EIO/0 on the pty).
@@ -217,6 +226,8 @@ pub fn spawn_session(
                         reader_session
                             .total
                             .fetch_add(read as u64, Ordering::Relaxed);
+                        reader_session.notify.notify_waiters();
+                        reader_session.notify.notify_one();
                     }
                     Err(error) => {
                         if error.kind() == std::io::ErrorKind::Interrupted {
@@ -231,6 +242,8 @@ pub fn spawn_session(
                 }
             }
             reader_session.exited.store(true, Ordering::Relaxed);
+            reader_session.notify.notify_waiters();
+            reader_session.notify.notify_one();
             if let Ok(mut child) = reader_session.child.lock() {
                 if let Ok(Some(status)) = child.try_wait() {
                     *reader_session

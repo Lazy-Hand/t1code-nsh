@@ -8876,6 +8876,22 @@ test("environment server terminal: request shapes and output parsing", async () 
   expect(T.parseTerminalOutput({ ok: false })).toBe(null);
   expect(T.parseTerminalOutput(null)).toBe(null);
   expect(T.parseTerminalOutput({ ok: true, result: { seq: "1", data: "x" } })).toBe(null);
+  // The stream shares the cursor with polling; its frames carry no envelope.
+  expect(T.terminalStreamPath("drawer:t1:term-1", 42)).toBe(
+    "/api/terminal/stream?key=drawer%3At1%3Aterm-1&after=42",
+  );
+  expect(T.terminalStreamPath("k", -3)).toBe("/api/terminal/stream?key=k&after=0");
+  expect(
+    T.parseTerminalStreamFrame(
+      JSON.stringify({ seq: 9, data: "ls", exited: false, exitCode: null }),
+    ),
+  ).toEqual({ seq: 9, data: "ls", exited: false, exitCode: null });
+  expect(T.parseTerminalStreamFrame(JSON.stringify({ seq: 1 }))).toBe(null);
+  expect(T.parseTerminalStreamFrame("not json")).toBe(null);
+  expect(T.parseTerminalStreamFrame("")).toBe(null);
+  expect(S.serverSocketUrl(14096, "/api/terminal/stream?key=k&after=0")).toBe(
+    "ws://127.0.0.1:14096/api/terminal/stream?key=k&after=0",
+  );
 });
 
 test("environment server: the diagnostics row reports the local server", async () => {

@@ -5077,3 +5077,18 @@ exec 原语进 sidecar（2026-12-14）：
   验证：cargo test（server/）16 passed（新增 exec_runs_commands_with_env_cwd_and_a_timeout：
   回显、env+cwd、退出码 3/stderr、200ms 超时）；TS 新增 environment server exec 测试；
   nsh check 0。
+
+终端输出流式（2026-12-14）：
+  源码把终端增量经 WS（GET /ws + 票据）推给客户端，NSH 之前是 50ms HTTP 轮询。
+  服务端新增 GET /api/terminal/stream?key&after（axum ws）：每个客户端一条 WS，
+  帧为 {seq,data,exited,exitCode}，与轮询共用同一 seq 游标（buffer + total）；
+  会话加 tokio Notify，pty reader 每读到一块就 notify_waiters+notify_one，流任务
+  先注册再读快照（notify_one 保留许可），2s 无数据发 Ping 以发现断开的客户端，
+  进程退出后发完最后一帧即关闭。握手用 Authorization 头（源码用票根），未授权 401。
+  客户端 src/serverTerminal.ts 的 openTerminalStream（websocket 模块 + authHeader），
+  TerminalPane 优先走流；握手被拒、socket 中途断开（服务重启）自动回退 50ms 轮询，
+  游标不变，不丢输出；主动关闭不触发回退。
+  验证：cargo test（server/）18 passed（新增 terminal_stream_sends_output_over_a_websocket
+  真起 loopback 服务 + tokio-tungstenite 读帧、terminal_stream_refuses_a_wrong_token 401）；
+  TS 新增 terminalStreamPath/parseTerminalStreamFrame/serverSocketUrl 用例；
+  nsh check 0。桌面端（真实 sidecar + WS）需在 nsh run 手动确认。
