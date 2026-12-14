@@ -8826,6 +8826,16 @@ test("environment server: the diagnostics row reports the local server", async (
   await app.waitUntil(() => app.texts().includes("Local environment server"));
   await app.waitUntil(() => app.texts().some((x) => x.startsWith("Unavailable:")));
   expect(app.texts().includes("Environment server")).toBe(true);
+  // No provider starts in the headless runner.
+  const A = await import("./src/agent");
+  expect(A.openCodeProviderStatus()).toEqual({
+    running: false,
+    baseUrl: null,
+    port: null,
+    pid: null,
+    viaServer: false,
+  });
+  await app.waitUntil(() => app.texts().includes("Not running."));
 });
 
 test("quit sweep: a direct quit writes the broker sweep marker path", async () => {

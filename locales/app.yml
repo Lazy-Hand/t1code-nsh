@@ -7172,3 +7172,15 @@ _version: 2
 "Trace diagnostics need a trace store; the local environment server does not record traces yet. Live Processes reads this app's opencode serve process tree on this machine.":
   en: "Trace diagnostics need a trace store; the local environment server does not record traces yet. Live Processes reads this app's opencode serve process tree on this machine."
   zh: "Trace 诊断需要 trace 存储；本地环境服务目前还不记录 trace。Live Processes 读取的是本机 opencode serve 的进程树。"
+"Agent provider":
+  en: "Agent provider"
+  zh: "代理提供方"
+"Provider process":
+  en: "Provider process"
+  zh: "提供方进程"
+"Not running.":
+  en: "Not running."
+  zh: "未运行。"
+"environment server":
+  en: "environment server"
+  zh: "环境服务"

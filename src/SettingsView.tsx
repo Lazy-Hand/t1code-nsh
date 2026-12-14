@@ -41,6 +41,7 @@ import {
   type UsageLimitSourceFetch,
   testTextGeneratorModel,
   machineName,
+  openCodeProviderStatus,
   listSayVoices,
   speakText,
   type ProviderStatusKey,
@@ -5607,6 +5608,25 @@ const renderDiagnostics = () => {
               <Icon name="rotate-cw" size={14} />
             </Button>
           </SettingRow>
+        </View>
+      </View>
+      <View class="gap-3">
+        <Text class="text-base font-semibold text-foreground">{t("Agent provider")}</Text>
+        <View class="border border-border rounded-lg px-4">
+          <SettingRow
+            first
+            label={t("Provider process")}
+            description={(() => {
+              const status = openCodeProviderStatus();
+              if (!status.running) return t("Not running.");
+              return (
+                "opencode serve · 127.0.0.1:" +
+                String(status.port ?? 0) +
+                (status.viaServer ? " · " + t("environment server") : "") +
+                (status.pid ? " · pid " + String(status.pid) : "")
+              );
+            })()}
+          />
         </View>
       </View>
       <View class="gap-3">

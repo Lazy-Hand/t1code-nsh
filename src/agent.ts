@@ -225,6 +225,30 @@ export type AgentAvailability =
 let serverChild: ReturnType<typeof spawn> | null = null;
 /** Whether the running provider is owned by the environment server. */
 let serverStartedViaSidecar = false;
+/** The pid the environment server reported for the provider. */
+let serverProviderPid: number | null = null;
+
+export interface OpenCodeProviderStatus {
+  running: boolean;
+  baseUrl: string | null;
+  port: number | null;
+  pid: number | null;
+  /** Started by the environment server, not by this app. */
+  viaServer: boolean;
+}
+
+/** What the Diagnostics row shows about the agent provider process. */
+export function openCodeProviderStatus(): OpenCodeProviderStatus {
+  const baseUrl = servePortLocked ? serveBaseUrl : null;
+  const port = baseUrl ? Number(/(\d+)$/.exec(baseUrl)?.[1] ?? "") : NaN;
+  return {
+    running: baseUrl !== null,
+    baseUrl,
+    port: Number.isFinite(port) ? port : null,
+    pid: serverStartedViaSidecar ? serverProviderPid : (serverChild?.pid ?? null),
+    viaServer: serverStartedViaSidecar,
+  };
+}
 let availability: AgentAvailability | null = null;
 const sessionByThread = new Map<string, string>();
 const lastRulesKeyBySession = new Map<string, string>();
@@ -4192,6 +4216,7 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
     // the server spawns the provider drivers); the app spawns it otherwise
     // (headless, or a desktop without the server built).
     serverStartedViaSidecar = false;
+    serverProviderPid = null;
     if (environmentServerReady()) {
       const viaServer = await startProviderOnServer({
         key: "opencode",
@@ -4202,6 +4227,7 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
         serveBaseUrl = viaServer.baseUrl;
         servePortLocked = true;
         serverStartedViaSidecar = true;
+        serverProviderPid = viaServer.pid || null;
       }
     }
     if (!serverStartedViaSidecar) {
@@ -8774,6 +8800,7 @@ export function stopOpenCodeServer(): void {
     void stopProviderOnServer("opencode");
   }
   serverStartedViaSidecar = false;
+  serverProviderPid = null;
 }
 
 /** A composer attachment ready to encode into a prompt. */

@@ -5008,3 +5008,10 @@ PR checks 摘要（2026-12-14，P1-f）：
   status 输出、stop、失败 provider 报错带 stderr）；TS 纯函数测试（MCP 映射/合并/脱敏/
   请求形状）；nsh check 0。偏差：MCP 变更在 provider 下次启动时生效（原版也是启动时
   组装配置）；打包仍未携带 sidecar 二进制。
+
+环境服务 sidecar：Diagnostics 提供方行（2026-12-14）：
+  agent.ts 增 openCodeProviderStatus（running/baseUrl/port/pid/viaServer，记录
+  sidecar 返回的 pid），Diagnostics 新增「Agent provider」行：未运行时显示
+  "Not running."，运行时显示 "opencode serve · 127.0.0.1:<port> · environment server
+  · pid N"（本机 spawn 时不带 environment server）。验证：诊断测试断言 headless 下
+  running=false 并显示 Not running.。
