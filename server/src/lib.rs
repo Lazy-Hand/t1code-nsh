@@ -22,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[cfg(unix)]
+pub mod provider;
+#[cfg(unix)]
 pub mod terminal;
 
 /// Bumped when the wire shapes change; the client refuses an unknown one.
@@ -84,6 +86,9 @@ pub struct AppState {
     /// PTY sessions this server owns (the source's terminal Manager).
     #[cfg(unix)]
     pub terminals: terminal::TerminalRegistry,
+    /// Agent CLI processes this server owns (the source's provider drivers).
+    #[cfg(unix)]
+    pub providers: provider::ProviderRegistry,
 }
 
 impl AppState {
@@ -104,6 +109,8 @@ impl AppState {
             shutdown: tokio::sync::Notify::new(),
             #[cfg(unix)]
             terminals: terminal::TerminalRegistry::new(),
+            #[cfg(unix)]
+            providers: provider::ProviderRegistry::new(),
         })
     }
 
@@ -433,6 +440,134 @@ async fn terminal_output(
     )
 }
 
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct ProviderStartRequest {
+    key: String,
+    argv: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    env: Vec<(String, String)>,
+    #[serde(default)]
+    readiness_ms: Option<u64>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct ProviderKeyRequest {
+    key: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Deserialize)]
+struct ProviderStatusQuery {
+    key: String,
+}
+
+#[cfg(unix)]
+async fn provider_start(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<ProviderStartRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let readiness =
+        std::time::Duration::from_millis(request.readiness_ms.unwrap_or(40_000).min(180_000));
+    let key = request.key.clone();
+    let started = tokio::task::spawn_blocking(move || {
+        state.providers.start(
+            &key,
+            request.argv,
+            request.cwd.map(PathBuf::from),
+            request.env,
+            readiness,
+        )
+    })
+    .await;
+    match started {
+        Ok(Ok(session)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "key": session.key,
+                    "pid": session.pid,
+                    "port": session.port(),
+                    "baseUrl": session.port().map(|port| format!("http://127.0.0.1:{port}")),
+                },
+            })),
+        ),
+        Ok(Err(error)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": error })),
+        ),
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": format!("provider task failed: {error}") })),
+        ),
+    }
+}
+
+#[cfg(unix)]
+async fn provider_status(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<ProviderStatusQuery>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    match state.providers.get(&query.key) {
+        Some(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "result": {
+                    "pid": session.pid,
+                    "port": session.port(),
+                    "exited": session.exited(),
+                    "output": session.output(),
+                },
+            })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "no provider" })),
+        ),
+    }
+}
+
+#[cfg(unix)]
+async fn provider_stop(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<ProviderKeyRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let stopped = state.providers.stop(&request.key);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "stopped": stopped })),
+    )
+}
+
 /// The router, with the state it needs.
 pub fn app(state: Arc<AppState>) -> Router {
     let router = Router::new()
@@ -446,7 +581,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/terminal/input", post(terminal_input))
         .route("/api/terminal/resize", post(terminal_resize))
         .route("/api/terminal/kill", post(terminal_kill))
-        .route("/api/terminal/output", get(terminal_output));
+        .route("/api/terminal/output", get(terminal_output))
+        .route("/api/provider/start", post(provider_start))
+        .route("/api/provider/status", get(provider_status))
+        .route("/api/provider/stop", post(provider_stop));
     router.with_state(state)
 }
 
@@ -711,6 +849,60 @@ mod tests {
             .unwrap();
         assert_eq!(kill.status(), StatusCode::OK);
         assert_eq!(body_json(kill).await["killed"], true);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn provider_routes_start_status_and_stop() {
+        let state = test_state();
+        let router = app(state);
+        let auth = |request: axum::http::request::Builder| {
+            request.header(header::AUTHORIZATION, "Bearer secret-token")
+        };
+        let start = router
+            .clone()
+            .oneshot(
+                auth(Request::post("/api/provider/start"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "key": "opencode",
+                            "argv": ["/bin/sh", "-c", "echo 'listening on http://127.0.0.1:46123'; sleep 30"],
+                            "readinessMs": 5000,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start.status(), StatusCode::OK);
+        let body = body_json(start).await;
+        assert_eq!(body["result"]["port"], 46123);
+        assert_eq!(body["result"]["baseUrl"], "http://127.0.0.1:46123");
+
+        let status = router
+            .clone()
+            .oneshot(
+                auth(Request::get("/api/provider/status?key=opencode"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        assert_eq!(body_json(status).await["result"]["exited"], false);
+
+        let stop = router
+            .oneshot(
+                auth(Request::post("/api/provider/stop"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "key": "opencode" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(body_json(stop).await["stopped"], true);
     }
 
     #[test]

@@ -78,6 +78,7 @@ import {
   probeSshDeviceHost,
   stopRemoteServe,
   resetProviderSession,
+  setProviderMcpServers,
 } from "./src/agent";
 import {
   DEFAULT_BOT_MAX_MEMORY_BYTES,
@@ -171,6 +172,7 @@ import {
   loadDeviceHosts,
   loadEnvironments,
   loadEnvironmentSettings,
+  loadMcpServers,
   loadPeerLinks,
   savePeerLinks,
   saveEnvironmentSettings,
@@ -2265,6 +2267,13 @@ function App() {
     userProjects.set(await loadUserProjects());
     projectOverrides.set(await loadProjectOverrides());
     envSettings.set(await loadEnvironmentSettings());
+    // The Tools MCP servers the provider sees: the OpenCode config content is
+    // assembled when serve starts, so seed them before the first turn.
+    try {
+      setProviderMcpServers(
+        envSettings()[LOCAL_ENVIRONMENT_ID]?.mcpServers ?? (await loadMcpServers()),
+      );
+    } catch {}
     peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
     // A sweep marker left by the last quit must not kill this run's shells.

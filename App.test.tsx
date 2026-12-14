@@ -8671,6 +8671,105 @@ test("environment server: runtime file, URLs and RPC helpers", async () => {
   expect(S.SERVER_PROTOCOL).toBe(1);
 });
 
+test("environment server provider: MCP config and request shapes", async () => {
+  const A = await import("./src/agent");
+  const H = await import("./src/providerHost");
+  const servers = {
+    files: {
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "/usr/local/bin/mcp-files",
+        args: ["--root", "/tmp"],
+        env: [{ name: "TOKEN", value: "abc", sensitive: true }],
+      },
+    },
+    remote: {
+      enabled: true,
+      transport: {
+        type: "http",
+        url: "https://mcp.example/v1",
+        headers: [{ name: "Authorization", value: "Bearer t", sensitive: true }],
+      },
+    },
+    off: {
+      enabled: false,
+      transport: { type: "stdio", command: "x", args: [], env: [] },
+    },
+    secret: {
+      enabled: true,
+      transport: {
+        type: "stdio",
+        command: "y",
+        args: [],
+        env: [{ name: "K", value: "", sensitive: true, valueRedacted: true }],
+      },
+    },
+  };
+  const expected = {
+    mcp: {
+      files: {
+        type: "local",
+        command: ["/usr/local/bin/mcp-files", "--root", "/tmp"],
+        environment: { TOKEN: "abc" },
+        enabled: true,
+      },
+      remote: {
+        type: "remote",
+        url: "https://mcp.example/v1",
+        headers: { Authorization: "Bearer t" },
+        enabled: true,
+      },
+    },
+  };
+  expect(A.buildOpenCodeMcpConfig(servers as never)).toEqual(expected);
+  A.setProviderMcpServers(servers as never);
+  expect(JSON.parse(A.providerConfigContent(null) ?? "null")).toEqual(expected);
+  expect(
+    JSON.parse(A.providerConfigContent(JSON.stringify({ model: "x" })) ?? "null"),
+  ).toEqual({ model: "x", ...expected });
+  // The preview client's own MCP entries survive the merge.
+  expect(
+    JSON.parse(
+      A.providerConfigContent(
+        JSON.stringify({ mcp: { "t3-browser": { type: "local", command: ["x"] } } }),
+      ) ?? "null",
+    ),
+  ).toEqual({
+    mcp: {
+      ...expected.mcp,
+      "t3-browser": { type: "local", command: ["x"] },
+    },
+  });
+  A.setProviderMcpServers({});
+  expect(A.providerConfigContent(null)).toBe(null);
+  expect(A.providerConfigContent('{"a":1}')).toBe('{"a":1}');
+
+  expect(
+    JSON.parse(H.providerStartBody({ key: "opencode", argv: ["/bin/zsh", "-c", "x"] })),
+  ).toEqual({
+    key: "opencode",
+    argv: ["/bin/zsh", "-c", "x"],
+    env: [],
+    readinessMs: 40000,
+  });
+  expect(H.providerStatusPath("op encode")).toBe(
+    "/api/provider/status?key=op%20encode",
+  );
+  expect(JSON.parse(H.providerStopBody("opencode"))).toEqual({ key: "opencode" });
+  expect(
+    H.parseProviderStart({
+      ok: true,
+      result: { key: "opencode", pid: 9, port: 14096, baseUrl: "http://127.0.0.1:14096" },
+    }),
+  ).toEqual({ key: "opencode", pid: 9, port: 14096, baseUrl: "http://127.0.0.1:14096" });
+  expect(
+    H.parseProviderStart({ ok: true, result: { key: "k", pid: 1, port: 4000 } }),
+  ).toEqual({ key: "k", pid: 1, port: 4000, baseUrl: "http://127.0.0.1:4000" });
+  expect(H.parseProviderStart({ ok: false })).toBe(null);
+  expect(H.parseProviderStart(null)).toBe(null);
+});
+
 test("environment server terminal: request shapes and output parsing", async () => {
   const T = await import("./src/serverTerminal");
   const S = await import("./src/server");

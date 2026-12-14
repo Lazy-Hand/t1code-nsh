@@ -4986,3 +4986,25 @@ PR checks 摘要（2026-12-14，P1-f）：
   → 仓库 server/target/release|debug（开发）。发布流程需要一个后置步骤把二进制放到
   ~/.local/bin 或随 .app/Contents/MacOS 一起分发，并在需要时写入 dataDir 副本；
   未安装时 Diagnostics 行会显示“server binary is missing”及构建命令。
+
+环境服务 sidecar：provider 进程 + MCP 注入（2026-12-14）：
+  slice 3：provider 进程归属迁到 Rust 服务（源码 apps/server/src/provider 的边界）。
+  server/src/provider.rs：按 key 管理子进程（Command + stdout/stderr 泵、80 行输出环、
+  listening 行解析 127.0.0.1:port、40s 就绪等待、提前退出带输出报错、stop/restart、
+  服务退出时 stop_all）；端点 POST /api/provider/start {key,argv,cwd?,env?,readinessMs}、
+  GET /api/provider/status?key、POST /api/provider/stop；cargo test 12 项（含 HTTP
+  start/status/stop 与失败 provider 的输出）。
+  NSH 侧：src/providerHost.ts（请求体/状态 URL/解析）；agent.ts 在环境服务 ready 时
+  用 sidecar 启动 opencode serve（argv 仍是现有 zsh 启动脚本：隔离数据目录、pid 文件、
+  OPENCODE_SERVER_PASSWORD），返回 baseUrl 后照旧走健康检查；本地无服务时保留原 spawn。
+  stopOpenCodeServer 同步停 sidecar provider。
+  MCP 注入：agent.ts 新增 providerMcpServers（App 启动时从本地环境的 Tools 设置
+  envSettings["local"].mcpServers 或 MCP_SERVERS_KEY 载入）、buildOpenCodeMcpConfig
+  （stdio → {type:"local",command:[cmd,...args],environment}，http → {type:"remote",
+  url,headers}；禁用的跳过，值被脱敏（valueRedacted）的服务器跳过），
+  providerConfigContent 把 preview client 的配置与 MCP 合并后写进
+  OPENCODE_CONFIG_CONTENT（preview 的 mcp 条目优先，避免被用户服务器覆盖）。
+  验证：真实服务端 curl 冒烟（env 透传 OPENCODE_CONFIG_CONTENT、listening 端口解析、
+  status 输出、stop、失败 provider 报错带 stderr）；TS 纯函数测试（MCP 映射/合并/脱敏/
+  请求形状）；nsh check 0。偏差：MCP 变更在 provider 下次启动时生效（原版也是启动时
+  组装配置）；打包仍未携带 sidecar 二进制。

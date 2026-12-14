@@ -7,7 +7,9 @@ import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
 import { appDataDir } from "./bots";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
-import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
+import { environmentServerReady } from "./server";
+import { startProviderOnServer, stopProviderOnServer } from "./providerHost";
+import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, McpServerConfig, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
   cancelReplayTurn,
@@ -37,6 +39,83 @@ import {
 // existing auth.json is copied over best-effort. Everything here degrades
 // to "unavailable" with a reason; App.tsx falls back to the demo reply so
 // the shell never hangs on a missing binary.
+
+/** The MCP servers the app wants the provider to see (Tools settings).
+ * Loaded by the app before the first turn; a change applies on the next
+ * provider start (source: the server assembles provider config at launch). */
+let providerMcpServers: Record<string, McpServerConfig> = {};
+
+export function setProviderMcpServers(
+  servers: Record<string, McpServerConfig> | null | undefined,
+): void {
+  providerMcpServers = servers ?? {};
+}
+
+/** Pure: NSH MCP settings to OpenCode's config "mcp" map. A server whose
+ * secrets are only stored redacted cannot be handed over and is skipped. */
+export function buildOpenCodeMcpConfig(
+  servers: Record<string, McpServerConfig>,
+): { mcp: Record<string, unknown> } {
+  const mcp: Record<string, unknown> = {};
+  for (const [name, config] of Object.entries(servers)) {
+    if (!config || config.enabled === false) continue;
+    if (config.transport.type === "stdio") {
+      if (!config.transport.command) continue;
+      const environment: Record<string, string> = {};
+      let complete = true;
+      for (const variable of config.transport.env) {
+        if (variable.valueRedacted) {
+          complete = false;
+          break;
+        }
+        environment[variable.name] = variable.value;
+      }
+      if (!complete) continue;
+      mcp[name] = {
+        type: "local",
+        command: [config.transport.command, ...config.transport.args],
+        environment,
+        enabled: true,
+      };
+    } else {
+      const headers: Record<string, string> = {};
+      for (const variable of config.transport.headers) {
+        if (variable.valueRedacted) continue;
+        headers[variable.name] = variable.value;
+      }
+      mcp[name] = {
+        type: "remote",
+        url: config.transport.url,
+        headers,
+        enabled: true,
+      };
+    }
+  }
+  return { mcp };
+}
+
+/** Pure: the OPENCODE_CONFIG_CONTENT for a serve start, with the preview
+ * config and the MCP servers merged (null when there is nothing to add). */
+export function providerConfigContent(previewContent: string | null): string | null {
+  const mcp = buildOpenCodeMcpConfig(providerMcpServers).mcp;
+  if (!Object.keys(mcp).length) return previewContent;
+  let base: Record<string, unknown> = {};
+  if (previewContent) {
+    try {
+      const parsed = JSON.parse(previewContent) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    } catch {}
+  }
+  // The preview client's own MCP entries (browser tools) stay: they win a
+  // name clash so a configured server cannot shadow them.
+  const existing =
+    base.mcp && typeof base.mcp === "object" && !Array.isArray(base.mcp)
+      ? (base.mcp as Record<string, unknown>)
+      : {};
+  return JSON.stringify({ ...base, mcp: { ...mcp, ...existing } });
+}
 
 export const OPENCODE_PORT = 14096;
 export const OPENCODE_BASE_URL = `http://127.0.0.1:${OPENCODE_PORT}`;
@@ -144,6 +223,8 @@ export type AgentAvailability =
   | { ok: false; reason: string };
 
 let serverChild: ReturnType<typeof spawn> | null = null;
+/** Whether the running provider is owned by the environment server. */
+let serverStartedViaSidecar = false;
 let availability: AgentAvailability | null = null;
 const sessionByThread = new Map<string, string>();
 const lastRulesKeyBySession = new Map<string, string>();
@@ -4076,8 +4157,9 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
     const previewContent = previewClient
       ? await previewOpenCodeConfigContent(previewClient)
       : null;
-    const previewExport = previewContent
-      ? `export OPENCODE_CONFIG_CONTENT=${q(previewContent)}; `
+    const configContent = providerConfigContent(previewContent);
+    const previewExport = configContent
+      ? `export OPENCODE_CONFIG_CONTENT=${q(configContent)}; `
       : "";
     const envExport =
       previewExport +
@@ -4088,7 +4170,6 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
       `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
       `echo $$ > ${q(pidFile)}; ` +
       `${envExport}; exec ${q(binary)} serve --hostname 127.0.0.1 --port 0 --print-logs`;
-    serverChild = spawn("/bin/zsh", ["-c", serveScript], { lines: true });
     // Capture serve output so a startup crash (e.g. an incompatible
     // opencode data DB) surfaces its own message instead of a bare
     // connect failure, and fail fast when the child exits.
@@ -4107,11 +4188,30 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
         }
       }
     };
-    serverChild.on("stdout", note);
-    serverChild.on("stderr", note);
-    serverChild.on("exit", (r) => {
-      exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
-    });
+    // The environment server owns the provider process when it runs (source:
+    // the server spawns the provider drivers); the app spawns it otherwise
+    // (headless, or a desktop without the server built).
+    serverStartedViaSidecar = false;
+    if (environmentServerReady()) {
+      const viaServer = await startProviderOnServer({
+        key: "opencode",
+        argv: ["/bin/zsh", "-c", serveScript],
+        readinessMs: 40000,
+      });
+      if (viaServer?.baseUrl) {
+        serveBaseUrl = viaServer.baseUrl;
+        servePortLocked = true;
+        serverStartedViaSidecar = true;
+      }
+    }
+    if (!serverStartedViaSidecar) {
+      serverChild = spawn("/bin/zsh", ["-c", serveScript], { lines: true });
+      serverChild.on("stdout", note);
+      serverChild.on("stderr", note);
+      serverChild.on("exit", (r) => {
+        exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
+      });
+    }
     let lastError = "health check timed out";
     const healthPath = isServerV2() ? "/api/provider" : "/global/health";
     // 30s budget before the port is known: a cold first boot (fresh
@@ -8670,6 +8770,10 @@ export function stopOpenCodeServer(): void {
     // already gone
   }
   serverChild = null;
+  if (serverStartedViaSidecar && environmentServerReady()) {
+    void stopProviderOnServer("opencode");
+  }
+  serverStartedViaSidecar = false;
 }
 
 /** A composer attachment ready to encode into a prompt. */
