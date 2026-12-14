@@ -4546,3 +4546,21 @@ P0 收尾三项（2026-12-14）：
   "Wake group"（全部唤醒），出处 sidebar/SidebarThreadGroup.tsx 的同名项。
   验证：新增 settings scope notice / worktree cleanup mode / thread group menu
   snooze 三个测试；nsh check 干净。
+
+Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
+  1) Diff 对比提交：workspace.ts 新增 listRecentCommits（git log --format=%H%x00%s，
+  远程同款）与 parseRecentCommits（NUL 分隔解析、sha 校验）、loadGitDiffSinceResult
+  （git diff <sha>，拒绝非 sha 参数）；右栏作用域菜单在 Latest turn 之后加 Commits
+  子菜单（Uncommitted 复位 + 最近 20 条 commit 的短 sha/标题，当前基准打勾），
+  选中后 App 以该提交为基准重读 diff、diffNote 显示 git diff <short>，刷新路径同样
+  走基准（出处 DiffPanel 的 scope 菜单与 commits 子菜单语义；Latest turn 仍无
+  checkpoint 数据，保持禁用）。
+  2) 文件树宽度拖拽：文件树左侧加 5px 拖拽手柄（col-resize、上下限 160–420），
+  宽度存组件状态（原版亦为会话内），树加 testID。
+  3) 侧边栏多选：新增 src/threadSelection.ts（原版 threadSelectionStore.ts 语义：
+  首次 Cmd 点击带上当前打开线程、再点取消、Shift 按 anchor 取区间、clear），
+  侧边栏行 onPress 读 e.modifiers：Cmd/Ctrl 切换、Shift 区间、普通点击清空并打开；
+  选中行加 ring。App 的行级动作（归档/删除/固定/落定/未读）经 runBulkAction 展开到
+  整个选择并在完成后清空（原版行菜单对 selectedThreadKeys 生效的等价实现）。
+  验证：新增 thread selection store / bulk selection / diff file tree 三个测试；
+  nsh check 干净。

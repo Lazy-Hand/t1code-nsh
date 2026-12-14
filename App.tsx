@@ -242,6 +242,7 @@ import {
 } from "./src/i18n";
 import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import { loadTerminalThreads, noteTerminalThread } from "./src/terminalSessions";
+import { bulkTargetsFor, clearBulkSelection } from "./src/threadSelection";
 import {
   applyAppearance,
   BUILT_IN_THEME_PALETTES,
@@ -258,6 +259,8 @@ import {
   countPatchLines,
   loadBranchDiffResult,
   loadGitDiffResult,
+  loadGitDiffSinceResult,
+  listRecentCommits,
   FULL_DIFF_MAX_CHARS,
   loadProjectFiles,
   loadFilePreview,
@@ -504,9 +507,20 @@ function App() {
     if (!Object.keys(rest).length) return;
     for (const envId of scopeEnvIds()) writeThreadDefaultsForEnv(envId, rest);
   };
+  /** A sidebar row action on a row inside the bulk selection applies to
+   * every selected thread, then clears the selection (original row menus
+   * acting on selectedThreadKeys). */
+  const runBulkAction = (threadId: string, act: (id: string) => void): boolean => {
+    const ids = bulkTargetsFor(threadId);
+    if (ids.length <= 1) return false;
+    for (const id of ids) act(id);
+    clearBulkSelection();
+    return true;
+  };
   const requestDeleteThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
     if (!thread) return;
+    if (runBulkAction(threadId, deleteThread)) return;
     if (!general().confirmThreadDelete) {
       deleteThread(threadId);
       return;
@@ -540,6 +554,7 @@ function App() {
   };
   const requestTogglePinThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
+    if (runBulkAction(threadId, (id) => togglePinThread(id))) return;
     if (thread?.pinned && general().confirmThreadUnpin) {
       threadConfirmTarget.set({ kind: "unpin", id: threadId });
       return;
@@ -548,6 +563,7 @@ function App() {
   };
   const requestArchiveThread = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
+    if (thread && runBulkAction(threadId, (id) => archiveThread(id))) return;
     if (!thread || !general().confirmThreadArchive) {
       archiveThread(threadId);
       return;
@@ -649,11 +665,19 @@ function App() {
     settingsOpen.set(true);
   };
   const setThreadSettled = (threadId: string, settled: boolean) => {
+    if (runBulkAction(threadId, (id) => setThreadSettledOne(id, settled))) return;
+    setThreadSettledOne(threadId, settled);
+  };
+  const setThreadSettledOne = (threadId: string, settled: boolean) => {
     threads.set(
       threads().map((t) => (t.id === threadId ? { ...t, settled } : t)),
     );
   };
   const setThreadUnread = (threadId: string, unread: boolean) => {
+    if (runBulkAction(threadId, (id) => setThreadUnreadOne(id, unread))) return;
+    setThreadUnreadOne(threadId, unread);
+  };
+  const setThreadUnreadOne = (threadId: string, unread: boolean) => {
     threads.set(
       threads().map((t) => (t.id === threadId ? { ...t, unread } : t)),
     );
@@ -811,13 +835,27 @@ function App() {
     const summary = await gitStatusSummary(lastRootDir).catch(() => null);
     gitStatus.set(summary);
     try {
-      const result = await loadGitDiffResult(lastRootDir, lastWorkspaceEnv);
+      const base = diffBase();
+      const result = base
+        ? await loadGitDiffSinceResult(lastRootDir, base, lastWorkspaceEnv)
+        : await loadGitDiffResult(lastRootDir, lastWorkspaceEnv);
       diffText.set(result.patch);
       diffTruncated.set(result.truncated);
       diffTotals.set({ additions: result.additions, deletions: result.deletions });
       branchDiffText.set(null);
-      diffNote.set(`git diff HEAD — ${selected().projectId}`);
+      diffNote.set(
+        base
+          ? "git diff " + base.slice(0, 7) + " — " + selected().projectId
+          : "git diff HEAD — " + selected().projectId,
+      );
+      void listRecentCommits(lastRootDir, lastWorkspaceEnv)
+        .then((commits) => commitOptions.set(commits))
+        .catch(() => commitOptions.set([]));
     } catch {}
+  };
+  const selectDiffBase = (sha: string | null) => {
+    diffBase.set(sha);
+    void refreshGit();
   };
   const loadBranchDiff = () => {
     if (branchDiffText() !== null || branchDiffLoading()) return;
@@ -2035,6 +2073,9 @@ function App() {
   };
   const filesNote = signal("Demo file tree (loading real files…)");
   const diffText = signal(demoPatch);
+  /** The commit the uncommitted diff is compared against (diff panel scope). */
+  const diffBase = signal<string | null>(null);
+  const commitOptions = signal<{ sha: string; subject: string }[]>([]);
   const diffNote = signal("Demo patch (loading git diff…)");
   const diffTruncated = signal(false);
   const diffTotals = signal(countPatchLines(demoPatch));
@@ -4544,6 +4585,9 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               onRequestBranchDiff={loadBranchDiff}
               onRefreshDiff={() => refreshGit()}
               onLoadFullDiff={loadFullDiff}
+              diffBase={diffBase()}
+              commitOptions={commitOptions()}
+              onSelectDiffBase={selectDiffBase}
               onDiffLayoutChange={(layout) => updateGeneral({ diffLayout: layout })}
               fileEditorLabel={preferredEditorDef()?.label ?? null}
               onOpenFileInEditor={(absPath) => {

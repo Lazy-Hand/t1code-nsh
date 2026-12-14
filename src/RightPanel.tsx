@@ -1,6 +1,6 @@
-import { Clipboard, colorScheme, effect, Image, Scroll, signal, Storage, Text, View } from "nsh";
+import { Clipboard, colorScheme, effect, Image, Scroll, signal, Storage, Text, token, View } from "nsh";
 import { BrowserPanel } from "./BrowserPanel";
-import { Button, DiffView, Input, Menu, MenuItem, MenuSeparator, Switch, type DiffFile, type DiffViewRef } from "nsh/base";
+import { Button, DiffView, Input, Menu, MenuItem, MenuSeparator, Submenu, Switch, type DiffFile, type DiffViewRef } from "nsh/base";
 import {
   describeSchedule,
   EDITOR_DEFINITIONS,
@@ -944,6 +944,12 @@ export function RightColumn(props: {
   diffIgnoreWhitespace?: boolean;
   diffExpandAll?: boolean;
   diffTruncated?: boolean;
+  /** Commit the diff is compared against (the scope menu's Commits row). */
+  diffBase?: string | null;
+  /** Commits offered in the scope menu, newest first. */
+  commitOptions?: { sha: string; subject: string }[];
+  /** Compare against this commit (null: the working tree against HEAD). */
+  onSelectDiffBase?: (sha: string | null) => void;
   /** Re-read the patch past the preview cap (the notice's button). */
   onLoadFullDiff?: () => void;
   diffTotals?: { additions: number; deletions: number };
@@ -981,6 +987,10 @@ export function RightColumn(props: {
   const wsOverride = signal<boolean | null>(null);
   const hideTestFiles = signal(false);
   const fileTreeOpen = signal(false);
+  /** File tree width in points (original tree resize handle; 208 by default). */
+  const treeWidth = signal(208);
+  let treeDrag: { startX: number; startW: number } | null = null;
+  const clampTreeWidth = (value: number) => Math.min(420, Math.max(160, Math.round(value)));
   const diffRef = signal<DiffViewRef | null>(null);
   const collapsedPaths = signal<string[]>([]);
   const selectedFilePath = signal<string | null>(null);
@@ -1095,7 +1105,12 @@ export function RightColumn(props: {
     if (diffScope() === "branch") return props.branchDiffTotals ?? diffStats(activePatch());
     return props.diffTotals ?? diffStats(props.diffText);
   };
-  const scopeLabel = () => (diffScope() === "branch" ? t("Changes") : t("Uncommitted"));
+  const scopeLabel = () =>
+    diffScope() === "branch"
+      ? t("Changes")
+      : props.diffBase
+        ? t("Since %{sha}", { sha: props.diffBase.slice(0, 7) })
+        : t("Uncommitted");
   const parsedEntries = () => parsePatchFiles(activePatch());
   const testFileCount = () => parsedEntries().filter((e) => isTestChangedFile(e.path)).length;
   const shownFilter = () =>
@@ -1432,6 +1447,44 @@ export function RightColumn(props: {
               >
                 <Text class="flex-1">{t("Latest turn")}</Text>
               </MenuItem>
+              {props.onSelectDiffBase ? (
+                <Submenu
+                  trigger={
+                    <View class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent justify-between">
+                      <Text class="flex-1">{t("Commits")}</Text>
+                      <Icon name="chevron-right" size={13} />
+                    </View>
+                  }
+                  back={
+                    <View class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground">
+                      <Icon name="undo-2" size={13} />
+                      <Text>{t("Back")}</Text>
+                    </View>
+                  }
+                >
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                    onSelect={() => props.onSelectDiffBase?.(null)}
+                  >
+                    <Text class="flex-1">{t("Uncommitted")}</Text>
+                    {props.diffBase ? null : <Icon name="check" size={14} />}
+                  </MenuItem>
+                  {(props.commitOptions ?? []).map((commit) => (
+                    <MenuItem
+                      class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                      onSelect={() => props.onSelectDiffBase?.(commit.sha)}
+                    >
+                      <Text class="text-xs tabular-nums" style={{ color: token("muted-foreground") }}>
+                        {commit.sha.slice(0, 7)}
+                      </Text>
+                      <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                        {commit.subject}
+                      </Text>
+                      {props.diffBase === commit.sha ? <Icon name="check" size={14} /> : null}
+                    </MenuItem>
+                  ))}
+                </Submenu>
+              ) : null}
             </Menu>
             <Text class="flex-1 min-w-0 truncate text-[11px] text-muted-foreground">
               {props.diffNote}
@@ -1649,7 +1702,29 @@ export function RightColumn(props: {
               )}
             </View>
             {fileTreeOpen() && shownEntries().length > 0 ? (
-              <View class="w-52 shrink-0 border-l border-border/60 min-h-0 flex-col">
+              <View
+                class="w-[5px] shrink-0 bg-transparent hover:bg-accent/60"
+                style={{ cursor: "col-resize" }}
+                accessibilityLabel={t("Resize file tree")}
+                onStartShouldSetResponder={() => true}
+                onResponderGrant={(e) => {
+                  treeDrag = { startX: e.pageX, startW: treeWidth() };
+                }}
+                onResponderMove={(e) => {
+                  if (!treeDrag) return;
+                  treeWidth.set(clampTreeWidth(treeDrag.startW - (e.pageX - treeDrag.startX)));
+                }}
+                onResponderRelease={() => {
+                  treeDrag = null;
+                }}
+              />
+            ) : null}
+            {fileTreeOpen() && shownEntries().length > 0 ? (
+              <View
+                testID="diff-file-tree"
+                style={{ width: treeWidth() }}
+                class="shrink-0 min-h-0 flex-col"
+              >
                 <View class="flex-row items-center gap-1 px-2 h-10 border-b border-border/60">
                   <Text class="px-1 text-xs font-medium text-foreground">{t("Files")}</Text>
                   <Text class="ml-auto text-xs tabular-nums text-muted-foreground">

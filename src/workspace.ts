@@ -372,6 +372,68 @@ export async function loadGitDiffResult(
   return finishDiffResult(await appendUntrackedLocal(cwd, body), maxChars);
 }
 
+/** A commit the diff can be compared against (panel Commits scope). */
+export interface GitCommitRef {
+  sha: string;
+  subject: string;
+}
+
+const COMMIT_SHA = /^[0-9a-fA-F]{4,40}$/;
+
+/** Recent commits, newest first, for the scope menu. */
+export async function listRecentCommits(
+  cwd: string,
+  env?: EnvironmentRecord,
+  limit = 20,
+): Promise<GitCommitRef[]> {
+  const count = Math.max(1, Math.min(100, Math.floor(limit)));
+  if (env) {
+    const r = await runRemote(
+      env,
+      'git -C "$p" log --format=%H%x00%s -n ' + String(count) + ' 2>/dev/null | cat',
+    );
+    return parseRecentCommits(r.stdout);
+  }
+  const res = await run(
+    "git",
+    ["log", "--format=%H" + String.fromCharCode(0) + "%s", "-n", String(count)],
+    { cwd, timeoutMs: 10000 },
+  ).catch(() => ({ stdout: "" }));
+  return parseRecentCommits(res.stdout);
+}
+
+/** Pure: parse NUL-separated sha + subject lines. */
+export function parseRecentCommits(text: string): GitCommitRef[] {
+  const out: GitCommitRef[] = [];
+  for (const line of text.split(String.fromCharCode(10))) {
+    const parts = line.split(String.fromCharCode(0));
+    const sha = (parts[0] ?? "").trim();
+    if (!COMMIT_SHA.test(sha)) continue;
+    out.push({ sha, subject: parts.slice(1).join(String.fromCharCode(0)).trim() });
+  }
+  return out;
+}
+
+/** Diff of the working tree and HEAD against one commit. */
+export async function loadGitDiffSinceResult(
+  cwd: string,
+  base: string,
+  env?: EnvironmentRecord,
+): Promise<DiffLoadResult> {
+  if (!COMMIT_SHA.test(base)) throw new Error("invalid commit");
+  if (env) {
+    const r = await runRemote(
+      env,
+      'git -C "$p" diff ' + shellQuote(base) + ' 2>/dev/null | cat',
+    );
+    if (r.code !== 0 && !r.stdout.trim()) throw remoteError(r.stderr, r.code, "git diff failed");
+    return finishDiffResult(r.stdout);
+  }
+  const { stdout, stderr } = await run("git", ["diff", base], { cwd, timeoutMs: 15000 });
+  if (!stdout.trim() && stderr.trim()) throw new Error(stderr.trim().slice(0, 300));
+  return finishDiffResult(stdout);
+}
+
 /** Branch-range diff result (original Changes scope). */
 export async function loadBranchDiffResult(
   cwd: string,

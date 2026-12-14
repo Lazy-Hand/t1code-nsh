@@ -12,6 +12,12 @@ import { canSnoozeThread, isThreadSnoozed, machineName, orderThreadsForJump, res
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
 import { terminalThreads } from "./terminalSessions";
+import {
+  clearBulkSelection,
+  isBulkSelected,
+  rangeBulkSelection,
+  toggleBulkSelection,
+} from "./threadSelection";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { isUsageLimitError, projectIconColorHex, projectMonogramStyle, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
@@ -833,9 +839,26 @@ export function Sidebar(props: {
               ? "bg-sidebar-row-active border-sidebar-border/70"
               : "bg-sidebar-row-active border-transparent"
             : "border-transparent hover:bg-sidebar-row-hover"
-        }`}
+        }` + (isBulkSelected(thread.id) ? " ring-1 ring-primary/50" : "")}
         style={{ position: "relative" }}
-        onPress={() => props.onSelect(thread.id)}
+        onPress={(e) => {
+          // Cmd-click toggles the row in the selection, Shift-click takes the
+          // range from the anchor; a plain click opens it and clears.
+          if (e.modifiers.platform || e.modifiers.control) {
+            toggleBulkSelection(thread.id, props.selectedId);
+            return;
+          }
+          if (e.modifiers.shift) {
+            rangeBulkSelection(
+              thread.id,
+              orderThreadsForJump(props.threads, Date.now()).map((x) => x.id),
+              props.selectedId,
+            );
+            return;
+          }
+          clearBulkSelection();
+          props.onSelect(thread.id);
+        }}
       >
         <SidebarRowLines
           thread={thread}

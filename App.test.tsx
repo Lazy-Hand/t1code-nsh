@@ -2235,6 +2235,60 @@ test("threads page: original section order, defaults and per-row resets", async 
   );
 });
 
+test("thread selection store: toggle takes the open thread, range, clear", async () => {
+  const Sel = await import("./src/threadSelection");
+  Sel.clearBulkSelection();
+  // The first Cmd-click takes the open thread along.
+  Sel.toggleBulkSelection("b", "a");
+  expect([...Sel.bulkSelectedIds()].sort()).toEqual(["a", "b"]);
+  Sel.toggleBulkSelection("b", "a");
+  expect([...Sel.bulkSelectedIds()]).toEqual(["a"]);
+  Sel.clearBulkSelection();
+  // Shift-click takes the range between anchor and target.
+  Sel.toggleBulkSelection("b", "a");
+  Sel.rangeBulkSelection("d", ["a", "b", "c", "d"], "a");
+  expect([...Sel.bulkSelectedIds()].sort()).toEqual(["a", "b", "c", "d"]);
+  Sel.clearBulkSelection();
+  expect([...Sel.bulkSelectedIds()]).toEqual([]);
+});
+
+test("diff file tree: the resize handle changes its width", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("Toggle right panel");
+  await app.press("Diff");
+  await app.waitUntil(() => app.texts().includes("Uncommitted"));
+  await new Promise((r) => setTimeout(r, 400));
+  await app.press("label:Show file tree");
+  await app.waitUntil(() => (app.layout("id:diff-file-tree")?.width ?? 0) > 0);
+  const before = app.layout("id:diff-file-tree")?.width ?? 0;
+  await app.drag("label:Resize file tree", { x: -60, y: 0 }, { hold: 200 });
+  await app.waitUntil(
+    () => (app.layout("id:diff-file-tree")?.width ?? 0) > before + 20,
+  );
+});
+
+test("bulk selection: a row action applies to every selected thread", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  const stored = (id: string) =>
+    (JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? []).find(
+      (t: { id: string }) => t.id === id,
+    );
+  await app.waitUntil(() => app.texts().includes("Fix sidebar thread grouping"));
+  const row = "id:sidebar-thread-t-fix-sidebar";
+  await app.keyboard.down("mod");
+  await app.press(row);
+  await app.keyboard.up("mod");
+  await app.wait(200);
+  // Cmd-click does not open the thread: the first one stays selected.
+  expect(app.texts().includes("Rewrite t1-code desktop in nsh")).toBe(true);
+  await app.rightClick(row);
+  await app.waitUntil(() => app.texts().includes("Archive thread"));
+  await app.press("Archive thread");
+  await app.waitUntil(() => stored("t-fix-sidebar")?.archived === true);
+  // The open thread came with the first Cmd-click, so it archived too.
+  await app.waitUntil(() => stored("t-desktop-rewrite")?.archived === true);
+});
+
 test("thread group menu: snooze group applies a preset to every member", async () => {
   const A = await import("./src/agent");
   const firstPreset = A.resolveSnoozePresets(undefined, Date.now())[0]!;

@@ -6728,3 +6728,12 @@ _version: 2
 "Wake group":
   en: "Wake group"
   zh: "唤醒分组"
+"Since %{sha}":
+  en: "Since %{sha}"
+  zh: "自 %{sha} 起"
+"Commits":
+  en: "Commits"
+  zh: "提交"
+"Resize file tree":
+  en: "Resize file tree"
+  zh: "调整文件树宽度"
