@@ -1389,7 +1389,7 @@ test("composer @file mention inserts workspace path", async () => {
 test("terminal drawer drag resizes, panes split and close", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle terminal drawer");
-  await app.waitFor("label:Terminal 1");
+  await app.waitUntil(() => app.layout("id:terminal-pane >> nth=0") !== null);
   const beforeH = app.layout("id:terminal-drawer")?.height ?? 0;
   expect(beforeH).toBeGreaterThan(200);
   await app.drag("id:terminal-drawer >> label:Resize panel", { y: -120 });
@@ -1398,12 +1398,12 @@ test("terminal drawer drag resizes, panes split and close", async () => {
   );
   const fullW = app.layout("id:terminal-pane >> nth=0")?.width ?? 0;
   expect(fullW).toBeGreaterThan(600);
-  await app.press("New Terminal");
+  await app.press("Split Terminal Horizontally");
   await app.waitUntil(
     () =>
       (app.layout("id:terminal-pane >> nth=0")?.width ?? 9999) < fullW * 0.75,
   );
-  await app.press("Close Terminal");
+  await app.press("label:Close Terminal 2");
   // Drawer pane close asks first (confirmTerminalClose, default on).
   await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
   await app.press("Close terminal");
@@ -2501,15 +2501,17 @@ test("terminal groups: the drawer switches and closes groups", async () => {
     return first?.groups ?? [];
   };
   await app.press("label:Toggle terminal drawer");
-  await app.waitUntil(() => app.texts().includes("Terminal 1"));
-  await app.press("label:New terminal group");
+  await app.waitUntil(() => app.layout("id:terminal-pane >> nth=0") !== null);
+  // A new terminal is a new group; the sidebar then lists both groups.
+  await app.press("label:New Terminal");
   await app.waitUntil(() => grouped().length === 2);
   await app.waitUntil(() => app.texts().includes("Terminal 2"));
   // The new group holds the new terminal; the first group still has Terminal 1.
   expect(grouped()[1]?.ids).toEqual(["term-2"]);
-  await app.press("label:Terminal group 1");
+  await app.press("label:Single 1");
   await app.waitUntil(() => app.texts().includes("Terminal 1"));
-  await app.press("label:Close terminal group");
+  // Closing a group's only terminal removes the group.
+  await app.press("label:Close Terminal");
   await app.waitUntil(() => app.texts().some((x) => x.includes("Close terminal")));
   await app.press("Close terminal");
   await app.waitUntil(() => grouped().length === 1);
@@ -2826,7 +2828,7 @@ test("usage page shows its skeleton while the scan runs", async () => {
 test("terminal shortcuts act while the drawer has the focus", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Toggle terminal drawer");
-  await app.waitUntil(() => app.texts().includes("Terminal 1"));
+  await app.waitUntil(() => app.layout("id:terminal-pane >> nth=0") !== null);
   // Focus the terminal, then the terminal-scoped shortcuts split and close.
   await app.press("id:terminal-pane >> nth=0");
   await app.wait(200);
@@ -5906,18 +5908,24 @@ test("terminal labels, pane ids and session keys follow the original", async () 
 test("terminal drawer tabs: labels, add, close, persisted pane state", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle terminal drawer");
-  await app.waitUntil(() => app.texts().includes("Terminal 1"), { timeout: 15000 });
-  expect(app.count("label:Close Terminal 1") + app.count("label:Close Terminal 1 (x)")).toBeGreaterThanOrEqual(0);
-  await app.press("New Terminal");
+  await app.waitUntil(() => app.layout("id:terminal-pane >> nth=0") !== null, {
+    timeout: 15000,
+  });
+  // One terminal fills the drawer; splitting reveals the terminal sidebar.
+  await app.press("Split Terminal Horizontally");
   await app.waitUntil(() => app.texts().includes("Terminal 2"));
+  expect(app.texts().includes("Terminal 1")).toBe(true);
+  await app.press("text:Terminal 2");
   await app.waitUntil(() =>
-    (app.storage()["t1code-nsh.terminal-panes.v1"] ?? "").includes("term-2"),
+    (app.storage()["t1code-nsh.terminal-panes.v1"] ?? "").includes('"active":"term-2"'),
   );
   await app.press("label:Close Terminal 2");
   await app.waitUntil(() => app.texts().some((x) => x.includes('Close terminal "Terminal"?')));
   await app.press("Close terminal");
-  await app.waitUntil(() => !app.texts().includes("Terminal 2"));
-  expect(app.texts().includes("Terminal 1")).toBe(true);
+  await app.waitUntil(() => !(app.storage()["t1code-nsh.terminal-panes.v1"] ?? "").includes("term-2"));
+  // A single terminal again: the drawer's sidebar list is gone (the pane keeps
+  // its own accessibility label).
+  await app.waitUntil(() => app.layout("text:Terminal 1") === null);
 });
 
 test("browser URL normalization and lsof server parsing follow the original", async () => {

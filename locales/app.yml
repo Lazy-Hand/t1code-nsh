@@ -7190,3 +7190,12 @@ _version: 2
 "Restart":
   en: "Restart"
   zh: "重启"
+"Single":
+  en: "Single"
+  zh: "单终端"
+"Side by side":
+  en: "Side by side"
+  zh: "并排"
+"What should we build in %{project}?":
+  en: "What should we build in %{project}?"
+  zh: "要在 %{project} 中构建什么？"

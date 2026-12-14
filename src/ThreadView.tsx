@@ -521,6 +521,8 @@ export function ThreadView(props: {
     sizes?: number[];
   };
   const terminalGroupsByThread = signal<Record<string, TerminalGroupsRecord>>({});
+  // A split before the persisted state finishes loading must not be overwritten.
+  let terminalStateEdited = false;
   /** Foreground process name per pane (broker title lines). */
   const terminalTitleByPane = signal<Record<string, string>>({});
   const groupsOf = (tid: string): TerminalGroupsRecord =>
@@ -546,6 +548,7 @@ export function ThreadView(props: {
     groupsOf(tid).groups.flatMap((group) => group.ids);
   const newPaneId = (tid: string) => nextTerminalId(allPaneIds(tid));
   const persistTerminalGroups = (next: Record<string, TerminalGroupsRecord>) => {
+    terminalStateEdited = true;
     terminalGroupsByThread.set(next);
     void Storage.setItem("t1code-nsh.terminal-panes.v1", JSON.stringify(next)).catch(() => {});
   };
@@ -655,6 +658,16 @@ export function ThreadView(props: {
       const cur = paneStateOf(tid);
       void killTerminalSession(drawerTerminalSessionKey(tid, paneId));
       if (cur.ids.length <= 1) {
+        // Closing a group's only terminal removes the group (the source
+        // derives groups from their terminals); the last group keeps one.
+        const state = groupsOf(tid);
+        if (state.groups.length > 1) {
+          const index = activeGroupIndex(tid);
+          const groups = state.groups.filter((_group, at) => at !== index);
+          const activeGroup = Math.min(groups.length - 1, Math.max(0, index - 1));
+          setGroupsOf(tid, { groups, activeGroup });
+          return;
+        }
         const id = nextTerminalId(allPaneIds(tid));
         setPaneState(tid, { ...cur, ids: [id], active: id });
         return;
@@ -670,6 +683,31 @@ export function ThreadView(props: {
     }
   };
   const closeActivePane = () => closePane(paneStateOf(props.thread.id).active);
+  /** The source's drawer lists all groups in a right sidebar when there is
+   * more than one terminal (ThreadTerminalDrawer hasTerminalSidebar). */
+  const hasTerminalSidebar = () => allPaneIds(props.thread.id).length > 1;
+  const showGroupHeaders = () => {
+    const state = groupsOf(props.thread.id);
+    return state.groups.length > 1 || state.groups.some((group) => group.ids.length > 1);
+  };
+  const terminalGroupLabel = (index: number) => {
+    const group = groupsOf(props.thread.id).groups[index];
+    if (!group || group.ids.length <= 1) return t("Single");
+    return group.orientation === "column" ? t("Stacked") : t("Side by side");
+  };
+  const activatePaneInGroup = (groupIndex: number, paneId: string) => {
+    const tid = props.thread.id;
+    const state = groupsOf(tid);
+    const group = state.groups[groupIndex];
+    if (!group) return;
+    setGroupsOf(tid, {
+      ...state,
+      groups: state.groups.map((candidate, at) =>
+        at === groupIndex ? { ...candidate, active: paneId } : candidate,
+      ),
+      activeGroup: groupIndex,
+    });
+  };
   // Drawer height: original default 280, min 180, max 75% of the
   // window (further capped so header+composer keep room).
   const drawerHeight = signal(280);
@@ -687,7 +725,7 @@ export function ThreadView(props: {
         if (Number.isFinite(n)) drawerHeight.set(clampDrawer(n));
         const rawPanes = await Storage.getItem("t1code-nsh.terminal-panes.v1");
         const parsedGroups = parseTerminalGroups(rawPanes);
-        if (Object.keys(parsedGroups).length > 0) {
+        if (!terminalStateEdited && Object.keys(parsedGroups).length > 0) {
           terminalGroupsByThread.set(parsedGroups);
         }
       } catch {}
@@ -2205,10 +2243,11 @@ export function ThreadView(props: {
         <View class="flex-1 items-center justify-center px-6">
           <View class="w-full gap-5" style={{ maxWidth: props.chatMaxWidth }}>
             <View class="items-center gap-2">
-              <Text class="text-[28px] font-medium text-foreground">
-                {t("What should we build?")}
+              <Text class="text-[28px] font-medium text-foreground text-center">
+                {t("What should we build in %{project}?", {
+                  project: props.project.name,
+                })}
               </Text>
-              <Text class="text-base text-foreground">{props.project.name}</Text>
               <Text class="text-sm text-muted-foreground">
                 {t("or start without a project")}
               </Text>
@@ -2825,77 +2864,7 @@ export function ThreadView(props: {
               dragState = null;
             }}
           />
-                    <View class="flex-row items-center gap-1 px-2 pt-1.5">
-            {groupsOf(props.thread.id).groups.map((_group, gi) => (
-              <Button
-                class={
-                  "h-6 min-w-6 px-1.5 items-center justify-center rounded-md border " +
-                  (gi === activeGroupIndex(props.thread.id)
-                    ? "border-border bg-accent"
-                    : "border-transparent hover:bg-accent")
-                }
-                accessibilityLabel={t("Terminal group %{number}", {
-                  number: String(gi + 1),
-                })}
-                onPress={() => activateGroup(props.thread.id, gi)}
-              >
-                <Text class="text-xs text-foreground">{String(gi + 1)}</Text>
-              </Button>
-            ))}
-            <Button
-              class="size-6 items-center justify-center rounded-md hover:bg-accent"
-              accessibilityLabel={t("New terminal group")}
-              disabled={groupsOf(props.thread.id).groups.length >= 4}
-              onPress={() => addGroup()}
-            >
-              <Icon name="plus" size={11} />
-            </Button>
-            {groupsOf(props.thread.id).groups.length > 1 ? (
-              <Button
-                class="size-6 items-center justify-center rounded-md hover:bg-accent"
-                accessibilityLabel={t("Close terminal group")}
-                onPress={() => closeGroup(activeGroupIndex(props.thread.id))}
-              >
-                <Icon name="x" size={11} />
-              </Button>
-            ) : null}
-          </View>
-                    <View class="flex-row items-center gap-1 px-2 pt-1.5 pb-1">
-            {paneStateOf(props.thread.id).ids.map((id) => {
-              const label = terminalTabLabel(
-                terminalTitleByPane()[id],
-                getTerminalLabel(id),
-              );
-              const isActiveTab = paneStateOf(props.thread.id).active === id;
-              return (
-                <View
-                  class={
-                    "flex-row items-center gap-0.5 rounded-md h-6 " +
-                    (isActiveTab ? "bg-accent" : "hover:bg-accent")
-                  }
-                >
-                  <Button
-                    class="flex-row items-center px-2 h-6"
-                    accessibilityLabel={label}
-                    onPress={() => {
-                      const tid2 = props.thread.id;
-                      const cur2 = paneStateOf(tid2);
-                      if (cur2.active !== id) setPaneState(tid2, { ...cur2, active: id });
-                    }}
-                  >
-                    <Text class="text-xs text-foreground">{label}</Text>
-                  </Button>
-                  <Button
-                    class="size-5 items-center justify-center rounded hover:bg-accent shrink-0"
-                    accessibilityLabel={t("Close %{terminal}", { terminal: label })}
-                    onPress={() => closePane(id)}
-                  >
-                    <Icon name="x" size={11} />
-                  </Button>
-                </View>
-              );
-            })}
-          </View>
+          <View class="flex-1 min-h-0 flex-row">
 <View
             class={`flex-1 min-h-0 ${
               paneStateOf(props.thread.id).orientation === "column"
@@ -2995,6 +2964,126 @@ export function ThreadView(props: {
               </View>,
             ])}
           </View>
+            {hasTerminalSidebar() ? (
+              <View class="w-36 border-l border-border/70 bg-muted/10 flex-col">
+                <View class="h-[22px] flex-row items-center justify-end border-b border-border/70">
+                  <Button
+                    class="h-full px-1 items-center justify-center hover:bg-accent/70"
+                    accessibilityLabel={t("Split Terminal Horizontally")}
+                    onPress={() => addPane("row")}
+                  >
+                    <Icon name="square-split-horizontal" size={12} />
+                  </Button>
+                  <View class="w-px h-full bg-border/70" />
+                  <Button
+                    class="h-full px-1 items-center justify-center hover:bg-accent/70"
+                    accessibilityLabel={t("Split Terminal Vertically")}
+                    onPress={() => addPane("column")}
+                  >
+                    <Icon name="square-split-vertical" size={12} />
+                  </Button>
+                  <View class="w-px h-full bg-border/70" />
+                  <Button
+                    class="h-full px-1 items-center justify-center hover:bg-accent/70"
+                    accessibilityLabel={t("New Terminal")}
+                    onPress={() => addGroup()}
+                  >
+                    <Icon name="plus" size={12} />
+                  </Button>
+                  <View class="w-px h-full bg-border/70" />
+                  <Button
+                    class="h-full px-1 items-center justify-center hover:bg-accent/70"
+                    accessibilityLabel={t("Close Terminal")}
+                    onPress={closeActivePane}
+                  >
+                    <Icon name="trash-2" size={12} />
+                  </Button>
+                </View>
+                <Scroll class="flex-1">
+                  <View class="px-1 py-1 gap-0.5">
+                    {groupsOf(props.thread.id).groups.map((group, gi) => (
+                      <View class="gap-0.5 pb-0.5">
+                        {showGroupHeaders() ? (
+                          <Button
+                            class={
+                              "h-[22px] flex-row items-center gap-1 rounded px-1.5 " +
+                              (gi === activeGroupIndex(props.thread.id)
+                                ? "bg-accent/50"
+                                : "hover:bg-accent/40")
+                            }
+                            accessibilityLabel={terminalGroupLabel(gi) + " " + String(gi + 1)}
+                            onPress={() => activateGroup(props.thread.id, gi)}
+                          >
+                            <Icon
+                              name={
+                                group.orientation === "column"
+                                  ? "square-split-vertical"
+                                  : group.ids.length > 1
+                                    ? "square-split-horizontal"
+                                    : "square"
+                              }
+                              size={12}
+                            />
+                            <Text
+                              class="flex-1 text-[11px] text-foreground"
+                              style={{ numberOfLines: 1 }}
+                            >
+                              {terminalGroupLabel(gi)}
+                            </Text>
+                            <Text class="text-[10px] text-muted-foreground">
+                              {String(group.ids.length)}
+                            </Text>
+                          </Button>
+                        ) : null}
+                        {group.ids.map((id) => {
+                          const active =
+                            gi === activeGroupIndex(props.thread.id) &&
+                            paneStateOf(props.thread.id).active === id;
+                          const label = terminalTabLabel(
+                            terminalTitleByPane()[id],
+                            getTerminalLabel(id),
+                          );
+                          return (
+                            <View
+                              class={
+                                "h-6 flex-row items-center gap-0.5 rounded-md pl-1.5 " +
+                                (active ? "bg-accent" : "hover:bg-accent/60")
+                              }
+                            >
+                              <Button
+                                class="size-4 items-center justify-center rounded hover:bg-accent"
+                                accessibilityLabel={t("Close %{terminal}", { terminal: label })}
+                                onPress={() => {
+                                  activatePaneInGroup(gi, id);
+                                  closePane(id);
+                                }}
+                              >
+                                <Icon name="x" size={10} />
+                              </Button>
+                              <Button
+                                class="flex-1 h-6 flex-row items-center gap-1"
+                                accessibilityLabel={label}
+                                onPress={() => activatePaneInGroup(gi, id)}
+                              >
+                                <Icon name="terminal-square" size={12} />
+                                <Text
+                                  class="flex-1 text-xs text-foreground"
+                                  style={{ numberOfLines: 1 }}
+                                >
+                                  {label}
+                                </Text>
+                              </Button>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ))}
+                  </View>
+                </Scroll>
+              </View>
+            ) : null}
+          </View>
+          {!hasTerminalSidebar() ? (
           <View
             style={{ position: "absolute", top: 12, right: 8, zIndex: 20 }}
             class="flex-row items-center rounded-md border border-border/80 bg-background shadow-xs overflow-hidden"
@@ -3018,9 +3107,7 @@ export function ThreadView(props: {
             <Button
               class="size-7 items-center justify-center hover:bg-accent"
               accessibilityLabel={t("New Terminal")}
-              onPress={() =>
-                addPane(paneStateOf(props.thread.id).orientation)
-              }
+              onPress={() => addGroup()}
             >
               <Icon name="plus" size={14} />
             </Button>
@@ -3033,6 +3120,7 @@ export function ThreadView(props: {
               <Icon name="trash-2" size={14} />
             </Button>
           </View>
+          ) : null}
         </View>
       ) : null}
       {expandedPreview() ? (

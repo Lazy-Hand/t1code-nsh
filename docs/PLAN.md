@@ -5033,3 +5033,16 @@ PR checks 摘要（2026-12-14，P1-f）：
   单测：分桶下取整、Codex 累计→差分、Claude/Pi/OpenCode 三源（含时间窗外 DB 行过滤）。
   偏差：时区分桶用 chrono Local（DST 边界与 python time.localtime 可能差一小时）；
   LiteLLM 定价仍在客户端；远程环境扫描尚未走 sidecar。
+
+对齐源码截图：终端抽屉侧栏 + 新会话标题（2026-12-14）：
+  对照原版 ThreadTerminalDrawer：有 2 个以上终端时，右侧出现 144px 终端侧栏
+  （顶部拆分/新建/关闭按钮 + 分组列表），而不是 NSH 之前的顶部标签页条与数字分组
+  chip；单终端时只有右上浮动工具栏。本轮重写抽屉结构：hasTerminalSidebar
+  （跨组终端数 > 1）、showGroupHeaders（多组或任一组多 pane）、分组头（图标 +
+  单终端/堆叠/并排 + 数量，点击切换组）、终端行（图标 + 进程名标签 + 关闭，点击切换
+  pane 并激活所属组）、浮动工具栏仅在单终端时显示；关闭组内最后一个终端会移除该组
+  （多组时），最后一组保留一个新终端；持久化加载不再覆盖加载前的手动分屏。
+  新会话标题对齐 DraftHeroProjectHeading：标题改为 "What should we build in {project}?"
+  单句（项目名内联），下方仍是 "or start without a project"。
+  验证：终端相关 13 个测试全部通过（含改写后的抽屉标签/分组/拖拽/快捷键用例），
+  nsh check 0；布局与原版截图一致（侧栏 + 单终端浮动工具栏）。
