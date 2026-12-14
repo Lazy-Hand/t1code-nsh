@@ -6737,3 +6737,54 @@ _version: 2
 "Resize file tree":
   en: "Resize file tree"
   zh: "调整文件树宽度"
+"That shortcut belongs to the system.":
+  en: "That shortcut belongs to the system."
+  zh: "该快捷键由系统占用。"
+"Change shortcut for %{name}":
+  en: "Change shortcut for %{name}"
+  zh: "更改 %{name} 的快捷键"
+"Reset shortcut for %{name}":
+  en: "Reset shortcut for %{name}"
+  zh: "恢复 %{name} 的默认快捷键"
+"Shortcuts are stored on this device. Recorded keys replace the defaults.":
+  en: "Shortcuts are stored on this device. Recorded keys replace the defaults."
+  zh: "快捷键保存在本设备。录制的新按键会替代默认值。"
+"Restore all shortcuts":
+  en: "Restore all shortcuts"
+  zh: "恢复全部快捷键"
+"Restore all":
+  en: "Restore all"
+  zh: "全部恢复"
+"Press the new shortcut":
+  en: "Press the new shortcut"
+  zh: "按下新的快捷键"
+"Escape cancels. Command-Q and the other system shortcuts cannot be used.":
+  en: "Escape cancels. Command-Q and the other system shortcuts cannot be used."
+  zh: "Esc 取消。Command-Q 等系统快捷键不可使用。"
+"Record shortcut":
+  en: "Record shortcut"
+  zh: "录制快捷键"
+"Press keys…":
+  en: "Press keys…"
+  zh: "请按键…"
+"Change":
+  en: "Change"
+  zh: "更改"
+"Choose the new shortcut":
+  en: "Choose the new shortcut"
+  zh: "选择新的快捷键"
+"Command-Q and the other system shortcuts cannot be used.":
+  en: "Command-Q and the other system shortcuts cannot be used."
+  zh: "Command-Q 等系统快捷键不可使用。"
+"Option":
+  en: "Option"
+  zh: "Option"
+"Shift":
+  en: "Shift"
+  zh: "Shift"
+"Key":
+  en: "Key"
+  zh: "按键"
+"Save shortcut":
+  en: "Save shortcut"
+  zh: "保存快捷键"

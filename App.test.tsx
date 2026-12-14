@@ -2252,6 +2252,70 @@ test("thread selection store: toggle takes the open thread, range, clear", async
   expect([...Sel.bulkSelectedIds()]).toEqual([]);
 });
 
+test("keybinding overrides: parse, keystroke composition, reserved keys", async () => {
+  const K = await import("./src/keybindings");
+  expect(K.parseKeybindingOverrides(null)).toEqual({});
+  expect(K.parseKeybindingOverrides("not json")).toEqual({});
+  expect(
+    K.parseKeybindingOverrides(
+      JSON.stringify({ "sidebar.toggle": "mod+shift+y", "unknown.command": "mod+x" }),
+    ),
+  ).toEqual({ "sidebar.toggle": "mod+shift+y" });
+  const keystroke = (key: string, mods: Partial<Record<"control" | "alt" | "shift" | "platform", boolean>>) =>
+    K.keystrokeFromEvent({
+      key,
+      modifiers: { control: false, alt: false, shift: false, platform: false, ...mods },
+    });
+  expect(keystroke("b", { platform: true })).toBe("mod+b");
+  expect(keystroke("B", { platform: true, shift: true })).toBe("mod+shift+b");
+  expect(keystroke("Enter", {})).toBe("enter");
+  expect(keystroke("Shift", { shift: true })).toBeNull();
+  expect(K.isReservedKeystroke("mod+q")).toBe(true);
+  expect(K.isReservedKeystroke("mod+b")).toBe(false);
+});
+
+test("keybinding overrides: recording a key rebinds the app shortcut", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const overrides = () =>
+    JSON.parse(app.storage()["t1code-nsh.keybinding-overrides.v1"] ?? "{}") as Record<
+      string,
+      string
+    >;
+  await app.waitUntil(() => app.texts().includes("Bots"));
+  await app.press("Settings");
+  await app.press("Keybindings");
+  await app.waitUntil(() => app.texts().includes("Sidebar: Toggle"));
+  await app.press("label:Change shortcut for Sidebar: Toggle");
+  await app.waitUntil(() => app.texts().includes("Choose the new shortcut"));
+  // Command + Shift + Y, chosen from the shortcut picker.
+  await app.press("label:Shift");
+  await app.press("label:Key");
+  await app.press("h");
+  await app.press("label:Save shortcut");
+  await app.waitUntil(() => overrides()["sidebar.toggle"] === "mod+shift+h");
+  // The dialog closes; the chosen key toggles the sidebar, the default no longer does.
+  await app.waitUntil(() => !app.texts().includes("Choose the new shortcut"));
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.texts().includes("Bots"));
+  await app.keyboard.press("mod+shift+h");
+  await app.waitUntil(() => !app.texts().includes("Bots"));
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => !app.texts().includes("Bots"));
+  await app.keyboard.press("mod+shift+h");
+  await app.waitUntil(() => app.texts().includes("Bots"));
+});
+
+test("thread details card: right-click opens the items list", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos" });
+  await app.waitUntil(() => app.texts().includes("Current checkout"));
+  await app.rightClick("text:Current checkout");
+  await app.waitUntil(() => (app.menu() ?? []).length > 0);
+  const labels = (app.menu() ?? []).map((entry) => entry.label);
+  expect(labels).toContain("Environment and worktree");
+  expect(labels).toContain("Open in editor");
+  expect(labels).toContain("Reset to default");
+});
+
 test("diff file tree: the resize handle changes its width", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Toggle right panel");

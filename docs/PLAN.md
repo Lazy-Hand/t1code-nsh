@@ -4564,3 +4564,19 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   整个选择并在完成后清空（原版行菜单对 selectedThreadKeys 生效的等价实现）。
   验证：新增 thread selection store / bulk selection / diff file tree 三个测试；
   nsh check 干净。
+
+快捷键改绑（2026-12-14，P1-d）：
+  原版 KeybindingsSettings 让每条命令录制一个新按键并存进 clientSettings；NSH 此前
+  只有只读清单（"Shortcuts are fixed…"）。本轮落地：src/keybindings.ts 注册表
+  （21 条命令：id、原版 COMMAND_LABELS 文案、默认键），overrides 存
+  t1code-nsh.keybinding-overrides.v1（只存与默认不同的项，未知 id 丢弃）；
+  App 的这 21 个快捷键改为从注册表绑定（effect 监听 overrides，先解绑再按当前键
+  重绑，mod+shift+o 作为 Chat: New 的第二默认键保留），录制时若撞上其他命令的键会
+  清掉对方；设置页每行显示当前键（keymap.label）、"Change" 与（改过的）"Reset"，
+  底部 "Restore all"。改键对话框为修饰键（Command/Option/Shift）+ 按键下拉 +
+  实时预览。
+  偏差（记于此）：原版录制"按下任意键"，NSH 改为选择修饰键 + 从候选键列表选择——
+  测试宿主与聚焦 View 的 onKeyDown 不可用（实测 headless 不投递），故用可验证的
+  选择器；系统保留键（Command-Q/H/M、Ctrl+Q、Alt+F4、F11）拒绝并提示。
+  验证：新增 keybinding overrides 两个测试（解析/合成/保留键；改绑后新键生效、
+  旧键失效、持久化）。

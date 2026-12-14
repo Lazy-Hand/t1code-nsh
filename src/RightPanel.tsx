@@ -16,6 +16,7 @@ import { Icon } from "./Icon";
 import { t, type TranslationKey } from "./i18n";
 import { PROJECT_ACTION_ICON_NAMES, type DeviceHostsState, type EnvironmentRecord, type ProjectAction, type ScheduledTask, type SshDeviceHost } from "./persistence";
 import { panelTerminalSessionKey, TerminalPane } from "./TerminalPane";
+import { Menu as DesktopMenu } from "nsh/desktop";
 import {
   diffStats,
   filterPatchTestFiles,
@@ -346,6 +347,26 @@ export function DetailsCard(props: {
     if (base[d] === height) return;
     measured.set({ ...base, [d]: height });
   };
+  /** Right-click on the card opens the items list (the settings row says so;
+   * original ThreadDetailsItemsRow menu). */
+  const openItemsMenu = (point: { x: number; y: number }) => {
+    void DesktopMenu.popup(
+      [
+        ...THREAD_DETAILS_ITEMS.map((item) => ({
+          label: t(item.label),
+          checked: vis(item.id),
+          onSelect: () => props.onToggleDetailsItem?.(item.id, !vis(item.id)),
+        })),
+        { type: "separator" as const },
+        {
+          label: t("Reset to default"),
+          disabled: props.detailsIsDefault === true,
+          onSelect: () => props.onResetDetailsItems?.(),
+        },
+      ],
+      point,
+    );
+  };
   const ctxUsage = () => props.contextUsage ?? null;
   const ctxUsedPct = () => {
     const c = ctxUsage();
@@ -423,6 +444,7 @@ export function DetailsCard(props: {
           ? { maxHeight: props.availableHeight }
           : {}),
       }}
+      onContextMenu={(e) => openItemsMenu(e.pagePosition)}
     >
       <Scroll class="flex-1">
         <View

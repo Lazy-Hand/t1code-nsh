@@ -244,6 +244,11 @@ import { ThreadView, type QueuedMessage } from "./src/ThreadView";
 import { loadTerminalThreads, noteTerminalThread } from "./src/terminalSessions";
 import { bulkTargetsFor, clearBulkSelection } from "./src/threadSelection";
 import {
+  keybindingKey,
+  keybindingOverrides,
+  loadKeybindingOverrides,
+} from "./src/keybindings";
+import {
   applyAppearance,
   BUILT_IN_THEME_PALETTES,
   CHAT_WIDTH_PX,
@@ -1598,24 +1603,6 @@ function App() {
     navCurrent = loc;
     navReplay = false;
   };
-  keymap.bind("mod+alt+shift+y", () => {
-    console.log("QUIT via keybind");
-    Application.quit();
-  });
-  keymap.bind("mod+b", () => sidebarOpen.set(!sidebarOpen()));
-  keymap.bind("mod+j", () => toggleBottomTerminal());
-  keymap.bind("mod+d", () => {
-    if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
-    else openRightTab("diff");
-  });
-  keymap.bind("mod+shift+j", () => {
-    if (surfaceTab() === "preview" && columnOpen()) setColumnOpen(false);
-    else openRightTab("preview");
-  });
-  keymap.bind("mod+w", () => {
-    if (settingsOpen()) settingsOpen.set(false);
-    else if (columnOpen()) setColumnOpen(false);
-  });
   keymap.bind(
     "escape",
     () => {
@@ -1629,22 +1616,6 @@ function App() {
     },
     { when: "always" },
   );
-  keymap.bind("mod+[", () => navGo(-1));
-  keymap.bind("mod+]", () => navGo(1));
-  keymap.bind("mod+p", () => {
-    filePickerOpen.set(!filePickerOpen());
-    if (filePickerOpen()) filePickerQuery.set("");
-  });
-  keymap.bind("mod+u", () => {
-    usageOpen.set(!usageOpen());
-  });
-  keymap.bind("mod+k", () => {
-    paletteOpen.set(!paletteOpen());
-    if (paletteOpen()) {
-      paletteQuery.set("");
-      paletteSel.set(0);
-    }
-  });
   // Remaining default keybindings (original DEFAULT_KEYBINDINGS subset
   // wired to existing NSH surfaces; see docs/PLAN.md M30 for the rest).
   const cycleThreadByKey = (delta: number) => {
@@ -1654,40 +1625,89 @@ function App() {
     const next = list[(idx + delta + list.length) % list.length];
     if (next) selectThread(next.id);
   };
-  keymap.bind("mod+shift+b", () => toggleDetails());
-  keymap.bind("mod+alt+b", () => setColumnOpen(!columnOpen()));
-  keymap.bind("mod+t", () => {
-    openRightTab("terminal");
-    setColumnOpen(true);
+
+  // Remappable shortcuts (src/keybindings.ts): the settings page records a
+  // keystroke per command and the app rebuilds these bindings when it does.
+  const appKeybindingHandlers: Record<string, () => void> = {
+    "sidebar.toggle": () => sidebarOpen.set(!sidebarOpen()),
+    "terminal.toggle": () => toggleBottomTerminal(),
+    "diff.toggle": () => {
+      if (surfaceTab() === "diff" && columnOpen()) setColumnOpen(false);
+      else openRightTab("diff");
+    },
+    "preview.toggle": () => {
+      if (surfaceTab() === "preview" && columnOpen()) setColumnOpen(false);
+      else openRightTab("preview");
+    },
+    "rightPanel.close": () => {
+      if (settingsOpen()) settingsOpen.set(false);
+      else if (columnOpen()) setColumnOpen(false);
+    },
+    "navigation.back": () => navGo(-1),
+    "navigation.forward": () => navGo(1),
+    "filePicker.toggle": () => {
+      filePickerOpen.set(!filePickerOpen());
+      if (filePickerOpen()) filePickerQuery.set("");
+    },
+    "usage.toggle": () => {
+      usageOpen.set(!usageOpen());
+    },
+    "palette.toggle": () => {
+      paletteOpen.set(!paletteOpen());
+      if (paletteOpen()) {
+        paletteQuery.set("");
+        paletteSel.set(0);
+      }
+    },
+    "threadPanel.toggle": () => toggleDetails(),
+    "rightPanel.toggle": () => setColumnOpen(!columnOpen()),
+    "rightPanel.newTerminal": () => {
+      openRightTab("terminal");
+      setColumnOpen(true);
+    },
+    "chat.new": () => newThread(),
+    "thread.previous": () => cycleThreadByKey(-1),
+    "thread.next": () => cycleThreadByKey(1),
+    "thread.settle": () => {
+      const cur = selected();
+      setThreadSettled(cur.id, cur.settled !== true);
+    },
+    "thread.pin": () => togglePinThread(selected().id),
+    "thread.undo": () => {
+      const t = selected();
+      if (activeStreams.has(t.id)) return;
+      const lastUser = [...t.messages].reverse().find((m) => m.role === "user");
+      if (lastUser) undoTurn(t.id, lastUser.id);
+    },
+    "editor.openFavorite": () => {
+      const def = preferredEditorDef();
+      const path =
+        selected().workspacePath ??
+        allProjects().find((p) => p.id === selected().projectId)?.path ??
+        "";
+      if (def && path) void openInEditor(def.app, path);
+    },
+    "appearance.cycle": () => {
+      const order = ["system", "light", "dark"] as const;
+      const next = order[(order.indexOf(appearance().mode) + 1) % order.length];
+      appearance.set({ ...appearance(), mode: next });
+    },
+  };
+  let appKeybindingDisposers: Array<() => void> = [];
+  effect(() => {
+    void keybindingOverrides();
+    for (const dispose of appKeybindingDisposers) dispose();
+    appKeybindingDisposers = [];
+    for (const [id, handler] of Object.entries(appKeybindingHandlers)) {
+      const key = keybindingKey(id);
+      if (!key) continue;
+      try {
+        appKeybindingDisposers.push(keymap.bind(key, handler));
+      } catch {}
+    }
   });
-  keymap.bind("mod+n", () => newThread());
+  // Chat: New also keeps the original's second default key.
   keymap.bind("mod+shift+o", () => newThread());
-  keymap.bind("mod+shift+[", () => cycleThreadByKey(-1));
-  keymap.bind("mod+shift+]", () => cycleThreadByKey(1));
-  keymap.bind("mod+shift+s", () => {
-    const s = selected();
-    setThreadSettled(s.id, s.settled !== true);
-  });
-  keymap.bind("mod+shift+p", () => togglePinThread(selected().id));
-  keymap.bind("mod+z", () => {
-    const t = selected();
-    if (activeStreams.has(t.id)) return;
-    const lastUser = [...t.messages].reverse().find((m) => m.role === "user");
-    if (lastUser) undoTurn(t.id, lastUser.id);
-  });
-  keymap.bind("mod+o", () => {
-    const def = preferredEditorDef();
-    const path =
-      selected().workspacePath ??
-      allProjects().find((p) => p.id === selected().projectId)?.path ??
-      "";
-    if (def && path) void openInEditor(def.app, path);
-  });
-  keymap.bind("mod+alt+shift+a", () => {
-    const order = ["system", "light", "dark"] as const;
-    const next = order[(order.indexOf(appearance().mode) + 1) % order.length];
-    appearance.set({ ...appearance(), mode: next });
-  });
 
   const requestedPreview = signal<{ seq: number; url: string } | null>(null);
   let previewReqSeq = 0;
@@ -2097,6 +2117,7 @@ function App() {
     applyLanguageSetting(lang);
     general.set(await loadGeneralSettings());
     void loadTerminalThreads();
+    void loadKeybindingOverrides();
     try {
       const lastEditor = await Storage.getItem(LAST_EDITOR_STORAGE_KEY);
       if (lastEditor) lastEditorId.set(lastEditor);

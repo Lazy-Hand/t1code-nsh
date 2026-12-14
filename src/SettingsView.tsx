@@ -209,6 +209,13 @@ import {
 } from "./settingsSearch";
 import { SETTINGS_SEARCH_ITEMS as PORTED_SETTINGS_SEARCH_ITEMS } from "./settingsSearchData";
 import { KEYBINDING_SEARCH_ITEMS } from "./keybindingSearchData";
+import {
+  isReservedKeystroke,
+  KEYBINDING_COMMANDS,
+  keybindingKey,
+  keybindingOverrides,
+  saveKeybindingOverrides,
+} from "./keybindings";
 import { BROWSER_HISTORY_KEY, BROWSER_TABS_KEY } from "./BrowserPanel";
 
 const SWITCH_TRACK =
@@ -3830,6 +3837,59 @@ function SettingsContent(props: SettingsContentProps) {
     }
   });
   const kbQuery = signal("");
+  /** The command whose shortcut is being recorded (original KeybindingsSettings). */
+  const capturingCommand = signal<string | null>(null);
+  const captureError = signal("");
+  const captureKey = signal("b");
+  const captureMods = signal({ mod: true, alt: false, shift: false });
+  const CAPTURE_KEYS: readonly string[] = [
+    ..."abcdefghijklmnopqrstuvwxyz".split(""),
+    ..."0123456789".split(""),
+    "[",
+    "]",
+    "/",
+    "space",
+    "tab",
+    "enter",
+    "backspace",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    ...Array.from({ length: 12 }, (_, i) => "f" + String(i + 1)),
+  ];
+  const captureKeystroke = (): string => {
+    const mods = captureMods();
+    const parts: string[] = [];
+    if (mods.mod) parts.push("mod");
+    if (mods.alt) parts.push("alt");
+    if (mods.shift) parts.push("shift");
+    parts.push(captureKey());
+    return parts.join("+");
+  };
+  const applyCapture = () => {
+    const id = capturingCommand();
+    if (!id) return;
+    const keystroke = captureKeystroke();
+    if (isReservedKeystroke(keystroke)) {
+      captureError.set(t("That shortcut belongs to the system."));
+      return;
+    }
+    const next: Record<string, string> = { ...keybindingOverrides() };
+    for (const command of KEYBINDING_COMMANDS) {
+      if (command.id !== id && next[command.id] === keystroke) delete next[command.id];
+    }
+    const fallback = KEYBINDING_COMMANDS.find((command) => command.id === id)?.key;
+    if (keystroke === fallback) delete next[id];
+    else next[id] = keystroke;
+    saveKeybindingOverrides(next);
+    captureError.set("");
+    capturingCommand.set(null);
+  };
   // Read-only subset: only shortcuts actually wired in NSH (ThreadView
   // keymap bindings). Keystroke labels follow the Chat send-shortcut
   // mode, mirroring the original's resolveShortcutForComposerModifier.
@@ -15183,27 +15243,172 @@ const renderProjects = () => {
                   <View class="flex flex-col gap-2.5">
                     <Text class="text-base font-semibold text-foreground">{t(g.title)}</Text>
                     <View class="border border-border rounded-lg px-4">
-                      {g.rows.map((r, i) => (
-                        <View
-                          class={"flex-row items-center gap-2 py-3 " + (i > 0 ? "border-t border-border/60" : "")}
-                        >
-                          <Text class="flex-1 text-sm text-foreground">{r.label}</Text>
-                          <View class="rounded-md border border-border bg-muted px-2 py-1">
-                            <Text class="text-xs text-foreground">{r.keys}</Text>
+                      {g.rows.map((r, i) => {
+                        const command = KEYBINDING_COMMANDS.find((c) => t(c.label) === r.label);
+                        const current = command ? keybindingKey(command.id) : "";
+                        const overridden = command
+                          ? keybindingOverrides()[command.id] !== undefined
+                          : false;
+                        return (
+                          <View
+                            class={"flex-row items-center gap-2 py-3 " + (i > 0 ? "border-t border-border/60" : "")}
+                          >
+                            <Text class="flex-1 text-sm text-foreground">{r.label}</Text>
+                            <View class="rounded-md border border-border bg-muted px-2 py-1">
+                              <Text class="text-xs text-foreground">
+                                {command ? keymap.label(current) : r.keys}
+                              </Text>
+                            </View>
+                            {command ? (
+                              <>
+                                <Button
+                                  class="h-7 items-center justify-center rounded-md border border-border bg-background px-2 hover:bg-accent"
+                                  accessibilityLabel={t("Change shortcut for %{name}", { name: r.label })}
+                                  onPress={() => {
+                                    captureError.set("");
+                                    const current = keybindingKey(command.id);
+                                    const pieces = current.split("+");
+                                    const keyName = pieces.pop() ?? "b";
+                                    captureKey.set(CAPTURE_KEYS.includes(keyName) ? keyName : "b");
+                                    captureMods.set({
+                                      mod: pieces.includes("mod"),
+                                      alt: pieces.includes("alt"),
+                                      shift: pieces.includes("shift"),
+                                    });
+                                    capturingCommand.set(command.id);
+                                  }}
+                                >
+                                  <Text class="text-xs text-foreground">{t("Change")}</Text>
+                                </Button>
+                                {overridden ? (
+                                  <Button
+                                    class="size-7 items-center justify-center rounded-md hover:bg-accent"
+                                    accessibilityLabel={t("Reset shortcut for %{name}", { name: r.label })}
+                                    tooltip={t("Reset to default")}
+                                    onPress={() => {
+                                      const next: Record<string, string> = { ...keybindingOverrides() };
+                                      delete next[command.id];
+                                      saveKeybindingOverrides(next);
+                                    }}
+                                  >
+                                    <Icon name="undo-2" size={12} />
+                                  </Button>
+                                ) : null}
+                              </>
+                            ) : null}
                           </View>
-                        </View>
-                      ))}
+                        );
+                      })}
                     </View>
                   </View>
                 ))
               ) : (
                 <Text class="text-sm text-muted-foreground">{t("No matching actions.")}</Text>
               )}
-              <Text class="text-xs text-muted-foreground">
-                {t(
-                  "Shortcuts are fixed in this app — remapping is not available yet.",
-                )}
-              </Text>
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1 text-xs text-muted-foreground">
+                  {t("Shortcuts are stored on this device. Recorded keys replace the defaults.")}
+                </Text>
+                <Button
+                  class="h-7 items-center justify-center rounded-md border border-border bg-background px-2 hover:bg-accent"
+                  accessibilityLabel={t("Restore all shortcuts")}
+                  onPress={() => saveKeybindingOverrides({})}
+                >
+                  <Text class="text-xs text-foreground">{t("Restore all")}</Text>
+                </Button>
+              </View>
+              {capturingCommand() ? (
+                <View class="fixed inset-0 items-center justify-center" style={{ zIndex: 80 }}>
+                  <View
+                    class="absolute inset-0 bg-background/60"
+                    onPress={() => capturingCommand.set(null)}
+                  />
+                  <View
+                    class="w-[420px] max-w-[94%] rounded-2xl border border-border bg-background shadow-2xl p-6 gap-3"
+                    style={{ zIndex: 81 }}
+                  >
+                    <Text class="text-base font-semibold text-foreground">
+                      {t("Choose the new shortcut")}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {t("Command-Q and the other system shortcuts cannot be used.")}
+                    </Text>
+                    <View class="flex-row items-center gap-4">
+                      {(["mod", "alt", "shift"] as const).map((mod) => {
+                        const label =
+                          mod === "mod" ? t("Command") : mod === "alt" ? t("Option") : t("Shift");
+                        return (
+                          <Button
+                            class={
+                              "h-8 flex-row items-center gap-1.5 rounded-md border px-2 " +
+                              (captureMods()[mod]
+                                ? "border-primary bg-accent/40"
+                                : "border-border bg-background hover:bg-accent")
+                            }
+                            accessibilityLabel={label}
+                            accessibilityState={{ checked: captureMods()[mod] }}
+                            onPress={() =>
+                              captureMods.set({ ...captureMods(), [mod]: !captureMods()[mod] })
+                            }
+                          >
+                            <View
+                              class={
+                                "size-4 items-center justify-center rounded border " +
+                                (captureMods()[mod] ? "border-primary bg-primary" : "border-border")
+                              }
+                            >
+                              {captureMods()[mod] ? (
+                                <Icon name="check" size={10} color={token("primary-foreground")} />
+                              ) : null}
+                            </View>
+                            <Text class="text-sm text-foreground">{label}</Text>
+                          </Button>
+                        );
+                      })}
+                    </View>
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-sm text-foreground">{t("Key")}</Text>
+                      <View class="flex-1">
+                        <MiniSelect
+                          value={captureKey()}
+                          options={CAPTURE_KEYS.map((key) => ({ value: key, label: key }))}
+                          accessibilityLabel={t("Key")}
+                          onChange={(value) => captureKey.set(value)}
+                        />
+                      </View>
+                      <View class="rounded-md border border-border bg-muted px-2 py-1">
+                        <Text class="text-xs text-foreground">{keymap.label(captureKeystroke())}</Text>
+                      </View>
+                    </View>
+                    {captureError() ? (
+                      <Text class="text-xs" style={{ color: "#dc2626" }}>
+                        {captureError()}
+                      </Text>
+                    ) : null}
+                    <View class="flex-row justify-end gap-2">
+                      <Button
+                        class="h-8 items-center justify-center rounded-md border border-border px-3 hover:bg-accent"
+                        accessibilityLabel={t("Cancel")}
+                        onPress={() => {
+                          captureError.set("");
+                          capturingCommand.set(null);
+                        }}
+                      >
+                        <Text class="text-xs text-foreground">{t("Cancel")}</Text>
+                      </Button>
+                      <Button
+                        class="h-8 items-center justify-center rounded-md bg-primary px-3"
+                        accessibilityLabel={t("Save shortcut")}
+                        onPress={applyCapture}
+                      >
+                        <Text class="text-xs font-medium text-primary-foreground">
+                          {t("Save")}
+                        </Text>
+                      </Button>
+                    </View>
+                  </View>
+                </View>
+              ) : null}
             </View>
           ) : section() === "voice" ? (
             <View class="gap-3">
