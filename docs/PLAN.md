@@ -4647,3 +4647,17 @@ Diff 作用域与文件树、侧边栏多选（2026-12-14，P1 批次 1）：
   切换路径仅在真实桌面可验证（纯解析/排序/校验与 UI 菜单有测试）。
   验证：新增 branch picker 两个测试（解析/排序/名称校验；菜单打开、搜索框存在、
   新建分支对话框的空名与非法名提示）。
+
+SnapShot 截屏附件（2026-12-14，P1-d）：
+  原版 SnapShot 用系统截屏把图片作为附件塞进 composer（设置面已有 enabled/
+  includeAccessibility/快捷键/声音/闪光/动画）。NSH 本轮落地捕获子集：
+  agent.ts 增 snapshotArgs（-x -t png <path>，纯函数可测）与
+  captureScreenSnapshot（写到数据目录 snapshots/snap-<ts>.png，读回转
+  data:image/png;base64，返回 name/mime/size/dataUrl）；nsh.json 的
+  process.execute 精确清单加入 /usr/sbin/screencapture；App 的 takeSnapshot
+  把结果并入当前线程的附件列表（失败写 agentNote，侧边栏可见）；ThreadView 在
+  snapShotSettings.enabled 时于回形针左侧显示相机按钮（aria "Take snapshot"）。
+  偏差（记于此）：只截主屏（原版可选窗口/区域）；includeAccessibility、按键组合
+  快捷键触发、快门声/闪光/动画未接；测试宿主不能 spawn，捕获路径仅桌面可验证，
+  测试覆盖参数与按钮-错误路径。
+  验证：新增 snapshot 测试（参数 + 启用后按钮出现、点击上报无法 spawn 的原因）。

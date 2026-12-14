@@ -6902,3 +6902,6 @@ _version: 2
 "Switch branch":
   en: "Switch branch"
   zh: "切换分支"
+"Take snapshot":
+  en: "Take snapshot"
+  zh: "截取屏幕快照"

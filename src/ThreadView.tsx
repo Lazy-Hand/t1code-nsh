@@ -326,6 +326,9 @@ export function ThreadView(props: {
   onSideChat?: (text: string) => void;
   /** Built-in /clear slash command (absent = unavailable). */
   onClearSession?: () => void;
+  /** SnapShot: capture the screen into the composer (original SnapShot). */
+  snapShotEnabled?: boolean;
+  onTakeSnapshot?: () => void;
   onToggleDetails: () => void;
   /** SquareMenu pressed state: the details card for this thread is shown. */
   threadPanelOpen?: boolean;
@@ -1749,6 +1752,13 @@ export function ThreadView(props: {
             />
             </View>
             <View class="flex-row items-center h-8">
+              {props.snapShotEnabled && props.onTakeSnapshot ? (
+                <IconButton
+                  icon="camera"
+                  label={t("Take snapshot")}
+                  onPress={() => props.onTakeSnapshot?.()}
+                />
+              ) : null}
               <IconButton
                 icon="paperclip"
                 label={t("Attach file")}

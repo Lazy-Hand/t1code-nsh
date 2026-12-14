@@ -101,7 +101,8 @@
         "/usr/bin/caffeinate",
         "/usr/bin/say",
         "/usr/bin/scutil",
-        "/bin/hostname"
+        "/bin/hostname",
+        "/usr/sbin/screencapture"
       ]
     },
     "fs": {

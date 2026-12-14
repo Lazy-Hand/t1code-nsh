@@ -10927,3 +10927,35 @@ export async function promptOpenCodeStreaming(
   }
   throw new Error("streaming timed out waiting for the assistant reply");
 }
+/** Snapshot capture (original SnapShot): screencapture writes a PNG that the
+ * composer attaches as an image. Args only, so the command is testable. */
+export function snapshotArgs(path: string): string[] {
+  return ["-x", "-t", "png", path];
+}
+
+export interface CapturedSnapshot {
+  name: string;
+  mime: string;
+  size: number;
+  dataUrl: string;
+}
+
+/** Capture the main display and return it as an image attachment. */
+export async function captureScreenSnapshot(now = Date.now()): Promise<CapturedSnapshot> {
+  const dir = await appDataDir();
+  const path = dir + "/snapshots/snap-" + String(now) + ".png";
+  await mkdir(dir + "/snapshots", { recursive: true }).catch(() => {});
+  const { code, stderr } = await run("/usr/sbin/screencapture", snapshotArgs(path), {
+    timeoutMs: 15000,
+  });
+  if (code !== 0) throw new Error((stderr ?? "").trim() || "screencapture failed");
+  const bytes = await readFile(path).catch(() => null);
+  if (!bytes || bytes.byteLength === 0) throw new Error("the snapshot file was empty");
+  const base64 = Buffer.from(bytes).toString("base64");
+  return {
+    name: "Snapshot " + new Date(now).toLocaleTimeString() + ".png",
+    mime: "image/png",
+    size: bytes.byteLength,
+    dataUrl: "data:image/png;base64," + base64,
+  };
+}

@@ -2306,6 +2306,24 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => order()[0] === "p-t1code");
 });
 
+test("snapshot: capture arguments and the composer button", async () => {
+  const A = await import("./src/agent");
+  expect(A.snapshotArgs("/tmp/snap.png")).toEqual(["-x", "-t", "png", "/tmp/snap.png"]);
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [SNAP_SHOT_SETTINGS_KEY]: JSON.stringify({ enabled: true }),
+    },
+  });
+  await app.waitUntil(() => app.layout("label:Take snapshot") !== null);
+  await app.press("label:Take snapshot");
+  // Headless cannot spawn screencapture; the failure is reported, not silent.
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("process is available on desktop hosts")),
+  );
+});
+
 test("branch picker: parse, ranking and name validation", async () => {
   const B = await import("./src/branchPicker");
   const parsed = B.parseLocalBranches(

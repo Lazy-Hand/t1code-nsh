@@ -29,6 +29,7 @@ import {
   replyPermission,
   setPermissionMode,
   stopGeneration,
+  captureScreenSnapshot,
   toolDisplayLabel,
   fetchSlashData,
   parseSlashCommand,
@@ -890,6 +891,21 @@ function App() {
         else switchBranchNow(name);
       })
       .catch(() => switchBranchNow(name));
+  };
+  /** SnapShot: capture the screen and attach it to the composer. */
+  const takeSnapshot = () => {
+    void captureScreenSnapshot()
+      .then((snap) => {
+        const list = attachmentsByThread()[selectedId()] ?? [];
+        attachmentsByThread.set({
+          ...attachmentsByThread(),
+          [selectedId()]: [
+            ...list,
+            { name: snap.name, mime: snap.mime, size: snap.size, dataUrl: snap.dataUrl },
+          ],
+        });
+      })
+      .catch((e) => agentNote.set(errorText(e)));
   };
   const refreshGit = async () => {
     if (!lastRootDir) return;
@@ -4275,6 +4291,8 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                   newThread(from.projectId);
                   if (text) drafts.set({ ...drafts(), [selectedId()]: text });
                 }}
+                snapShotEnabled={snapShotSettings().enabled}
+                onTakeSnapshot={takeSnapshot}
                 onClearSession={() => {
                   resetProviderSession(selectedId());
                   agentNote.set(t("Session cleared. The next message starts a fresh session."));
