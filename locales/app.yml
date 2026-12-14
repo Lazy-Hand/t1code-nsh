@@ -6683,3 +6683,12 @@ _version: 2
 "Color scheme: %{mode}":
   en: "Color scheme: %{mode}"
   zh: "配色方案：%{mode}"
+"Update saved view":
+  en: "Update saved view"
+  zh: "更新保存的视图"
+"Rename view…":
+  en: "Rename view…"
+  zh: "重命名视图…"
+"Delete view":
+  en: "Delete view"
+  zh: "删除视图"

@@ -4433,3 +4433,12 @@ P0 小项批次（2026-12-14，承接偏差清零轮）：
   Sidebar: Toggle，回车落到 Keybindings 页。未绑定项（终端聚焦类、F6 等）不入索引，
   避免搜到无法使用的命令（与 M30 偏差清单一致）。
   验证：纯函数与 UI 测试（settings search finds keybinding commands by their keys）。
+
+已保存视图重命名/删除（2026-12-14，补 PR/Issues 页面剩余偏差）：
+  对照 apps/web/src/components/SavedViewsMenu.tsx 与
+  packages/client-runtime/src/savedViews.ts：选中视图后菜单出现 Update saved view
+  （把当前筛选写回该视图，仅在与视图不一致时出现）、Rename view…（编辑名沿用
+  savedViewNameError 的三条校验：空、超过 80 字、与其他视图重名忽略自身 id）、
+  Delete view（破坏性行，删除后清空选择）；触发按钮沿用"最后选中视图"而非仅
+  按筛选相等推导，筛选改动后仍显示视图名并带 * 修改标记（原版 modified）。
+  验证：新增测试 saved views: save, rename and delete from the views menu。

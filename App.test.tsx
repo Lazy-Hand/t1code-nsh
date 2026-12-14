@@ -7573,6 +7573,35 @@ test("settings search ranking: title beats section match, tokens across fields",
   expect(ids("zzz-no-such-setting")).toEqual([]);
 });
 
+test("saved views: save, rename and delete from the views menu", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.press("label:Pull requests");
+  await app.waitUntil(() => app.texts().includes("Pull requests"));
+  await app.press("Views");
+  await app.waitUntil(() => app.texts().includes("Save current view…"));
+  await app.press("Save current view…");
+  await app.waitUntil(() => app.texts().includes("Save PR view"));
+  await app.type("label:View name", "Mine");
+  await app.press("Save");
+  await app.waitUntil(() => app.texts().includes("Mine"));
+  // Renaming keeps the view and its filters.
+  await app.press("Mine");
+  await app.waitUntil(() => app.texts().includes("Rename view…"));
+  await app.press("Rename view…");
+  await app.waitUntil(() => app.texts().includes("Rename PR view"));
+  // The editor opens with the current name; typing extends it.
+  expect(app.value("label:View name")).toBe("Mine");
+  await app.type("label:View name", " 2");
+  await app.press("Save");
+  await app.waitUntil(() => app.texts().includes("Mine 2"));
+  // Deleting it returns the trigger to Views.
+  await app.press("Mine 2");
+  await app.waitUntil(() => app.texts().includes("Delete view"));
+  await app.press("Delete view");
+  await app.waitUntil(() => app.texts().includes("Views"));
+  expect(app.texts().includes("Mine 2")).toBe(false);
+});
+
 test("pull request links open the in-app page when the setting allows it", async () => {
   const app = await open("./App.tsx", {
     width: 1600,

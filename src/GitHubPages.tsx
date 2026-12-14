@@ -350,6 +350,8 @@ function SavedViewsMenu(props: {
   current: Record<string, unknown>;
   suggestedName: string;
   viewTitle: string;
+  /** The editor's title while renaming (original Rename PR/issue view). */
+  renameTitle: string;
   description: string;
   placeholder: string;
   onApply: (prefs: Record<string, unknown>) => void;
@@ -363,10 +365,25 @@ function SavedViewsMenu(props: {
     } catch {}
   })();
   const editorOpen = signal(false);
+  /** The view being renamed (original savedViewNameError's editing id). */
+  const editorId = signal<string | null>(null);
+  /** The view last applied or saved, kept selected after its filters are
+   * changed (original: a modified view keeps its name with a marker). */
+  const selectedId = signal<string | null>(null);
   const nameDraft = signal("");
   const nameError = signal("");
+  const persistViews = (next: SavedView[]) => {
+    views.set(next);
+    void Storage.setItem(props.storageKey, JSON.stringify(next)).catch(() => {});
+  };
   const selectedView = () =>
-    views().find((v) => savedViewMatches(v.prefs, props.current)) ?? null;
+    views().find((v) => v.id === selectedId()) ??
+    views().find((v) => savedViewMatches(v.prefs, props.current)) ??
+    null;
+  const modified = () => {
+    const view = selectedView();
+    return view !== null && !savedViewMatches(view.prefs, props.current);
+  };
   const saveView = () => {
     const name = nameDraft().trim();
     if (!name) {
@@ -377,14 +394,31 @@ function SavedViewsMenu(props: {
       nameError.set(t("Use %{max} characters or fewer.", { max: "80" }));
       return;
     }
-    if (views().some((v) => v.name.toLowerCase() === name.toLowerCase())) {
+    const editingId = editorId();
+    if (
+      views().some(
+        (v) => v.id !== editingId && v.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
       nameError.set(t("A view with this name already exists."));
       return;
     }
-    const next = [...views(), { id: name + ":" + String(Date.now()), name, prefs: { ...props.current } }];
-    views.set(next);
-    void Storage.setItem(props.storageKey, JSON.stringify(next)).catch(() => {});
+    if (editingId) {
+      persistViews(views().map((v) => (v.id === editingId ? { ...v, name } : v)));
+      selectedId.set(editingId);
+    } else {
+      const id = name + ":" + String(Date.now());
+      persistViews([...views(), { id, name, prefs: { ...props.current } }]);
+      selectedId.set(id);
+    }
+    editorId.set(null);
     editorOpen.set(false);
+  };
+  const openEditor = (id: string | null, name: string) => {
+    editorId.set(id);
+    nameDraft.set(name);
+    nameError.set("");
+    editorOpen.set(true);
   };
   return (
     <View>
@@ -393,7 +427,7 @@ function SavedViewsMenu(props: {
           <View class={TOOLBAR_BTN}>
             <Icon name="bookmark" size={16} />
             <Text class={TOOLBAR_TEXT} style={{ numberOfLines: 1 }}>
-              {selectedView()?.name ?? t("Views")}
+              {(selectedView()?.name ?? t("Views")) + (modified() ? " *" : "")}
             </Text>
             <Icon name="chevron-down" size={14} />
           </View>
@@ -403,10 +437,13 @@ function SavedViewsMenu(props: {
         {views().length ? (
           views().map((v) => (
             <MenuCheckRow
-              checked={savedViewMatches(v.prefs, props.current)}
+              checked={selectedView()?.id === v.id && !modified()}
               label={v.name}
               icon="bookmark"
-              onSelect={() => props.onApply(v.prefs)}
+              onSelect={() => {
+                selectedId.set(v.id);
+                props.onApply(v.prefs);
+              }}
             />
           ))
         ) : (
@@ -417,15 +454,55 @@ function SavedViewsMenu(props: {
         <MenuSeparator class="my-1 h-px bg-border" />
         <MenuItem
           class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
-          onSelect={() => {
-            nameDraft.set(props.suggestedName);
-            nameError.set("");
-            editorOpen.set(true);
-          }}
+          onSelect={() => openEditor(null, props.suggestedName)}
         >
           <Icon name="bookmark" size={16} />
           <Text>{t("Save current view…")}</Text>
         </MenuItem>
+        {modified() ? (
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+            onSelect={() => {
+              const view = selectedView();
+              if (!view) return;
+              persistViews(
+                views().map((v) =>
+                  v.id === view.id ? { ...v, prefs: { ...props.current } } : v,
+                ),
+              );
+            }}
+          >
+            <Icon name="refresh-cw" size={16} />
+            <Text>{t("Update saved view")}</Text>
+          </MenuItem>
+        ) : null}
+        {selectedView() ? (
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent"
+            onSelect={() => {
+              const view = selectedView();
+              if (view) openEditor(view.id, view.name);
+            }}
+          >
+            <Icon name="pencil" size={16} />
+            <Text>{t("Rename view…")}</Text>
+          </MenuItem>
+        ) : null}
+        {selectedView() ? (
+          <MenuItem
+            class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-destructive hover:bg-accent"
+            destructive
+            onSelect={() => {
+              const view = selectedView();
+              if (!view) return;
+              persistViews(views().filter((v) => v.id !== view.id));
+              if (selectedId() === view.id) selectedId.set(null);
+            }}
+          >
+            <Icon name="trash-2" size={16} />
+            <Text>{t("Delete view")}</Text>
+          </MenuItem>
+        ) : null}
       </Menu>
       {editorOpen() ? (
         <View class="fixed inset-0 items-center justify-center" style={{ zIndex: 90 }}>
@@ -435,7 +512,9 @@ function SavedViewsMenu(props: {
             style={{ zIndex: 91 }}
           >
             <View class="flex-col gap-2 px-6 pt-6 pb-3">
-              <Text class="text-xl font-semibold text-foreground">{props.viewTitle}</Text>
+              <Text class="text-xl font-semibold text-foreground">
+                {editorId() ? props.renameTitle : props.viewTitle}
+              </Text>
               <Text class="text-sm text-muted-foreground">{props.description}</Text>
             </View>
             <View class="flex-col gap-2 px-6 pt-1 pb-6">
@@ -1841,6 +1920,7 @@ export function PullRequestsPage(props: {
                   current={normalizePrPrefs(prefs()) as unknown as Record<string, unknown>}
                   suggestedName={prefs().involvement === "reviewing" ? t("PRs Requesting My Review") : ""}
                   viewTitle={t("Save PR view")}
+                  renameTitle={t("Rename PR view")}
                   description={t("Save your search, filters, and sort order on this device.")}
                   placeholder={t("PRs Requesting My Review")}
                   onApply={(p) => {
@@ -2596,6 +2676,7 @@ export function IssuesPage(props: {
                   current={normalizeIssuePrefs(prefs()) as unknown as Record<string, unknown>}
                   suggestedName=""
                   viewTitle={t("Save issue view")}
+                  renameTitle={t("Rename issue view")}
                   description={t("Save your search, filters, and sort order on this device.")}
                   placeholder={t("Search issues")}
                   onApply={(p) => {
