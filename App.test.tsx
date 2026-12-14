@@ -2306,6 +2306,38 @@ test("manual project order: arrows move a project and persist the order", async 
   await app.waitUntil(() => order()[0] === "p-t1code");
 });
 
+test("terminal titles: split magic lines and fall back to the pane label", async () => {
+  const T = await import("./src/terminalTitle");
+  const RS = String.fromCharCode(30);
+  const NL = String.fromCharCode(10);
+  const first = T.splitTerminalTitles("hello" + RS + "TITLE:" + NL + "world");
+  expect(first.data).toBe("helloworld");
+  expect(first.titles).toEqual([""]);
+  expect(first.carry).toBe("");
+  // A title split across chunks keeps the partial magic sequence as carry.
+  const a = T.splitTerminalTitles("abc" + RS + "TIT");
+  expect(a.data).toBe("abc");
+  expect(a.carry).toBe(RS + "TIT");
+  const b = T.splitTerminalTitles("LE:node" + NL + "rest", a.carry);
+  expect(b.data).toBe("rest");
+  expect(b.titles).toEqual(["node"]);
+  // Several titles in one chunk, output preserved.
+  const many = T.splitTerminalTitles(
+    RS + "TITLE:zsh" + NL + RS + "TITLE:npm" + NL + "out",
+  );
+  expect(many.titles).toEqual(["zsh", "npm"]);
+  expect(many.data).toBe("out");
+  // An unfinished title line waits for its newline.
+  const partial = T.splitTerminalTitles(RS + "TITLE:vim");
+  expect(partial.titles).toEqual([]);
+  expect(partial.data).toBe("");
+  expect(partial.carry).toBe(RS + "TITLE:vim");
+  // Label fallback mirrors resolveTerminalSessionLabel.
+  expect(T.terminalTabLabel("", "Terminal 1")).toBe("Terminal 1");
+  expect(T.terminalTabLabel(undefined, "Terminal 2")).toBe("Terminal 2");
+  expect(T.terminalTabLabel("  npm  ", "Terminal 1")).toBe("npm");
+});
+
 test("terminal groups: persisted shape with migration from flat panes", async () => {
   const { parseTerminalGroups } = await import("./src/ThreadView");
   const NUL = String.fromCharCode(0);

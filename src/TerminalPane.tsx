@@ -7,6 +7,7 @@ import { remotePathResolveSnippet } from "./workspace";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 import { mkdir, writeFile } from "fs/promises";
+import { splitTerminalTitles } from "./terminalTitle";
 
 /**
  * PTY broker (python3 stdlib): a small daemon owns the shell on a
@@ -26,6 +27,7 @@ NL = bytes([10])
 MAGIC_R = bytes([30]) + b"RESIZE:"
 MAGIC_K = bytes([30]) + b"KILL"
 MAGIC_E = bytes([30]) + b"EXIT:"
+MAGIC_T = bytes([30]) + b"TITLE:"
 BUFFER_MAX = 512 * 1024
 def set_winsize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -82,6 +84,39 @@ def reap(pid):
     except Exception:
         return 1
     return code if isinstance(code, int) and code >= 0 else 1
+def process_name(pid):
+    try:
+        with open("/proc/" + str(pid) + "/comm") as f:
+            name = f.read().strip()
+        if name:
+            return name
+    except OSError:
+        pass
+    try:
+        out = subprocess.check_output(
+            ["ps", "-o", "comm=", "-p", str(pid)], stderr=subprocess.DEVNULL, timeout=1
+        )
+        first = out.decode("utf-8", "ignore").strip().splitlines()[0].strip()
+        return os.path.basename(first)
+    except Exception:
+        return ""
+def foreground_title(master, shell_pid):
+    fg = 0
+    try:
+        fg = os.tcgetpgrp(master)
+    except OSError:
+        fg = 0
+    if not fg or fg <= 0:
+        try:
+            out = subprocess.check_output(
+                ["ps", "-o", "tpgid=", "-p", str(shell_pid)], stderr=subprocess.DEVNULL, timeout=1
+            )
+            fg = int(out.decode("ascii", "ignore").strip() or "0")
+        except Exception:
+            fg = 0
+    if not fg or fg <= 0 or fg == shell_pid:
+        return ""
+    return process_name(fg)[:60]
 def serve(sock_path, argv_json):
     try:
         os.unlink(sock_path)
@@ -103,6 +138,8 @@ def serve(sock_path, argv_json):
     buf = bytearray()
     pending = b""
     exit_code = None
+    last_title = None
+    last_title_at = 0.0
     def send_exit():
         if client is not None and exit_code is not None:
             try:
@@ -124,6 +161,17 @@ def serve(sock_path, argv_json):
             c = reap(pid)
             if c is not None:
                 exit_code = c
+        if client is not None and exit_code is None:
+            title_at = time.time()
+            if last_title is None or title_at - last_title_at >= 1.0:
+                title = foreground_title(master, pid)
+                if title != last_title:
+                    try:
+                        client.sendall(MAGIC_T + title.encode("utf-8", "ignore") + NL)
+                        last_title = title
+                    except OSError:
+                        pass
+                last_title_at = title_at
         if lsock in ready:
             try:
                 conn, _ = lsock.accept()
@@ -141,6 +189,7 @@ def serve(sock_path, argv_json):
                         pass
                 if exit_code is not None:
                     send_exit()
+                last_title = None
             except OSError:
                 pass
         if client is not None and client in ready:
@@ -444,6 +493,8 @@ export function TerminalPane(props: {
   /** Ask before the toolbar close button stops the shell (confirmTerminalClose). */
   confirmClose?: boolean;
   onCloseRequest?: (proceed: () => void) => void;
+  /** Foreground process name reported by the broker ("Terminal N" when idle). */
+  onTitle?: (title: string) => void;
 }) {
   let terminal: TerminalRef | null = null;
   let started = false;
@@ -453,6 +504,7 @@ export function TerminalPane(props: {
   let bufferedInput: string[] = [];
   if (props.initialInput) bufferedInput.push(props.initialInput);
   const failed = signal(false);
+  let titleCarry = "";
   const sendInput = (data: string) => {
     if (!ptyMode) terminal?.write(data);
     if (shell) {
@@ -492,7 +544,16 @@ export function TerminalPane(props: {
           cwd: props.env ? undefined : expandedCwd(),
         });
         ptyMode = true;
-        shell.on("stdout", (chunk) => terminal?.write(chunk));
+        shell.on("stdout", (chunk) => {
+          const split = splitTerminalTitles(chunk, titleCarry);
+          titleCarry = split.carry;
+          if (split.data) terminal?.write(split.data);
+          for (const title of split.titles) {
+            try {
+              props.onTitle?.(title);
+            } catch {}
+          }
+        });
         shell.on("stderr", (chunk) => terminal?.write(chunk));
         shell.on("exit", (r) => {
           if (gen !== generation) return;

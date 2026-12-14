@@ -4693,3 +4693,23 @@ Diff 基准分支选择（2026-12-14，P1-b）：
   仍是单一分屏方向（沿用既有实现）。
   验证：新增 terminal groups 两个测试（解析/迁移/夹取与 sizes 规则；新建组、
   切换组、关闭组并确认，存储中 groups 变化）。
+
+终端进程标题（2026-12-14，P1-c）：
+  原版终端标签显示 pty 的前台子进程名（apps/server/src/terminal/Manager.ts
+  terminalWireLabel + deriveSubprocessInspectResult：foreground pgrp 的 comm，
+  仅在 hasRunningSubprocess 时使用；空闲回退 packages/shared/src/terminalLabelsCopy.ts
+  resolveTerminalSessionLabel 的 "Terminal N"）。NSH 之前标签是静态
+  getTerminalLabel(id)。本轮：broker 的 serve 循环每秒取前台进程组
+  （os.tcgetpgrp(master)，失败回落 ps -o tpgid= -p <shell pid>），非 shell 自身时读
+  /proc/<pid>/comm 或 ps -o comm=，变化时向 attach 客户端发 RS+"TITLE:"+name+NL
+  （新客户端接入立即补发当前值）；src/terminalTitle.ts 提供 splitTerminalTitles
+  （从输出流剥离控制行，处理跨 chunk 的半截 magic，返回值保留其余字节）与
+  terminalTabLabel（空串回退 "Terminal N"，对应原版 idle 判定）；TerminalPane 的
+  stdout 先过剥离器再写终端，经 onTitle 上报；ThreadView 存 terminalTitleByPane
+  并用于抽屉标签文本与无障碍名。
+  偏差（记于此）：本机 pty 才报标题（pipe 回退与 SSH 晚到的前端进程不刷新）；
+  轮询间隔 1s（原版随进程表轮询）；控制行借用 RS 前缀（与 RESIZE/KILL 同通道），
+  理论上前台程序输出裸 RS+TITLE: 会被吞掉。
+  验证：新增 terminal titles 测试（多标题剥离、跨 chunk 半截 magic、未换行标题
+  暂存、标签回退）；另用真实 broker 在本机跑 attach 验证：空闲 "" → sleep 作业
+  "sleep" → 结束后回 ""（三段 TITLE 行，输出中无残留 RS）。

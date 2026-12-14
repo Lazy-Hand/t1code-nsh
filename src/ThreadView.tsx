@@ -24,6 +24,7 @@ import {
   killTerminalSession,
   TerminalPane,
 } from "./TerminalPane";
+import { terminalTabLabel } from "./terminalTitle";
 import {
   isTextAttachment,
   isSupportedImageMime,
@@ -514,6 +515,8 @@ export function ThreadView(props: {
     sizes?: number[];
   };
   const terminalGroupsByThread = signal<Record<string, TerminalGroupsRecord>>({});
+  /** Foreground process name per pane (broker title lines). */
+  const terminalTitleByPane = signal<Record<string, string>>({});
   const groupsOf = (tid: string): TerminalGroupsRecord =>
     terminalGroupsByThread()[tid] ?? {
       groups: [{ ids: ["term-1"], active: "term-1", orientation: "row" }],
@@ -2847,7 +2850,10 @@ export function ThreadView(props: {
           </View>
                     <View class="flex-row items-center gap-1 px-2 pt-1.5 pb-1">
             {paneStateOf(props.thread.id).ids.map((id) => {
-              const label = getTerminalLabel(id);
+              const label = terminalTabLabel(
+                terminalTitleByPane()[id],
+                getTerminalLabel(id),
+              );
               const isActiveTab = paneStateOf(props.thread.id).active === id;
               return (
                 <View
@@ -2966,7 +2972,13 @@ export function ThreadView(props: {
                   toolbar={false}
                   active={id === paneStateOf(props.thread.id).active}
                   sessionKey={drawerTerminalSessionKey(props.thread.id, id)}
-                  label={getTerminalLabel(id)}
+                  label={terminalTabLabel(
+                    terminalTitleByPane()[id],
+                    getTerminalLabel(id),
+                  )}
+                  onTitle={(title) =>
+                    terminalTitleByPane.set({ ...terminalTitleByPane(), [id]: title })
+                  }
                 />
               </View>,
             ])}
