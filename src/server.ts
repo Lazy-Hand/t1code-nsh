@@ -8,7 +8,7 @@
  * the server ends itself when the app stops heartbeating, so a killed app leaves
  * no orphan. See server/ for the Rust implementation and docs/PLAN.md.
  */
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, stat, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { spawn } from "process";
 import { signal } from "nsh";
@@ -135,10 +135,13 @@ export async function ensureServerBinary(): Promise<string | null> {
   const dataDir = appDataDir();
   const home = homedir() ?? "";
   const target = serverBinaryPath(dataDir);
-  const existing = await readFile(target).catch(() => null);
-  if (existing && existing.byteLength >= SERVER_BINARY_MIN_BYTES) return target;
+  // stat first: a copy already in place is the common case and is 2 MB.
+  const existing = await stat(target).catch(() => null);
+  if (existing && existing.size >= SERVER_BINARY_MIN_BYTES) return target;
   for (const candidate of serverBinaryCandidates(home, dataDir)) {
     if (candidate === target) continue;
+    const info = await stat(candidate).catch(() => null);
+    if (!info || info.size < SERVER_BINARY_MIN_BYTES) continue;
     const bytes = await readFile(candidate).catch(() => null);
     if (!bytes || bytes.byteLength < SERVER_BINARY_MIN_BYTES) continue;
     try {
