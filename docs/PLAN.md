@@ -5046,3 +5046,17 @@ PR checks 摘要（2026-12-14，P1-f）：
   单句（项目名内联），下方仍是 "or start without a project"。
   验证：终端相关 13 个测试全部通过（含改写后的抽屉标签/分组/拖拽/快捷键用例），
   nsh check 0；布局与原版截图一致（侧栏 + 单终端浮动工具栏）。
+
+终端：stray "%"、初始尺寸与分隔线（2026-12-14）：
+  现象：每次向右分屏，已有终端出现一行 "%"。排查：抓取 pty 原始字节发现开头是
+  zsh 的 PROMPT_SP 序列（反显 "%" + 空格 + "\r \r"），终端本应用回车+空格擦除它；
+  NSH 的 Terminal 把该行保留成可见的 "%"。同时原版 TerminalSplitPanes 用 pane 的
+  border-l/border-t（1px，active 用 border-border、其余 border-border/70）分隔，
+  NSH 之前只有 5px 透明拖拽条，看起来“没有边框”。
+  修复：src/terminalOutput.ts 的 stripPromptEolMark（纯函数，剥掉 mark + 尾随空格 +
+  "\r \r"），TerminalPane 的 sidecar 轮询、broker stdout/stderr 写入前统一过滤；
+  分隔条改为 5px 命中区 + 其中 1px 的 bg-border 线（保留拖拽）；终端启动改为等首帧
+  布局尺寸后再创建 pty（broker attach 增加 cols/rows 参数，shell 直接以最终尺寸
+  fork，避免启动即 resize），并给 resize 加 80ms 防抖与 <2 行列保护。
+  验证：macOS 测试宿主复现 3 pane 时 2 个 "%" → 修复后 count=0，截图三 pane 干净带
+  分隔线/侧栏；终端测试 14/14（含新的 stripPromptEolMark 测试）。

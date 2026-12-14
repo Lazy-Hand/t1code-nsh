@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import { Icon } from "./Icon";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import { splitTerminalTitles } from "./terminalTitle";
+import { stripPromptEolMark } from "./terminalOutput";
 import { environmentServer, environmentServerReady } from "./server";
 import {
   createTerminalSession,
@@ -49,10 +50,10 @@ def shell_argv(argv_json):
             pass
     shell = os.environ.get("SHELL", "/bin/zsh")
     return [shell, "-i"]
-def fork_shell(argv):
+def fork_shell(argv, cols="80", rows="24"):
     master, slave = pty.openpty()
     try:
-        set_winsize(master, int(os.environ.get("PTY_COLS", "80")), int(os.environ.get("PTY_ROWS", "24")))
+        set_winsize(master, int(cols or "80"), int(rows or "24"))
     except Exception:
         pass
     pid = os.fork()
@@ -125,12 +126,12 @@ def foreground_title(master, shell_pid):
     if not fg or fg <= 0 or fg == shell_pid:
         return ""
     return process_name(fg)[:60]
-def serve(sock_path, argv_json):
+def serve(sock_path, argv_json, cols="80", rows="24"):
     try:
         os.unlink(sock_path)
     except OSError:
         pass
-    pid, master = fork_shell(shell_argv(argv_json))
+    pid, master = fork_shell(shell_argv(argv_json), cols, rows)
     lsock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         lsock.bind(sock_path)
@@ -335,7 +336,7 @@ def serve(sock_path, argv_json):
         except OSError:
             pass
     cleanup()
-def attach(sock_path, argv_json):
+def attach(sock_path, argv_json, cols="80", rows="24"):
     sock = None
     for attempt in range(60):
         try:
@@ -347,7 +348,7 @@ def attach(sock_path, argv_json):
             if attempt == 0:
                 try:
                     subprocess.Popen(
-                        [sys.executable, os.path.abspath(__file__), "serve", sock_path, argv_json or ""],
+                        [sys.executable, os.path.abspath(__file__), "serve", sock_path, argv_json or "", str(cols), str(rows)],
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
@@ -437,10 +438,10 @@ def kill(sock_path):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "serve":
-        serve(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+        serve(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4] if len(sys.argv) > 4 else "80", sys.argv[5] if len(sys.argv) > 5 else "24")
         return
     if mode == "attach":
-        sys.exit(attach(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""))
+        sys.exit(attach(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "", sys.argv[4] if len(sys.argv) > 4 else "80", sys.argv[5] if len(sys.argv) > 5 else "24"))
     if mode == "kill":
         sys.exit(kill(sys.argv[2]))
     sys.exit(2)
@@ -572,6 +573,7 @@ export function TerminalPane(props: {
   let sidecarKey: string | null = null;
   let sidecarSeq = 0;
   let sidecarTimer: ReturnType<typeof setInterval> | null = null;
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const stopSidecarPolling = () => {
     if (sidecarTimer) {
       clearInterval(sidecarTimer);
@@ -590,7 +592,7 @@ export function TerminalPane(props: {
         .then((out) => {
           if (gen !== generation || !out) return;
           if (out.data) {
-            terminal?.write(out.data);
+            terminal?.write(stripPromptEolMark(out.data));
             sidecarSeq = out.seq;
           }
           if (out.exited) {
@@ -622,6 +624,25 @@ export function TerminalPane(props: {
     } else {
       bufferedInput.push(data);
     }
+  };
+  /** The pty is resized once the pane has settled: transient sizes while a
+   * split lays out (and sizes under two cells) garble the shell's redraw. */
+  const queueResize = (cols: number, rows: number) => {
+    lastSize = { cols, rows };
+    if (cols < 2 || rows < 2) return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      if (sidecarKey) {
+        void resizeTerminal(sidecarKey, cols, rows);
+        return;
+      }
+      if (ptyMode) {
+        try {
+          shell?.write("\u001eRESIZE:" + String(cols) + "x" + String(rows) + "\n");
+        } catch {}
+      }
+    }, 80);
   };
   let generation = 0;
   const sessionKeyNow = () =>
@@ -673,7 +694,17 @@ export function TerminalPane(props: {
         const argvJson = props.env
           ? JSON.stringify(buildSshTerminalArgv(props.env, props.cwd))
           : "";
-        shell = spawn("/usr/bin/python3", [broker, "attach", sock, argvJson], {
+        shell = spawn(
+          "/usr/bin/python3",
+          [
+            broker,
+            "attach",
+            sock,
+            argvJson,
+            String(lastSize?.cols ?? 80),
+            String(lastSize?.rows ?? 24),
+          ],
+          {
           stdin: "pipe",
           // Project paths are stored display-style ("~/..."); spawn
           // needs a real directory or it fails with ENOENT. The broker
@@ -684,14 +715,14 @@ export function TerminalPane(props: {
         shell.on("stdout", (chunk) => {
           const split = splitTerminalTitles(chunk, titleCarry);
           titleCarry = split.carry;
-          if (split.data) terminal?.write(split.data);
+          if (split.data) terminal?.write(stripPromptEolMark(split.data));
           for (const title of split.titles) {
             try {
               props.onTitle?.(title);
             } catch {}
           }
         });
-        shell.on("stderr", (chunk) => terminal?.write(chunk));
+        shell.on("stderr", (chunk) => terminal?.write(stripPromptEolMark(String(chunk))));
         shell.on("exit", (r) => {
           if (gen !== generation) return;
           terminal?.write(
@@ -745,10 +776,19 @@ export function TerminalPane(props: {
         }
       }
   };
+  let startFallback: ReturnType<typeof setTimeout> | null = null;
+  const beginSession = () => {
+    if (started || !terminal) return;
+    started = true;
+    if (startFallback) {
+      clearTimeout(startFallback);
+      startFallback = null;
+    }
+    void launch();
+  };
   const startTerminal = (ref: TerminalRef) => {
     terminal = ref;
     if (started || !terminal) return;
-    started = true;
     // Focus so the emulator draws its block cursor and keys go to
     // the shell (original focuses the terminal when the drawer opens).
     if (props.active !== false) {
@@ -756,7 +796,10 @@ export function TerminalPane(props: {
         terminal.focus();
       } catch {}
     }
-    void launch();
+    // Wait for the pane's first size: a resize before the shell's first
+    // prompt makes zsh print its EOL mark (a stray "%" line). The timeout
+    // covers hosts that never report a layout.
+    startFallback = setTimeout(beginSession, 300);
   };
   const terminateSession = () => {
     if (sidecarKey) {
@@ -800,6 +843,10 @@ export function TerminalPane(props: {
   effect(() => {
     return () => {
       // The server keeps the session for a reattach; only the view leaves.
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = null;
+      if (startFallback) clearTimeout(startFallback);
+      startFallback = null;
       stopSidecarPolling();
       sidecarKey = null;
       try {
@@ -854,13 +901,11 @@ export function TerminalPane(props: {
         onData={(e) => sendInput(e.data)}
         onResize={(e) => {
           lastSize = { cols: e.cols, rows: e.rows };
-          if (sidecarKey) {
-            void resizeTerminal(sidecarKey, e.cols, e.rows);
-          } else if (ptyMode) {
-            try {
-              shell?.write(`\u001eRESIZE:${e.cols}x${e.rows}\n`);
-            } catch {}
+          if (!started) {
+            beginSession();
+            return;
           }
+          queueResize(e.cols, e.rows);
         }}
         class="flex-1 px-1.5"
       />

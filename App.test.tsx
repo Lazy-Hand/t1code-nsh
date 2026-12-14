@@ -8651,6 +8651,15 @@ test("tools page: unlisted turned-off agent server shows Turn on and persists", 
   );
 });
 
+test("terminal output: zsh PROMPT_SP end-of-line marks are stripped", async () => {
+  const T = await import("./src/terminalOutput");
+  const mark = "\u001b[1m\u001b[7m%\u001b[27m\u001b[1m\u001b[0m";
+  expect(T.stripPromptEolMark("abc" + mark + "   \r \rHELLO")).toBe("abcHELLO");
+  expect(T.stripPromptEolMark(mark + " ".repeat(10) + "\r \r")).toBe("");
+  expect(T.stripPromptEolMark("plain output")).toBe("plain output");
+  expect(T.stripPromptEolMark(mark + "no erase")).toBe("no erase");
+});
+
 test("environment server: runtime file, URLs and RPC helpers", async () => {
   const S = await import("./src/server");
   const runtime = {

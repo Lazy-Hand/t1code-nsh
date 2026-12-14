@@ -2884,8 +2884,8 @@ export function ThreadView(props: {
                 <View
                   class={
                     paneStateOf(props.thread.id).orientation === "column"
-                      ? "h-[5px] shrink-0 bg-transparent hover:bg-accent/60"
-                      : "w-[5px] shrink-0 bg-transparent hover:bg-accent/60"
+                      ? "h-[5px] shrink-0 bg-transparent"
+                      : "w-[5px] shrink-0 bg-transparent"
                   }
                   style={{
                     cursor:
@@ -2930,7 +2930,15 @@ export function ThreadView(props: {
                   onResponderRelease={() => {
                     paneDrag = null;
                   }}
-                />
+                >
+                  <View
+                    class={
+                      paneStateOf(props.thread.id).orientation === "column"
+                        ? "w-full h-px bg-border"
+                        : "h-full w-px bg-border"
+                    }
+                  />
+                </View>
               ) : null,
               <View
                 testID="terminal-pane"
