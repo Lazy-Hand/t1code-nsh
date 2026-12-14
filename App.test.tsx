@@ -8671,6 +8671,54 @@ test("environment server: runtime file, URLs and RPC helpers", async () => {
   expect(S.SERVER_PROTOCOL).toBe(1);
 });
 
+test("environment server terminal: request shapes and output parsing", async () => {
+  const T = await import("./src/serverTerminal");
+  const S = await import("./src/server");
+  expect(S.environmentServerReady()).toBe(false);
+  expect(
+    JSON.parse(
+      T.terminalCreateBody({ key: "drawer:t1:term-1", cols: 80, rows: 24 }),
+    ),
+  ).toEqual({ key: "drawer:t1:term-1", argv: [], cols: 80, rows: 24 });
+  expect(
+    JSON.parse(
+      T.terminalCreateBody({
+        key: "k",
+        argv: ["/bin/zsh", "-i"],
+        cwd: "/tmp",
+        cols: 100,
+        rows: 30,
+      }),
+    ),
+  ).toEqual({ key: "k", argv: ["/bin/zsh", "-i"], cwd: "/tmp", cols: 100, rows: 30 });
+  expect(JSON.parse(T.terminalInputBody("k", "ls\n"))).toEqual({ key: "k", data: "ls\n" });
+  expect(JSON.parse(T.terminalResizeBody("k", 120, 40))).toEqual({
+    key: "k",
+    cols: 120,
+    rows: 40,
+  });
+  expect(JSON.parse(T.terminalKillBody("k"))).toEqual({ key: "k" });
+  expect(T.terminalOutputPath("drawer:t1:term-1", 42)).toBe(
+    "/api/terminal/output?key=drawer%3At1%3Aterm-1&after=42",
+  );
+  expect(T.terminalOutputPath("k", -3)).toBe("/api/terminal/output?key=k&after=0");
+  expect(
+    T.parseTerminalOutput({
+      ok: true,
+      result: { seq: 7, data: "hi", exited: true, exitCode: 0 },
+    }),
+  ).toEqual({ seq: 7, data: "hi", exited: true, exitCode: 0 });
+  expect(T.parseTerminalOutput({ ok: true, result: { seq: 1, data: "x" } })).toEqual({
+    seq: 1,
+    data: "x",
+    exited: false,
+    exitCode: null,
+  });
+  expect(T.parseTerminalOutput({ ok: false })).toBe(null);
+  expect(T.parseTerminalOutput(null)).toBe(null);
+  expect(T.parseTerminalOutput({ ok: true, result: { seq: "1", data: "x" } })).toBe(null);
+});
+
 test("environment server: the diagnostics row reports the local server", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("Settings");

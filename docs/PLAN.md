@@ -4967,3 +4967,14 @@ PR checks 摘要（2026-12-14，P1-f）：
   会话 404、shutdown 退出。
   下一步：TerminalPane 客户端改走 sidecar（轮询 output 或 WS 流），python broker 保留
   回退；之后迁移 provider stdio 会话与 MCP 注入。
+
+环境服务 sidecar：终端客户端接线（2026-12-14）：
+  slice 2 后半：TerminalPane 在环境服务 ready 时改走 sidecar 终端端点
+  （src/serverTerminal.ts：create/input/resize/kill/output 请求形状与输出解析；
+  server.ts 增 environmentFetch + environmentServerReady），50ms 轮询 output
+  游标写回终端；抽屉在服务仍 starting 时最多等 1s 再决定，避免半路回退；卸载只停
+  轮询与本地键，服务端会话保留供重连；关闭/重启走 /kill（服务端进程组 SIGKILL）。
+  python broker 仍是回退（headless、服务不可用）。
+  验证：纯函数测试（请求体/输出 URL/解析/非法形状）+ 现有终端测试全过
+  （抽屉标签/关闭确认/持久化/侧边栏字形）；真实服务端已被 curl 冒烟覆盖
+  （create→output→input→resize→kill→404）。桌面端到端（nsh run）留手动回归。

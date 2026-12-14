@@ -8,6 +8,14 @@ import { t } from "./i18n";
 import { Icon } from "./Icon";
 import { mkdir, unlink, writeFile } from "fs/promises";
 import { splitTerminalTitles } from "./terminalTitle";
+import { environmentServer, environmentServerReady } from "./server";
+import {
+  createTerminalSession,
+  killTerminal,
+  readTerminalOutput,
+  resizeTerminal,
+  sendTerminalInput,
+} from "./serverTerminal";
 
 /**
  * PTY broker (python3 stdlib): a small daemon owns the shell on a
@@ -560,7 +568,50 @@ export function TerminalPane(props: {
   if (props.initialInput) bufferedInput.push(props.initialInput);
   const failed = signal(false);
   let titleCarry = "";
+  // The desktop path: the environment server owns the PTY (serverTerminal.ts).
+  let sidecarKey: string | null = null;
+  let sidecarSeq = 0;
+  let sidecarTimer: ReturnType<typeof setInterval> | null = null;
+  const stopSidecarPolling = () => {
+    if (sidecarTimer) {
+      clearInterval(sidecarTimer);
+      sidecarTimer = null;
+    }
+  };
+  const startSidecarPolling = (gen: number) => {
+    stopSidecarPolling();
+    const key = sidecarKey;
+    if (!key) return;
+    let busy = false;
+    sidecarTimer = setInterval(() => {
+      if (busy || gen !== generation) return;
+      busy = true;
+      void readTerminalOutput(key, sidecarSeq)
+        .then((out) => {
+          if (gen !== generation || !out) return;
+          if (out.data) {
+            terminal?.write(out.data);
+            sidecarSeq = out.seq;
+          }
+          if (out.exited) {
+            stopSidecarPolling();
+            terminal?.write(
+              "\r\n[shell exited" +
+                (out.exitCode != null ? " code " + String(out.exitCode) : "") +
+                "]\r\n",
+            );
+          }
+        })
+        .finally(() => {
+          busy = false;
+        });
+    }, 50);
+  };
   const sendInput = (data: string) => {
+    if (sidecarKey) {
+      void sendTerminalInput(sidecarKey, data);
+      return;
+    }
     if (!ptyMode) terminal?.write(data);
     if (shell) {
       try {
@@ -584,6 +635,37 @@ export function TerminalPane(props: {
   };
   const launch = async () => {
     const gen = ++generation;
+    // The environment server owns the PTY when it is running (desktop);
+    // headless and server-less runs fall back to the python broker below.
+    // A drawer opened during startup waits for it rather than splitting paths.
+    if (!environmentServerReady() && environmentServer().phase === "starting") {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (environmentServer().phase !== "starting") break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (gen !== generation) return;
+    }
+    if (environmentServerReady()) {
+      const key = sessionKeyNow();
+      const created = await createTerminalSession({
+        key,
+        argv: props.env ? buildSshTerminalArgv(props.env, props.cwd) : [],
+        cwd: props.env ? null : expandedCwd(),
+        cols: lastSize?.cols ?? 80,
+        rows: lastSize?.rows ?? 24,
+      });
+      if (gen !== generation) return;
+      if (created) {
+        ptyMode = true;
+        sidecarKey = key;
+        sidecarSeq = 0;
+        startSidecarPolling(gen);
+        const queued = bufferedInput;
+        bufferedInput = [];
+        for (const data of queued) void sendTerminalInput(key, data);
+        return;
+      }
+    }
       try {
         const broker = await brokerPath();
         if (gen !== generation) return;
@@ -677,6 +759,14 @@ export function TerminalPane(props: {
     void launch();
   };
   const terminateSession = () => {
+    if (sidecarKey) {
+      const key = sidecarKey;
+      sidecarKey = null;
+      stopSidecarPolling();
+      void killTerminal(key);
+      killShell();
+      return;
+    }
     try {
       shell?.write("\u001eKILL\n");
     } catch {}
@@ -709,6 +799,9 @@ export function TerminalPane(props: {
   });
   effect(() => {
     return () => {
+      // The server keeps the session for a reattach; only the view leaves.
+      stopSidecarPolling();
+      sidecarKey = null;
       try {
         shell?.kill();
       } catch {}
@@ -761,7 +854,9 @@ export function TerminalPane(props: {
         onData={(e) => sendInput(e.data)}
         onResize={(e) => {
           lastSize = { cols: e.cols, rows: e.rows };
-          if (ptyMode) {
+          if (sidecarKey) {
+            void resizeTerminal(sidecarKey, e.cols, e.rows);
+          } else if (ptyMode) {
             try {
               shell?.write(`\u001eRESIZE:${e.cols}x${e.rows}\n`);
             } catch {}

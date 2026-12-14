@@ -177,6 +177,30 @@ export async function fetchServerHealth(): Promise<EnvironmentHealth | null> {
   }
 }
 
+/** Whether the environment server answered health and is usable. */
+export function environmentServerReady(): boolean {
+  return environmentServer().phase === "ready";
+}
+
+/** A loopback request to the running server (bearer auth added); null when
+ * the server is not running. */
+export async function environmentFetch(
+  path: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+): Promise<Response | null> {
+  const info = runtime;
+  if (!info) return null;
+  try {
+    return await fetch(serverUrl(info.port, path), {
+      method: init?.method ?? "GET",
+      headers: { ...authHeader(info.token), ...(init?.headers ?? {}) },
+      ...(init?.body === undefined ? {} : { body: init.body }),
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** One RPC call; null when the server is not running or refused it. */
 export async function callEnvironmentServer<T = unknown>(
   method: string,
