@@ -69,7 +69,7 @@ Mixed，RetentionInput placeholder），选中即写入所有已选目标（13 �
 
 ### Wave B — 侧边栏与线程行（M03、M04）
 - [x] M03 外壳：宽度持久化（sidebar-width.v1，onResize 落盘，min=max(208,13×界面字号)、max=视口−640 与原版 threadSidebarWidth 常量一致）、折叠态持久化（sidebar-open.v1，loaded 门控 effect；折叠仍为隐藏面板，原版 icon rail 记偏差）、品牌行改按钮（aria“T3 Code home”、点击新建线程）、历史按钮补快捷键 tooltip、搜索 aria 改“Search threads”、项目作用域菜单补搜索过滤+空状态+行处置顶/设置按钮+触发器作用域 aria、页脚补提供方更新提醒 pill（原版 warning 文案、dismiss 至状态变化、点击开 Providers）。阶段背景已确认无图（release 通道），Dev pill 保留。搜索结果下拉与多选作用域、环境徽章记偏差（见 PLAN）。
-- [x] M04 HoverCard：环境行按项目环境显示（SSH 显示服务器图标+标签、本机显示机器名）、分支不一致警告行落地（本地项目当前分支真实探测，条件与原文一致，本地结账限定）；主机压力/移交来源/终端计数/上次错误四项判定为无数据源记偏差，PR 页脚维持文本行（富列表需 PR 数据模型，记偏差）。
+- [x] M04 HoverCard：环境行按项目环境显示（SSH 显示服务器图标+标签、本机显示机器名）、分支不一致警告行落地（本地项目当前分支真实探测，条件与原文一致，本地结账限定）；主机压力/移交来源/上次错误三项判定为无数据源记偏差，PR 页脚维持文本行（富列表需 PR 数据模型，记偏差）。本轮补：侧边栏行 terminals 令牌落地——打开过抽屉的线程在默认底行显示终端字形（计数来自 broker 会话，按线程记录并持久化，原版 ThreadRowTrailingStatus 的 running terminal 指示）。
 - [x] M04 右键菜单：按 threadActionMenu.logic.ts 全读对齐顺序与门控（Find 置顶且按处理器门控、分支/置顶/安顿/延后/分组/重命名/重生成/未读/移动/续接/过滤/自动安顿/复制（子项图标补齐）/项目设置/归档/删除；延后自定义分隔线按预设有无；bot 短菜单经核对已一致）。弹出窗/访客共享/转为项目三项无表面缺失记偏差，草稿菜单变体不适用（NSH 草稿为真实线程的输入文本），子集缺失图标用替代记偏差（见 PLAN）。
 
 ### Wave C — 聊天/Composer/选择器（M05–M07、M09）

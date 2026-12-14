@@ -241,6 +241,7 @@ import {
   t,
 } from "./src/i18n";
 import { ThreadView, type QueuedMessage } from "./src/ThreadView";
+import { loadTerminalThreads, noteTerminalThread } from "./src/terminalSessions";
 import {
   applyAppearance,
   BUILT_IN_THEME_PALETTES,
@@ -2025,6 +2026,7 @@ function App() {
     languageSetting.set(lang);
     applyLanguageSetting(lang);
     general.set(await loadGeneralSettings());
+    void loadTerminalThreads();
     try {
       const lastEditor = await Storage.getItem(LAST_EDITOR_STORAGE_KEY);
       if (lastEditor) lastEditorId.set(lastEditor);
@@ -4135,6 +4137,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 onTerminalCloseRequest={requestTerminalClose}
                 terminalOpen={bottomTerminalOpen()}
                 onToggleTerminal={toggleBottomTerminal}
+                onTerminalPanes={(threadId, count) => noteTerminalThread(threadId, count)}
                 projectActions={activeProjectActions()}
                 onRunProjectAction={(a) => runProjectAction(selected().projectId, a)}
                 onOpenProjectActions={() => openSettingsAt("projects")}

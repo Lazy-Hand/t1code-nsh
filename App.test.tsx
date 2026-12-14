@@ -7601,6 +7601,27 @@ test("settings search ranking: title beats section match, tokens across fields",
   expect(ids("zzz-no-such-setting")).toEqual([]);
 });
 
+test("sidebar terminals glyph: a thread that opened its drawer records panes", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const recorded = () => {
+    try {
+      return JSON.parse(app.storage()["t1code-nsh.terminal-threads.v1"] ?? "{}") as Record<
+        string,
+        number
+      >;
+    } catch {
+      return {};
+    }
+  };
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  expect(Object.keys(recorded()).length).toBe(0);
+  await app.press("label:Toggle terminal drawer");
+  await app.waitUntil(() => Object.values(recorded()).some((n) => n >= 1));
+  // Closing the drawer keeps the sessions (they persist in the broker).
+  await app.press("label:Toggle terminal drawer");
+  await app.waitUntil(() => Object.values(recorded()).some((n) => n >= 1));
+});
+
 test("saved views: save, rename and delete from the views menu", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("label:Pull requests");

@@ -4459,3 +4459,16 @@ Mixed 行改为可点选择器（2026-12-14，P0 批次续）：
   （Projects 页 envMode 选择器含 __inherit → null，见 11684 行），无需改动。
   验证：新增测试 mixed select rows: choosing a value applies to every scoped target
   （本地 full vs build-box supervised → 显示 Mixed → 选择 Full access 后写入所有环境）。
+
+侧边栏"运行中终端"指示（2026-12-14）：
+  原版由服务端终端会话推断（state/terminalSessions.ts 的
+  selectRunningSubprocessTerminalIds + ThreadStatusIndicators.tsx 的
+  ThreadRowTrailingStatus：有运行中终端时行尾显示 TerminalIcon 与标签）。
+  NSH 的 PTY broker 会话按抽屉 pane 存在且跨重载/重启存活，故新增
+  src/terminalSessions.ts（Storage t1code-nsh.terminal-threads.v1，threadId → pane 数，
+  noteTerminalThread 去重写盘），ThreadView 在抽屉打开后回报 pane 数，
+  App 启动加载；Sidebar 的 terminals 令牌由"恒 false"改为按记录渲染终端字形
+  （tooltip/aria：Terminal running / %{count} terminals running），默认底行本就含
+  terminals 令牌，无需改默认布局。issues/subagents 令牌仍无数据源（NSH 无关联
+  issue 与子代理模型），记偏差。
+  验证：新增测试 sidebar terminals glyph（开抽屉后记录 pane 数，关抽屉保留）。

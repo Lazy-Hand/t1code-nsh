@@ -343,6 +343,8 @@ export function ThreadView(props: {
   onTerminalCloseRequest?: (proceed: () => void) => void;
   workspacePath?: string;
   terminalOpen?: boolean;
+  /** The thread has terminal panes open (the sidebar's terminals glyph). */
+  onTerminalPanes?: (threadId: string, paneCount: number) => void;
   lastUsage?: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
   onToggleTerminal?: () => void;
   projectActions?: ProjectAction[];
@@ -455,6 +457,12 @@ export function ThreadView(props: {
   const newPaneId = (tid: string) => nextTerminalId(paneStateOf(tid).ids);
   const paneStateOf = (tid: string): PaneState =>
     panesByThread()[tid] ?? { ids: ["term-1"], active: "term-1", orientation: "row" };
+  // A thread that opened its drawer has live broker sessions (they persist
+  // across pane unmounts and restarts), which the sidebar row shows.
+  effect(() => {
+    if (!terminalOpen()) return;
+    props.onTerminalPanes?.(props.thread.id, paneStateOf(props.thread.id).ids.length);
+  });
   const setPaneState = (tid: string, s: PaneState) => {
     const next = { ...panesByThread(), [tid]: s };
     panesByThread.set(next);

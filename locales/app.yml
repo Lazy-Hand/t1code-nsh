@@ -6692,3 +6692,9 @@ _version: 2
 "Delete view":
   en: "Delete view"
   zh: "删除视图"
+"Terminal running":
+  en: "Terminal running"
+  zh: "终端运行中"
+"%{count} terminals running":
+  en: "%{count} terminals running"
+  zh: "%{count} 个终端运行中"

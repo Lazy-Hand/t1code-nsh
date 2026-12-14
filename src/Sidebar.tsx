@@ -11,6 +11,7 @@ import {
 import { canSnoozeThread, isThreadSnoozed, machineName, orderThreadsForJump, resolveSnoozePresets, snoozeWakeLabel } from "./agent";
 import type { BotRecord, NavigationEntries, SnoozePresetSetting } from "./persistence";
 import { Button, ContextMenu, HoverCard, Input, Menu, MenuItem, MenuSeparator, Submenu, TitleBar } from "nsh/base";
+import { terminalThreads } from "./terminalSessions";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { projectIconColorHex, projectMonogramStyle, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
@@ -198,9 +199,10 @@ export function SidebarRowLines(props: {
       case "time":
         return Boolean(thread.updatedAt) || statusRight !== null;
       case "terminals":
+        return (terminalThreads()[thread.id] ?? 0) > 0;
       case "issues":
       case "subagents":
-        // NSH threads carry no terminal/subagent/issue counts.
+        // NSH threads carry no linked-issue or subagent counts.
         return false;
       default:
         return true;
@@ -262,6 +264,19 @@ export function SidebarRowLines(props: {
             <Icon name="git-pull-request" size={12} color="#7c3aed" />
           </View>
         ) : null;
+      case "terminals": {
+        const count = terminalThreads()[thread.id] ?? 0;
+        if (count <= 0) return null;
+        const label =
+          count === 1
+            ? t("Terminal running")
+            : t("%{count} terminals running", { count: String(count) });
+        return (
+          <View tooltip={label} accessibilityLabel={label} class="shrink-0">
+            <Icon name="terminal" size={12} color={secondary} />
+          </View>
+        );
+      }
       case "agents":
         return brandName ? (
           <View class="opacity-60 shrink-0">
