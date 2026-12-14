@@ -1,5 +1,5 @@
 import { homedir } from "os";
-import { mkdir, readFile, unlink, writeFile } from "fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "fs/promises";
 import { platform, run, spawn } from "process";
 import { signal, Storage } from "nsh";
 import { formatDateTimeTimestamp, formatRelativeElapsedLabel, formatTimeOfDay, t, type TranslationKey } from "./i18n";
@@ -294,6 +294,19 @@ export interface ProviderProbe {
   realPath?: string | null;
   /** Launcher forwarding the binary (original isLauncherExecutable). */
   shim?: "mise" | "volta" | "aqua" | null;
+  /** Size and mtime of the real binary; a version probe reuses itself while
+   * this is unchanged (original localBinaryFingerprint). */
+  fingerprint?: string | null;
+}
+
+/** Pure: the identity of an installed binary (original fingerprint format,
+ * without the inode NSH's stat does not report). */
+export function localBinaryFingerprint(
+  path: string,
+  size: number,
+  mtimeMs: number,
+): string {
+  return path + ":" + String(size) + ":" + String(Math.floor(mtimeMs));
 }
 
 /** Pure: the launcher shim a path names (mise/volta/aqua), if any. */
@@ -442,6 +455,7 @@ export async function probeProviderBinary(
   kind: string,
   executable: string,
   env: { name: string; value: string }[],
+  cached?: { version?: string | null; fingerprint?: string | null } | null,
 ): Promise<ProviderProbe> {
   const probe: ProviderProbe = {
     path: null,
@@ -533,15 +547,32 @@ export async function probeProviderBinary(
   const real = await resolveBinaryRealPath(path);
   probe.realPath = real && real !== path ? real : null;
   probe.shim = binaryShimName(probe.realPath ?? path);
+  probe.fingerprint = null;
+  if (probe.realPath) {
+    const info = await stat(probe.realPath).catch(() => null);
+    if (info) {
+      probe.fingerprint = localBinaryFingerprint(
+        probe.realPath,
+        info.size,
+        info.mtimeMs,
+      );
+    }
+  }
+  // An unchanged binary keeps its version (the login-shell probe is slow).
+  const reused =
+    cached?.version && probe.fingerprint && cached.fingerprint === probe.fingerprint
+      ? cached.version
+      : null;
   const envPrefix = env
     .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
     .map((e) => `export ${e.name}=${q(e.value)}; `)
     .join("") + "export MISE_OFFLINE=1; "
   const runCli = (args: string) =>
     runQuiet("/bin/zsh", ["-ilc", `${envPrefix}exec ${q(path!)} ${args}`], 15000);
-  const versionOut = await runCli("--version");
+  const versionOut = reused ? null : await runCli("--version");
   const vm = versionOut ? /\d+\.\d+\.\d+/.exec(versionOut) : null;
-  if (vm) probe.version = vm[0];
+  if (reused) probe.version = reused;
+  else if (vm) probe.version = vm[0];
   if (kind === "opencode") {
     const out = await runCli("auth list");
     if (out !== null) probe.authenticated = out.includes("stored");

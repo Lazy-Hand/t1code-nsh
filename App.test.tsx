@@ -7215,6 +7215,13 @@ test("provider probes: shim detection and the persisted real path", async () => 
   expect(A.binaryShimName("/Users/x/.aqua/bin/aqua-proxy")).toBe("aqua");
   expect(A.binaryShimName("/opt/homebrew/bin/opencode")).toBe(null);
   expect(A.binaryShimName("")).toBe(null);
+  // The fingerprint changes when the binary's size or mtime does.
+  expect(A.localBinaryFingerprint("/opt/bin/opencode", 42, 1700.9)).toBe(
+    "/opt/bin/opencode:42:1700",
+  );
+  expect(A.localBinaryFingerprint("/opt/bin/opencode", 43, 1700.9)).not.toBe(
+    A.localBinaryFingerprint("/opt/bin/opencode", 42, 1700.9),
+  );
   const parsed = P.parseProviderProbes(
     JSON.stringify({
       opencode: {
@@ -7224,6 +7231,7 @@ test("provider probes: shim detection and the persisted real path", async () => 
         authDetail: null,
         realPath: "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode",
         shim: "mise",
+        fingerprint: "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode:9:1700",
         at: 5,
       },
     }),
@@ -7232,11 +7240,15 @@ test("provider probes: shim detection and the persisted real path", async () => 
   expect(parsed.opencode?.realPath).toBe(
     "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode",
   );
+  expect(parsed.opencode?.fingerprint).toBe(
+    "/opt/homebrew/Cellar/opencode/1.2.3/bin/opencode:9:1700",
+  );
   const junk = P.parseProviderProbes(
-    JSON.stringify({ opencode: { shim: "nope", realPath: 4 } }),
+    JSON.stringify({ opencode: { shim: "nope", realPath: 4, fingerprint: 7 } }),
   );
   expect(junk.opencode?.shim).toBe(null);
   expect(junk.opencode?.realPath).toBe(null);
+  expect(junk.opencode?.fingerprint).toBe(null);
 });
 
 test("fix failing checks: the prompt lists failures and their logs", async () => {

@@ -2335,6 +2335,8 @@ export interface CachedProviderProbe {
   realPath?: string | null;
   /** Launcher forwarding the binary (mise/volta/aqua). */
   shim?: "mise" | "volta" | "aqua" | null;
+  /** Binary identity the cached version was probed against. */
+  fingerprint?: string | null;
   at: number;
 }
 
@@ -2439,6 +2441,7 @@ export function parseProviderProbes(raw: string | null): Record<string, CachedPr
         realPath: typeof r.realPath === "string" ? r.realPath : null,
         shim:
           r.shim === "mise" || r.shim === "volta" || r.shim === "aqua" ? r.shim : null,
+        fingerprint: typeof r.fingerprint === "string" ? r.fingerprint : null,
         at: typeof r.at === "number" && Number.isFinite(r.at) ? r.at : 0,
       };
     }

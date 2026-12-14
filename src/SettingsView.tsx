@@ -566,6 +566,7 @@ export async function reprobeProviderInstance(
       inst.driver,
       inst.driver === "acpRegistry" ? inst.executable || inst.agentId || "" : inst.executable,
       inst.env,
+      base[key],
     );
     onChange({ ...base, [key]: { ...pr, at: Date.now() } });
   } catch {
@@ -4241,6 +4242,7 @@ function SettingsContent(props: SettingsContentProps) {
           ? inst.executable || inst.agentId || ""
           : inst.executable,
         inst.env,
+        cached,
       )
         .then((pr) => {
           base[k] = { ...pr, at: Date.now() };

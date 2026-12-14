@@ -4872,3 +4872,17 @@ Bots Kubai 图标选择器（2026-12-14，P1-f）：
   验证：新增 kubai icons 测试（目录 51、关键词过滤、data URI 上色、全部 51 个
   图标无 var/color-mix/currentColor 残留、未知图标回退默认 bot、parseBots 默认
   与非法颜色）与 bots UI 测试（搜索过滤后选 rocket、选 rose 色、存储 icon/color）。
+
+探针指纹缓存（2026-12-14，P1-e）：
+  原版 localBinaryProbe 用 localBinaryFingerprint（realExecutablePath:size:mtime:ino）
+  作为探测缓存键：二进制未变时复用版本结果。NSH 之前每次刷新都跑 --version（登录
+  shell，最慢 15s）。本轮：agent.ts 增 localBinaryFingerprint（纯函数，
+  路径:size:floor(mtimeMs)，NSH 的 stat 无 inode 记偏差）、ProviderProbe.fingerprint；
+  probeProviderBinary 在解析 realPath 后 stat 真实二进制写入指纹，并接受可选
+  cached {version,fingerprint}：指纹一致且有缓存版本时跳过 --version（认证类探针
+  仍照常执行）；CachedProviderProbe.fingerprint 持久化并在 parseProviderProbes 校验；
+  reprobeProviderInstance 与设置页定时 runProbes 传入缓存项。
+  偏差（记于此）：无 inode 与启动器 TTL/退避策略（仍按
+  providerHealthRefreshInterval 的整体 TTL 刷新）；包装脚本内容变化只能靠 mtime；
+  真实探针在 headless 不可验证（指纹与持久化有测试）。
+  验证：provider probes 测试补充指纹格式、大小/mtime 变化即变化、缓存解析与非法值归零。
