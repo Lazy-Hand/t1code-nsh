@@ -57,7 +57,9 @@ KEYBINDING_SEARCH_ITEMS；src/keybindingSearchData.ts 由设置页表格生成�
 真正绑定的命令），Tools/Secrets 搜索侧按能力过滤；余：Tools/Secrets 导航门控（原版按服务端
 特性开关隐藏，NSH 无服务端配置面，隐藏会使唯一管理入口不可达，记偏差）、
 T3 Connect 页脚。
-- [x] M10 常规组：General（确认行无障碍标签、Quit shortcut、Show usage consumed 新增）、Chat（mod 修饰键标签按平台）、Diffs（分区标题、逐行重置、Pull requests 区新增）、Appearance（核对无缺行；Colors & themes 原版为 hideTitle 与 NSH 一致）已对齐（见 PLAN）。余项：quit/usage/proactive/PR-links 为存储型设置无运行时消费者；自定义主题编辑器/ artwork 说明未移植（早轮已记）。
+- [x] M10 常规组：General（确认行无障碍标签、Quit shortcut、Show usage consumed 新增）、Chat（mod 修饰键标签按平台）、Diffs（分区标题、逐行重置、Pull requests 区新增）、Appearance（核对无缺行；Colors & themes 原版为 hideTitle 与 NSH 一致）已对齐（见 PLAN）。本轮补：混合作用域行改为真实控件（MiniSelect 支持 null→Mixed，ModelSelect 触发处
+Mixed，RetentionInput placeholder），选中即写入所有已选目标（13 行）；面板动画时长已
+生效。余项：cleanup 规则集选择面、自定义主题编辑器/ artwork 说明未移植（早轮已记）。
 - [x] M11 输入组：Keybindings 页扩为 NSH 实际绑定的全部分组只读列表（原版分组与命令标题，remap 未实现见 PLAN）；Voice 对齐听写模式行（其余转写目的地/麦克风/模型/云/朗读无 NSH 数据面，记偏差）；SnapShot 描述/可见标题/三选一声音/启用门控对齐原版（录制器与捕获运行时未移植）。
 - [x] M12 智能体组：Bots 页按 BotMemoryDrawer/CreateBotDialog/EditBotDialog 全面对齐（git-backed 描述+init/commit+icon.svg、排序/行图标/统计 spans、创建序与占位符、编辑仅 Name、记忆标签页/字节徽章/Purpose/Reload/Close+脏门控、加笔记规范化、删除 Checkbox）；Tools 页修网关凭据判定（HTTPS 不再误判 insecure）、发现空白化密钥、dropped 警告、Turn on/未列行、加载错误行、项目作用域门控、环境目录覆盖、删死代码（见 PLAN）。余项：网关登录流/每服务器图标/权限门控（M19/偏差）、机器人 Kubai 图标与环境选择（无数据源）。
 - [x] M13 会话组：Threads 页（Suggest next prompt 归位并修正默认值 true、Snooze 项目作用域门控/步进器/粘性单位/菜单含 Indefinitely、Model/Fallback/TextGen 的 effort 选择器、自动文案与混合状态、Workspace 标签与重置门控、Days 提交语义与 90 上限、标题说明混合重置、流式混合描述、粘贴路径规范化、Providers 的 Compact idle 重置）、Archived 页（时间戳字段与行文案、排序、图标按钮与右键菜单、直接删除走 App 确认）、Scheduled 页（scheduleLabel/相对时间、行结构重排、溢出菜单+删除确认、编辑器字段顺序/默认值/校验文案/目的地细节、Scroll 收缩修复）已对齐（见 PLAN）。余项：Auto 权限模式、TTS traits 完整形态、webhook/门控脚本/目的地线程搜索、自动 settle 与空闲压缩运行时、深链接。
