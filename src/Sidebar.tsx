@@ -442,6 +442,7 @@ export function Sidebar(props: {
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
   onToggleProjectPin: (project: Project) => void;
+  onUnarchiveProject: (project: Project) => void;
   onOpenProviders: () => void;
   providerUpdates: { name: string; latestVersion: string }[];
   groupsEnabled: boolean;
@@ -537,8 +538,17 @@ export function Sidebar(props: {
     );
     return props.groupsEnabled ? list : list.map((t) => ({ ...t, group: undefined }));
   };
-  const byPinned = (list: Thread[]): Thread[] =>
-    [...list].sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
+  // Pinned threads first; within a tier, threads of pinned projects
+  // first (original #26154: pinned project groups sort to the top).
+  const byPinned = (list: Thread[]): Thread[] => {
+    const pinnedProjects = new Set(props.projects.filter((p) => p.pinned).map((p) => p.id));
+    return [...list].sort(
+      (a, b) =>
+        Number(b.pinned ?? false) - Number(a.pinned ?? false) ||
+        Number(pinnedProjects.has(b.projectId)) -
+          Number(pinnedProjects.has(a.projectId)),
+    );
+  };
   const visibleThreads = (): Thread[] =>
     byPinned(
       filteredThreads().filter(
@@ -1577,6 +1587,7 @@ export function Sidebar(props: {
                 scopeQuery().trim() === "" ||
                 p.name.toLowerCase().includes(scopeQuery().trim().toLowerCase()),
             )
+            .sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false))
             .map((p) => (
               <MenuItem
                 class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
@@ -1622,6 +1633,33 @@ export function Sidebar(props: {
             <Text class="px-3 py-2 text-xs text-muted-foreground">
               {t("No matching projects.")}
             </Text>
+          ) : null}
+          {scopeQuery().trim() === "" && props.projects.some((p) => p.archived) ? (
+            <>
+              <MenuSeparator class="my-1 h-px bg-border" />
+              <Text class="px-2.5 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
+                {t("Archived projects")}
+              </Text>
+              {props.projects
+                .filter((p) => p.archived)
+                .map((p) => (
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                    onSelect={() => scopedProjectId.set(p.id)}
+                  >
+                    {renderProjectBadge(p, props.scheme ?? colorScheme())}
+                    <Text class="flex-1">{p.name}</Text>
+                    <Button
+                      class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+                      accessibilityLabel={t("Unarchive %{name}", { name: p.name })}
+                      tooltip={t("Unarchive %{name}", { name: p.name })}
+                      onPress={() => props.onUnarchiveProject(p)}
+                    >
+                      <Icon name="archive-restore" size={13} color={token("secondary-label")} />
+                    </Button>
+                  </MenuItem>
+                ))}
+            </>
           ) : null}
           <MenuSeparator class="my-1 h-px bg-border" />
           <MenuItem

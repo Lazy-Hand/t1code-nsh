@@ -7307,3 +7307,9 @@ _version: 2
 "Star on GitHub":
   en: "Star on GitHub"
   zh: "在 GitHub 上加星"
+"Archived projects":
+  en: "Archived projects"
+  zh: "已归档项目"
+"Unarchive %{name}":
+  en: "Unarchive %{name}"
+  zh: "取消归档 %{name}"

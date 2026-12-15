@@ -4630,6 +4630,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               onToggleProjectPin={(p) =>
                 updateProjectOverride(p.id, { pinned: p.pinned !== true })
               }
+              onUnarchiveProject={(p) => updateProjectOverride(p.id, { archived: false })}
               onOpenProviders={() => openSettingsAt("providers")}
               onProbeCurrentBranch={(p) =>
                 p.path && (!p.envId || p.envId === LOCAL_ENVIRONMENT_ID)
