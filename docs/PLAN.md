@@ -5282,3 +5282,44 @@ NSH 特有适配与剩余偏差：@提及去掉 scoped-package 排除（NSH 插�
 Schema 长度上限未全量校验；重试错误分类仅按消息正则（NSH 无 TextGenerationError
 类型）。验证：派生单元断言新增 grapheme（组合字符/国旗/ZWJ emoji）、上下文引用、
 围栏、文件链接、@提及、模型提及、引文、重试策略与中文兜底用例。
+
+0.1.6 功能对齐（2026-12-15 续）：原版参考 v0.1.5..v0.1.6 全部 feat 提交与
+2359643（picker Show more）、85bd3f2（隐藏 Ultrathink）、d6d2433（相邻消息合并）、
+00b2d0e（提示框字号）、1d690b4（标题生成中行标记）。先前批次已具备、核对无改动：
+项目 pin/归档基础、model+effort 一体选择器、diff 本地提交选择、文件树拖宽、
+1Password 与环境变量密钥引用、back/forward 按钮。本轮补齐：
+- 提示框跟随界面字号（00b2d0e）：非独立字体时 promptSize = round(interfaceSize*0.875)
+  （原版为硬性缩放的 text-sm；NSH 无 root scale，默认 16 仍得 14）。
+- About 版本复制（bfb44f）：版本行尾按钮复制版本号（原版内嵌于标签），
+  成功/失败走 settings toast（原版为锚定 toast 带错误描述）。
+- 选择器 Legacy 改尾行 Show more/Show less（2359643），展开模型在开关上方；
+  选中不关 picker 原已对齐。
+- 上下文条（961026c）：填充口径 + auto-compact 刻度（catalog 带
+  autoCompactThreshold 时显示；现行 OpenCode 目录无此字段，刻度暂缺省——
+  原版由 provider snapshot 恒提供）；tooltip 改为已用百分比 + 总量 + 阈值行，
+  去掉输入/输出行。
+- 标题生成中：App 跟踪初生成（含重试）与手动重生成的线程集合，侧边栏行标题
+  55% 不透明度（原版 titleRegeneration 标记）。
+- 消息附件形态（e57ae5/1da41f/b8397e5/d6d2433）：图片在气泡上方（原已），
+  snapshot 独立画框 208x112，无文本文件改文件卡（类型图标 + 扩展名·大小），
+  相邻用户消息紧贴堆叠合并圆角，气泡内文件按类型图标。偏差：NSH 无原生
+  音视频组件，音视频走文件卡/芯片；snapshot 无无障碍树内容弹层（附件模型
+  不带该数据）；pasted-text/voice-note 来源类型 NSH 不建模（粘贴直接成文本/文件）。
+- 项目 pin/archive（ffaa1d）：scope 菜单置顶项目在前 + 归档项目区（恢复按钮），
+  线程排序同层按所属项目置顶 tiebreak。偏差：NSH 默认侧边栏无项目文件夹头
+  （boring 模式既有偏差），归档区落在 scope 菜单。
+- 星标提示（d92c437）：发送计数持久化，>5 次后每会话问一次，Dismiss/Star 后
+  永久忽略，gh 查到已加星（pingdotgg/t3code）同样永久忽略；Star 打开原仓库。
+- 侧聊（50c1c5）：/side、/btw（菜单与手打 " /side <提示>"）fork 当前线程为
+  Side chat 并在侧栏面板中发送（主线程不变）、面板输入可续聊、页签关闭丢弃
+  未发送的空 fork、面板可删除当前侧聊线程。偏差：单页签 + 线程 chips（原版
+  每侧聊一个页签绑定父面板）、无 Bring back 合并、首轮强制审批近似为侧聊线程
+  全程 supervised（NSH 无逐轮模式且面板无权限选择器）、启动失败不自动回收。
+范围外/不适用：t3 up 设备向导、t3 service protect、server traces、Pi 导入、
+移动端、营销页、Android EAS（NSH 无对应面）；assembly 高亮（be5a887）NSH 依赖
+原生 DiffView/Markdown 按路径与围栏语言识别、无 NSH 注册表，文件预览纯文本
+（既有简化）；Ultrathink 隐藏（85bd3f2）NSH effort 由目录 traits 驱动、无
+Claude 专属过滤面，未改；composer 富文本/Markdown 双模式（f48fb51）NSH 纯文本
+即 Markdown 源（既有偏差）；trackpad 滑动导航 NSH 类型面无手势钩子。
+验证：nsh check 0；新增星标提示集成用例；model picker 全组、thread management、
+sidebar 全组、right panel 全表面、side thread open target 通过；全量结果见提交。
