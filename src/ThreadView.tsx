@@ -1098,6 +1098,45 @@ export function ThreadView(props: {
     const images = new Set(userImages(msg));
     return (msg.attachments ?? []).filter((a) => !images.has(a));
   };
+  // Original attachment shapes (TimelineUserMessageRow): snapshot
+  // images get their own framed shape, files sent without words get
+  // file cards, and back-to-back user messages stack tight with
+  // joined corners (groupedWithPrevious/groupedWithNext). NSH has no
+  // native audio/video player, so audio/video attachments take the
+  // file-card shape instead of the original inline previews.
+  const isSnapshotAttachment = (a: { name: string }) => a.name.startsWith("Snapshot ");
+  const userSnapshots = (msg: Message) => userImages(msg).filter(isSnapshotAttachment);
+  const userMediaImages = (msg: Message) =>
+    userImages(msg).filter((a) => !isSnapshotAttachment(a));
+  const userFileCardsOnly = (msg: Message) =>
+    msg.text.trim() === "" &&
+    userFiles(msg).length > 0 &&
+    userMediaImages(msg).length === 0 &&
+    userSnapshots(msg).length === 0;
+  const attachmentKindIcon = (a: { mime: string }) =>
+    a.mime.startsWith("audio/")
+      ? "volume2"
+      : a.mime.startsWith("video/")
+        ? "film"
+        : "file-text";
+  const attachmentExtension = (name: string) =>
+    /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toUpperCase() ?? "File";
+  const formatAttachmentBytes = (n: number) =>
+    n < 1024
+      ? n + " B"
+      : n < 1024 * 1024
+        ? (n / 1024).toFixed(1) + " KB"
+        : (n / 1024 / 1024).toFixed(1) + " MB";
+  const groupedWithPrevious = (index: () => number) => {
+    const list = visibleMessages();
+    const i = index();
+    return i > 0 && list[i - 1]?.role === "user";
+  };
+  const groupedWithNext = (index: () => number) => {
+    const list = visibleMessages();
+    const i = index();
+    return i < list.length - 1 && list[i + 1]?.role === "user";
+  };
   const pickerOpen = signal(false);
   const menuSel = signal(0);
   const menuDismissedFor = signal<string | null>(null);
@@ -2742,34 +2781,77 @@ export function ThreadView(props: {
               ) : null}
             </View>
           ) : item().role === "user" ? (
-            <View class="pb-5">
+            <View class={groupedWithNext(index) ? "pb-1" : "pb-5"}>
               <View class="flex-col items-end gap-1">
-                {userImages(item()).length ? (
+                {userSnapshots(item()).length ? (
                   <View class="max-w-[80%] flex-row flex-wrap justify-end gap-1 pb-1">
-                    {userImages(item()).map((a) => (
+                    {userSnapshots(item()).map((a) => (
+                      <View
+                        class="w-[208px] h-[112px] rounded-lg border border-border/80 overflow-hidden bg-card"
+                        onPress={() => {
+                          const imgs = userSnapshots(item());
+                          openExpandedPreview(imgs, imgs.indexOf(a));
+                        }}
+                      >
+                        <Image
+                          src={a.dataUrl}
+                          accessibilityLabel={a.name}
+                          style={{ width: 208, height: 112 }}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+                {userMediaImages(item()).length ? (
+                  <View class="max-w-[80%] flex-row flex-wrap justify-end gap-1 pb-1">
+                    {userMediaImages(item()).map((a) => (
                       <Image
                         src={a.dataUrl}
                         accessibilityLabel={a.name}
                         style={{ width: 180, borderRadius: 12 }}
                         onPress={() => {
-                          const imgs = userImages(item());
+                          const imgs = userMediaImages(item());
                           openExpandedPreview(imgs, imgs.indexOf(a));
                         }}
                       />
                     ))}
                   </View>
                 ) : null}
-                {item().text || userFiles(item()).length ? (
+                {userFileCardsOnly(item()) ? (
+                  <View class="flex-col items-end gap-1">
+                    {userFiles(item()).map((a) => (
+                      <View class="flex-row items-center gap-3 w-64 max-w-full rounded-2xl bg-message py-2 px-2">
+                        <View class="size-9 shrink-0 items-center justify-center rounded-lg bg-background/60">
+                          <Icon name={attachmentKindIcon(a)} size={18} />
+                        </View>
+                        <View class="flex-1 min-w-0">
+                          <Text
+                            class="text-sm font-medium text-message-foreground"
+                            style={{ numberOfLines: 1 }}
+                          >
+                            {a.name}
+                          </Text>
+                          <Text class="text-xs text-muted-foreground tabular-nums">
+                            {attachmentExtension(a.name) + " \u00b7 " + formatAttachmentBytes(a.size)}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+                {(item().text || userFiles(item()).length) && !userFileCardsOnly(item()) ? (
                   <View
                     class={`max-w-[80%] rounded-2xl bg-message px-3 py-3 ${
-                      userImages(item()).length ? "rounded-tr-md" : ""
-                    }`}
+                      userImages(item()).length || groupedWithPrevious(index)
+                        ? "rounded-tr-md"
+                        : ""
+                    }${groupedWithNext(index) ? " rounded-br-md" : ""}`}
                   >
                     {userFiles(item()).length ? (
                       <View class="flex-col gap-1 pb-2">
                         {userFiles(item()).map((a) => (
                           <View class="flex-row items-center gap-2 py-1">
-                            <Icon name="file-diff" size={16} />
+                            <Icon name={attachmentKindIcon(a)} size={16} />
                             <Text class="flex-1 text-sm text-message-foreground">{a.name}</Text>
                           </View>
                         ))}
