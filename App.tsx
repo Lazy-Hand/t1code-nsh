@@ -51,6 +51,8 @@ import {
   generateTextWithSelection,
   gitCommitFiles,
   gitCommitsAhead,
+  ghRun,
+  openExternalUrl,
   gitDiffForPaths,
   gitMenuItems,
   gitPull,
@@ -2041,6 +2043,46 @@ function App() {
         : cur.filter((x) => x !== threadId),
     );
   };
+  // GitHub star prompt (original GitHubStarPrompt): after more than
+  // five sent prompts, ask once per session until dismissed, unless
+  // the GitHub account already starred pingdotgg/t3code.
+  const STAR_PROMPT_SENT_KEY = "t1code-nsh.github-star-prompt.sent.v1";
+  const STAR_PROMPT_DISMISSED_KEY = "t1code-nsh.github-star-prompt.dismissed.v1";
+  const starPromptShown = signal(false);
+  let starPromptShownThisSession = false;
+  const dismissStarPrompt = () => {
+    starPromptShown.set(false);
+    void Storage.setItem(STAR_PROMPT_DISMISSED_KEY, "true").catch(() => {});
+  };
+  const recordStarPromptSent = () => {
+    if (starPromptShownThisSession) return;
+    void (async () => {
+      try {
+        if ((await Storage.getItem(STAR_PROMPT_DISMISSED_KEY)) === "true") return;
+        const sent = Number((await Storage.getItem(STAR_PROMPT_SENT_KEY)) ?? "0") + 1;
+        await Storage.setItem(STAR_PROMPT_SENT_KEY, String(sent));
+        if (sent <= 5) return;
+      } catch {
+        return;
+      }
+      starPromptShownThisSession = true;
+      try {
+        const starred = await ghRun("api /user/starred/pingdotgg/t3code", null);
+        if (starred !== null) {
+          dismissStarPrompt();
+          return;
+        }
+      } catch {
+        // fall through and ask
+      }
+      try {
+        if ((await Storage.getItem(STAR_PROMPT_DISMISSED_KEY)) === "true") return;
+      } catch {
+        return;
+      }
+      starPromptShown.set(true);
+    })();
+  };
   let beepSound: Sound | null = null;
   let beepLoading: Promise<Sound> | null = null;
   const playBeep = () => {
@@ -2939,6 +2981,7 @@ function App() {
         ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
       })),
     });
+    recordStarPromptSent();
     activeStreams.add(threadId);
     if (parseSlashCommand(text)?.name === "compact") {
       activeCompact.add(threadId);
@@ -6162,6 +6205,53 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                     >
                       <Icon name="x" size={13} />
                     </Button>
+                  </View>
+                </View>
+              ) : null}
+              {starPromptShown() ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    top: 112,
+                    alignSelf: "center",
+                    zIndex: 40,
+                  }}
+                >
+                  <View class="flex-row items-start gap-2.5 rounded-xl border border-border bg-popover shadow-lg px-3.5 py-3 w-[340px]">
+                    <View class="pt-0.5 shrink-0">
+                      <Icon name="star" size={16} color="#d97706" />
+                    </View>
+                    <View class="flex-1 gap-2">
+                      <View>
+                        <Text class="text-sm font-medium text-foreground">
+                          {t("Enjoying T3 Code?")}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {t("Give us a star on GitHub to let us know!")}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center justify-end gap-1.5">
+                        <Button
+                          class="h-7 px-2.5 rounded-md items-center justify-center hover:bg-accent"
+                          accessibilityLabel={t("Dismiss")}
+                          onPress={dismissStarPrompt}
+                        >
+                          <Text class="text-xs text-foreground">{t("Dismiss")}</Text>
+                        </Button>
+                        <Button
+                          class="h-7 px-2.5 rounded-md bg-primary items-center justify-center"
+                          accessibilityLabel={t("Star on GitHub")}
+                          onPress={() => {
+                            dismissStarPrompt();
+                            void openExternalUrl("https://github.com/pingdotgg/t3code").catch(() => {});
+                          }}
+                        >
+                          <Text class="text-xs font-medium text-primary-foreground">
+                            {t("Star on GitHub")}
+                          </Text>
+                        </Button>
+                      </View>
+                    </View>
                   </View>
                 </View>
               ) : null}

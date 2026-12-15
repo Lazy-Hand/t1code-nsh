@@ -9464,3 +9464,18 @@ test("proactive panels: a completed turn with changes opens the diff panel", asy
   await app.waitUntil(() => app.texts().includes("Changes"));
 });
 
+
+test("github star prompt asks after more than five prompts and dismisses", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  for (let i = 1; i <= 6; i++) {
+    await app.type("id:composer-input", "star prompt " + i);
+    await app.press("Send message");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("star prompt " + i)));
+  }
+  await app.waitUntil(() => app.texts().includes("Enjoying T3 Code?"), { timeout: 15000 });
+  expect(app.storage()["t1code-nsh.github-star-prompt.sent.v1"]).toBe("6");
+  await app.press("label:Dismiss");
+  await app.waitUntil(() => !app.texts().includes("Enjoying T3 Code?"));
+  expect(app.storage()["t1code-nsh.github-star-prompt.dismissed.v1"]).toBe("true");
+});
