@@ -6,9 +6,10 @@
 // floating mini-player (original agentOpenedPreviews rules).
 
 import { mkdir, readFile, stat, writeFile } from "fs/promises";
+import { execViaServer } from "./serverExec";
 import { homedir } from "os";
-import { spawn } from "process";
 import { signal } from "nsh";
+import { startProviderOnServer } from "./providerHost";
 import { appDataDir } from "./bots";
 
 export interface BrowserSidecarClient {
@@ -105,18 +106,15 @@ async function startBrowserSidecar(): Promise<BrowserSidecarClient | null> {
     // login shell, mirroring the PTY broker's first-use copy.
     const src = candidates[1];
     const dst = candidates[0];
-    const copied = await new Promise<boolean>((resolve) => {
-      try {
-        const child = spawn("/bin/zsh", ["-lc", "mkdir -p " + shellQuote(dataDir) + " && cp " + shellQuote(src) + " " + shellQuote(dst) + " && chmod +x " + shellQuote(dst)], { lines: true });
-        child.on("exit", (r: unknown) => {
-          const code = (r as { code?: number } | undefined)?.code;
-          resolve(code === undefined || code === 0);
-        });
-        setTimeout(() => resolve(false), 10000);
-      } catch {
-        resolve(false);
-      }
+    const copiedResult = await execViaServer({
+      argv: [
+        "/bin/zsh",
+        "-lc",
+        "mkdir -p " + shellQuote(dataDir) + " && cp " + shellQuote(src) + " " + shellQuote(dst) + " && chmod +x " + shellQuote(dst),
+      ],
+      timeoutMs: 10000,
     });
+    const copied = Boolean(copiedResult && copiedResult.code === 0);
     if (copied && (await fileExists(dst))) bin = dst;
   }
   if (!bin) return null;
@@ -128,41 +126,14 @@ async function startBrowserSidecar(): Promise<BrowserSidecarClient | null> {
     "; export T1CODE_BROWSER_DATA_DIR=" +
     shellQuote(dataDir) +
     "; ";
-  const port = await new Promise<number | null>((resolve) => {
-    try {
-      const child = spawn("/bin/zsh", ["-lc", env + "exec " + shellQuote(bin) + " --port 0"], {
-        stdin: "null",
-        lines: true,
-      });
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try {
-            child.kill();
-          } catch {}
-          resolve(null);
-        }
-      }, 25000);
-      child.on("stdout", (line: string) => {
-        const m = /^PORT (d+)$/.exec(String(line).trim());
-        if (m && !settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(Number(m[1]));
-        }
-      });
-      child.on("exit", () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(null);
-        }
-      });
-    } catch {
-      resolve(null);
-    }
+  // The server owns the sidecar process (source: server-owned
+  // ServerBrowser); readiness is its announced PORT line.
+  const startedSidecar = await startProviderOnServer({
+    key: "browser",
+    argv: ["/bin/zsh", "-lc", env + "exec " + shellQuote(bin) + " --port 0"],
+    readinessMs: 25000,
   });
+  const port = startedSidecar?.port ?? null;
   if (!port) return null;
   const client: BrowserSidecarClient = { baseUrl: sidecarBaseUrl(port), token, port };
   browserSidecarClient.set(client);

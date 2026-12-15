@@ -6,7 +6,7 @@
 // context injected on every turn.
 import { mkdir, readFile, readdir, writeFile } from "fs/promises";
 import { signal } from "nsh";
-import { run } from "process";
+import { execViaServer } from "./serverExec";
 import { homedir } from "os";
 import type { BotMemoryFile, BotRecord } from "./persistence";
 
@@ -786,9 +786,10 @@ export async function writeBotFiles(bot: BotRecord): Promise<void> {
         hasGit = false;
       }
       if (!hasGit) {
-        await run("git", ["-C", root, "init", "-q"], { timeoutMs: 15000 });
-        await run("git", ["-C", root, "add", "-A"], { timeoutMs: 15000 });
-        await run("git", ["-C", root, "commit", "-q", "-m", "chore(bot): initialize"], {
+        await execViaServer({ argv: ["git", "-C", root, "init", "-q"], timeoutMs: 15000 });
+        await execViaServer({ argv: ["git", "-C", root, "add", "-A"], timeoutMs: 15000 });
+        await execViaServer({
+          argv: ["git", "-C", root, "commit", "-q", "-m", "chore(bot): initialize"],
           timeoutMs: 15000,
         });
       }
@@ -804,7 +805,7 @@ export async function deleteBotFiles(bot: BotRecord): Promise<void> {
     const root = botsRootDir();
     if (!bot.workspaceRoot.startsWith(root + "/")) return;
     if (!/^[a-z0-9][a-z0-9-]*$/.test(bot.slug)) return;
-    await run("/bin/zsh", ["-lc", `rm -rf -- ${root}/${bot.slug}`], { timeoutMs: 10000 });
+    await execViaServer({ argv: ["/bin/zsh", "-lc", `rm -rf -- ${root}/${bot.slug}`], timeoutMs: 10000 });
   } catch {}
 }
 

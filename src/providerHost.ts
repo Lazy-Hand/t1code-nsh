@@ -360,3 +360,39 @@ export async function openCodeSessionIdle(
   const value = (result.value ?? {}) as Record<string, unknown>;
   return typeof value.idle === "boolean" ? value.idle : null;
 }
+
+/** Server-normalized model catalog (the server fetches and parses
+ * the serve catalog incl. v2 settling; source settleOpenCode2Catalog). */
+export async function fetchOpenCodeCatalog(
+  envId: string | null,
+  v2: boolean,
+): Promise<unknown> {
+  const result = await rpcCall("opencode.catalog", { envId: envId ?? "local", v2 });
+  if (!result.ok) {
+    throw new Error(result.error ?? "opencode catalog unavailable");
+  }
+  return result.value;
+}
+
+/** Creates a session through the server gateway; returns its id. */
+export async function createOpenCodeSession(
+  envId: string | null,
+  v2: boolean,
+  title: string,
+  rules: unknown,
+): Promise<string> {
+  const result = await rpcCall("opencode.createSession", {
+    envId: envId ?? "local",
+    v2,
+    title,
+    rules,
+  });
+  if (!result.ok) {
+    throw new Error(result.error ?? "opencode session create failed");
+  }
+  const value = (result.value ?? {}) as Record<string, unknown>;
+  if (typeof value.sessionId !== "string" || !value.sessionId) {
+    throw new Error("opencode session create returned no id");
+  }
+  return value.sessionId;
+}

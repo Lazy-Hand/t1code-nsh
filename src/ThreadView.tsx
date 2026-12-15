@@ -3246,7 +3246,7 @@ export function ThreadView(props: {
                 }}
               >
                 <TerminalPane
-                  note="Shell in a PTY (python broker) — resize follows the pane"
+                  note="Shell in a server PTY — resize follows the pane"
                   fontFamily={props.terminalFontFamily}
                   fontSize={props.terminalFontSize}
                   cwd={props.workspacePath ?? props.project.path}

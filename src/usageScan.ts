@@ -11,6 +11,7 @@ import { Storage } from "nsh";
 import { fetchLiteLlmPrices } from "./agent";
 import { loadProviderInstances, type EnvironmentRecord, type ProviderInstance } from "./persistence";
 import { environmentFetch, environmentServerReady } from "./server";
+import { execViaServer } from "./serverExec";
 
 export const USAGE_PRICES_KEY = "t1code-nsh.usage-prices.v1";
 export const USAGE_PRICE_OVERRIDES_KEY = "t1code-nsh.usage-price-overrides.v1";
@@ -186,6 +187,7 @@ export interface UsageInstanceRef {
   provider: string;
   enabled: boolean;
   usageAccess: "allowed" | "denied" | null;
+  cursorApiKey?: string;
 }
 
 /** Provider instances as access states for the server scan gate
@@ -197,12 +199,17 @@ export function usageInstancesForScan(
   for (const inst of instances) {
     const provider = DRIVER_USAGE_PROVIDER[inst.driver];
     if (!provider) continue;
+    const cursorEntry =
+      provider === "cursor"
+        ? inst.env.find((entry) => entry.name === "CURSOR_API_KEY" && entry.value.trim())
+        : undefined;
     out.push({
       instanceId: inst.id,
       driver: inst.driver,
       provider,
       enabled: inst.enabled,
       usageAccess: inst.usageAccess,
+      ...(cursorEntry ? { cursorApiKey: cursorEntry.value.trim() } : {}),
     });
   }
   return out;
@@ -328,20 +335,17 @@ export interface UsageScanDirs {
 export async function resolveUsageDirs(): Promise<UsageScanDirs> {
   const out: UsageScanDirs = {};
   try {
-    const child = spawn(
-      "/bin/zsh",
-      [
+    // The login-shell environment is read in the server (it owns
+    // execution); no client-side spawn.
+    const result = await execViaServer({
+      argv: [
+        "/bin/zsh",
         "-lc",
         "printf 'CODEX_HOME=%s\\n' \"$CODEX_HOME\"; printf 'CLAUDE_CONFIG_DIR=%s\\n' \"$CLAUDE_CONFIG_DIR\"; printf 'OPENCODE_DATA_DIR=%s\\n' \"$OPENCODE_DATA_DIR\"; printf 'XDG_DATA_HOME=%s\\n' \"$XDG_DATA_HOME\"; printf 'MUSE_HOME=%s\\n' \"$MUSE_HOME\"; printf 'GROK_HOME=%s\\n' \"$GROK_HOME\"; printf 'CURSOR_API_KEY=%s\\n' \"$CURSOR_API_KEY\"; printf 'ANTIGRAVITY_DATA_DIR=%s\\n' \"$ANTIGRAVITY_DATA_DIR\"; true",
       ],
-      { lines: true },
-    );
-    const lines: string[] = [];
-    child.on("stdout", (line: string) => lines.push(String(line)));
-    await new Promise<void>((resolve) => {
-      child.on("exit", () => resolve());
-      setTimeout(resolve, 8000);
+      timeoutMs: 8000,
     });
+    const lines = (result?.stdout ?? "").split("\n");
     const get = (k: string) =>
       lines.find((l) => l.startsWith(k + "="))?.slice(k.length + 1).trim() || undefined;
     out.codexHome = get("CODEX_HOME");

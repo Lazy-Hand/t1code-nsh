@@ -238,8 +238,6 @@ import {
 import {
   killTerminalSession,
   panelTerminalSessionKey,
-  clearTerminalSweepMarker,
-  sweepTerminalSessions,
   TerminalPane,
 } from "./src/TerminalPane";
 import { SettingsView } from "./src/SettingsView";
@@ -396,11 +394,10 @@ function App() {
       quitHintTimer = null;
     }
   };
-  /** Quit: broker shells die with the app (original terminal shutdown). */
+  /** Quit: server terminals die with the server (original terminal shutdown). */
   const quitApplication = () => {
     void stopEnvironmentServer()
       .catch(() => {})
-      .then(() => sweepTerminalSessions())
       .finally(() => {
         try {
           Application.quit();
@@ -2581,8 +2578,6 @@ function App() {
     } catch {}
     peerLinks.set(await loadPeerLinks());
     snapShotSettings.set(await loadSnapShotSettings());
-    // A sweep marker left by the last quit must not kill this run's shells.
-    void clearTerminalSweepMarker();
     // The local environment server (source: a supervised backend process).
     void startEnvironmentServer();
     browserSettings.set(await loadBrowserSettings());

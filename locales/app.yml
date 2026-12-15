@@ -446,9 +446,9 @@ _version: 2
 "Settled":
   en: "Settled"
   zh: "已搞定"
-"Shell in a PTY (python broker) — resize follows the pane":
-  en: "Shell in a PTY (python broker) — resize follows the pane"
-  zh: "PTY 中的 Shell（python broker）— 大小随面板变化"
+"Shell in a server PTY — resize follows the pane":
+  en: "Shell in a server PTY — resize follows the pane"
+  zh: "服务端 PTY 中的 Shell — 大小随面板变化"
 "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal":
   en: "Shell unavailable on this target — run the desktop app (nsh run) for a PTY terminal"
   zh: "此目标无 Shell — 请运行桌面端应用（nsh run）以使用 PTY 终端"

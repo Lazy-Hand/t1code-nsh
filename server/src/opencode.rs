@@ -1384,6 +1384,437 @@ fn payload_error(payload: &Value) -> Option<String> {
     let inner = obj_get(err, "data")?;
     str_field(inner, "message")
 }
+// ---------------------------------------------------------------------------
+// Catalog and session-create normalization (source provider-opencode
+// status.ts settleOpenCode2Catalog + catalog parsers): the server
+// fetches and parses serve catalogs; the client keeps the picker.
+// ---------------------------------------------------------------------------
+
+fn variant_ids(variants: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(items)) = variants else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for item in items {
+        if let Some(text) = item.as_str() {
+            if !text.is_empty() {
+                ids.push(text.to_string());
+            }
+        } else if let Some(id) = str_field(item, "id") {
+            if !id.is_empty() {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn title_case_slug(value: &str) -> String {
+    value
+        .split(['-', '_', '/'])
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let mut chars = segment.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn reasoning_variant_label(value: &str) -> String {
+    if value == "xhigh" {
+        "Extra High".to_string()
+    } else {
+        title_case_slug(value)
+    }
+}
+
+fn infer_default_variant(provider_id: &str, variants: &[String]) -> Option<String> {
+    if variants.len() == 1 {
+        return variants.first().cloned();
+    }
+    if provider_id == "anthropic" || provider_id.starts_with("google") {
+        return if variants.iter().any(|v| v == "high") {
+            Some("high".to_string())
+        } else {
+            None
+        };
+    }
+    if ["openai", "opencode", "opencode-go"].contains(&provider_id) {
+        if variants.iter().any(|v| v == "medium") {
+            return Some("medium".to_string());
+        }
+        if variants.iter().any(|v| v == "high") {
+            return Some("high".to_string());
+        }
+    }
+    None
+}
+
+fn variant_descriptors(provider_id: &str, variants: &[String]) -> Value {
+    if variants.is_empty() {
+        return json!([]);
+    }
+    let inferred = infer_default_variant(provider_id, variants);
+    let mut options: Vec<Value> = vec![json!({"id": "default", "label": "Default"})];
+    for variant in variants {
+        let mut option = json!({
+            "id": variant,
+            "label": reasoning_variant_label(variant),
+        });
+        if inferred.as_deref() == Some(variant.as_str()) {
+            option["isDefault"] = json!(true);
+        }
+        options.push(option);
+    }
+    json!([{
+        "id": "variant",
+        "label": "Reasoning",
+        "type": "select",
+        "options": options,
+        "currentValue": "default",
+    }])
+}
+
+fn catalog_flags_into(model: &Value, out: &mut Map<String, Value>) {
+    if obj_get(model, "isDefault").and_then(Value::as_bool) == Some(true) {
+        out.insert("isDefault".to_string(), json!(true));
+    }
+    if let Some(badge) = str_field(model, "badge") {
+        if !badge.is_empty() {
+            out.insert("badge".to_string(), json!(badge));
+        }
+    }
+    if obj_get(model, "isLegacy").and_then(Value::as_bool) == Some(true) {
+        out.insert("isLegacy".to_string(), json!(true));
+    }
+    if obj_get(model, "isUnavailable").and_then(Value::as_bool) == Some(true) {
+        out.insert("isUnavailable".to_string(), json!(true));
+    }
+    if obj_get(model, "supportsTextGeneration").and_then(Value::as_bool) == Some(false) {
+        out.insert("supportsTextGeneration".to_string(), json!(false));
+    }
+}
+
+fn catalog_model(
+    model_id_key: &str,
+    model: &Value,
+    provider_id: &str,
+) -> Value {
+    let empty = Value::Null;
+    let model_obj = model.as_object().map(|map| Value::Object(map.clone())).unwrap_or(empty);
+    let model_id = str_field(&model_obj, "id").unwrap_or_else(|| model_id_key.to_string());
+    let label = str_field(&model_obj, "name")
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| model_id_key.to_string());
+    let variants = variant_ids(obj_get(&model_obj, "variants"));
+    let mut out = Map::new();
+    out.insert("id".to_string(), json!(model_id));
+    out.insert("label".to_string(), json!(label));
+    if !variants.is_empty() {
+        let mut efforts: Vec<Value> = vec![json!("default")];
+        efforts.extend(variants.iter().map(|v| json!(v)));
+        out.insert("efforts".to_string(), Value::Array(efforts));
+        out.insert(
+            "descriptors".to_string(),
+            variant_descriptors(provider_id, &variants),
+        );
+    }
+    let limit_ctx = obj_get(&model_obj, "limit")
+        .and_then(|limit| obj_get(limit, "context"))
+        .and_then(Value::as_f64)
+        .filter(|n| *n > 0.0);
+    if let Some(ctx) = limit_ctx {
+        out.insert("contextWindow".to_string(), json!(ctx));
+    }
+    if let Some(threshold) = obj_get(&model_obj, "autoCompactThreshold")
+        .and_then(Value::as_f64)
+        .filter(|n| *n > 0.0)
+    {
+        out.insert("autoCompactThreshold".to_string(), json!(threshold));
+    }
+    catalog_flags_into(&model_obj, &mut out);
+    Value::Object(out)
+}
+
+/// /config/providers + /provider shapes -> client ModelCatalog JSON.
+pub fn normalize_catalog_v1(payload: &Value) -> Value {
+    let all_raw: Vec<Value> = match obj_get(payload, "all") {
+        Some(Value::Array(items)) => items.clone(),
+        _ => match obj_get(payload, "providers") {
+            Some(Value::Array(items)) => items.clone(),
+            _ => Vec::new(),
+        },
+    };
+    let connected_raw: Vec<String> = match obj_get(payload, "connected") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let connected: Vec<String> = if !connected_raw.is_empty() {
+        connected_raw
+    } else {
+        all_raw
+            .iter()
+            .filter_map(|entry| str_field(entry, "id"))
+            .collect()
+    };
+    let connected_set: std::collections::HashSet<String> =
+        connected.iter().cloned().collect();
+    let mut providers: Vec<Value> = Vec::new();
+    for entry in &all_raw {
+        let Some(provider_id) = str_field(entry, "id") else {
+            continue;
+        };
+        if !connected_set.contains(&provider_id) {
+            continue;
+        }
+        let mut models: Vec<Value> = Vec::new();
+        if let Some(models_obj) = obj_get(entry, "models").and_then(Value::as_object) {
+            for (model_id, model_value) in models_obj {
+                models.push(catalog_model(model_id, model_value, &provider_id));
+            }
+        }
+        providers.push(json!({
+            "id": provider_id,
+            "name": str_field(entry, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| provider_id.clone()),
+            "models": models,
+        }));
+    }
+    let mut defaults = Map::new();
+    if let Some(raw_defaults) = obj_get(payload, "default").and_then(Value::as_object) {
+        for (key, value) in raw_defaults {
+            if let Some(text) = value.as_str() {
+                defaults.insert(key.clone(), json!(text));
+            }
+        }
+    }
+    json!({
+        "providers": providers,
+        "connected": connected,
+        "defaults": Value::Object(defaults),
+    })
+}
+
+/// v2 model list payload -> ProviderEntry-shaped array.
+pub fn normalize_model_list_v2(payload: &Value, provider_names: &HashMap<String, String>) -> Value {
+    let arr: Vec<Value> = match obj_get(payload, "data") {
+        Some(Value::Array(items)) => items.clone(),
+        _ => match payload {
+            Value::Array(items) => items.clone(),
+            _ => Vec::new(),
+        },
+    };
+    let mut order: Vec<String> = Vec::new();
+    let mut by_provider: HashMap<String, Vec<Value>> = HashMap::new();
+    for entry in &arr {
+        let Some(provider_id) = str_field(entry, "providerID") else {
+            continue;
+        };
+        let Some(model_id) = str_field(entry, "modelID").or_else(|| str_field(entry, "id")) else {
+            continue;
+        };
+        if !by_provider.contains_key(&provider_id) {
+            order.push(provider_id.clone());
+            by_provider.insert(provider_id.clone(), Vec::new());
+        }
+        // catalog_model keys label off name/id; v2 uses modelID as key.
+        let mut models = by_provider.remove(&provider_id).unwrap_or_default();
+        models.push(catalog_model(&model_id, entry, &provider_id));
+        by_provider.insert(provider_id, models);
+    }
+    let providers: Vec<Value> = order
+        .iter()
+        .map(|provider_id| {
+            json!({
+                "id": provider_id,
+                "name": provider_names.get(provider_id).cloned().unwrap_or_else(|| provider_id.clone()),
+                "models": by_provider.get(provider_id).cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    Value::Array(providers)
+}
+
+/// Session id from a create response (direct or data-wrapped).
+pub fn extract_session_id(payload: &Value) -> Option<String> {
+    if let Some(id) = str_field(payload, "id") {
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    let wrapped = obj_get(payload, "data")?;
+    str_field(wrapped, "id").filter(|id| !id.is_empty())
+}
+
+fn catalog_fingerprint(providers: &Value) -> String {
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(list) = providers.as_array() {
+        for provider in list {
+            if let Some(models) = obj_get(provider, "models").and_then(Value::as_array) {
+                for model in models {
+                    ids.push(format!(
+                        "{}/{}",
+                        str_field(provider, "id").unwrap_or_default(),
+                        str_field(model, "id").unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.join("\n")
+}
+
+impl OpenCodeRegistry {
+    /// Full catalog settle + parse (source settleOpenCode2Catalog).
+    pub fn fetch_catalog(&self, inst: &ServeInstance, v2: bool) -> Result<Value, String> {
+        if !v2 {
+            let payload = self.fetch_payload(inst, "/config/providers")?;
+            let catalog = normalize_catalog_v1(&payload);
+            let empty = catalog
+                .get("providers")
+                .and_then(Value::as_array)
+                .map(|list| list.is_empty())
+                .unwrap_or(true);
+            if empty {
+                let payload = self.fetch_payload(inst, "/provider")?;
+                return Ok(normalize_catalog_v1(&payload));
+            }
+            return Ok(catalog);
+        }
+        let names_empty: HashMap<String, String> = HashMap::new();
+        let fetch_models = |names: &HashMap<String, String>| -> Result<Value, String> {
+            let payload = self.fetch_payload(inst, "/api/model")?;
+            Ok(normalize_model_list_v2(&payload, names))
+        };
+        let mut providers = fetch_models(&names_empty)?;
+        for _ in 0..20 {
+            let empty = providers.as_array().map(|list| list.is_empty()).unwrap_or(true);
+            if !empty {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            providers = fetch_models(&names_empty)?;
+        }
+        if providers.as_array().map(|list| list.is_empty()).unwrap_or(true) {
+            return Err("v2 model list is empty".to_string());
+        }
+        let providers_activating = |list: &Value| -> bool {
+            let Some(arr) = list.as_array() else {
+                return false;
+            };
+            if !(arr.len() == 1
+                && str_field(&arr[0], "id").as_deref() == Some("opencode")
+                && obj_get(&arr[0], "models")
+                    .and_then(Value::as_array)
+                    .map(|models| models.len() > 30)
+                    .unwrap_or(false))
+            {
+                return false;
+            }
+            match self.fetch_payload(inst, "/api/provider") {
+                Ok(payload) => {
+                    let data = match obj_get(&payload, "data") {
+                        Some(Value::Array(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    !data
+                        .iter()
+                        .any(|entry| str_field(entry, "activation").as_deref() == Some("enabled"))
+                }
+                Err(_) => false,
+            }
+        };
+        let mut prev_fp = catalog_fingerprint(&providers);
+        for _ in 0..20 {
+            let still_cold = providers_activating(&providers);
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(next) = fetch_models(&names_empty) {
+                let next_empty = next.as_array().map(|list| list.is_empty()).unwrap_or(true);
+                if !next_empty {
+                    let next_fp = catalog_fingerprint(&next);
+                    providers = next;
+                    if !still_cold && next_fp == prev_fp {
+                        break;
+                    }
+                    prev_fp = next_fp;
+                }
+            }
+        }
+        // Sub-provider display names (original subProviderLabelFor).
+        if let Ok(payload) = self.fetch_payload(inst, "/api/provider") {
+            let mut names: HashMap<String, String> = HashMap::new();
+            if let Some(Value::Array(arr)) = obj_get(&payload, "data") {
+                for entry in arr {
+                    if let (Some(id), Some(name)) = (str_field(entry, "id"), str_field(entry, "name")) {
+                        if !name.is_empty() {
+                            names.insert(id, name);
+                        }
+                    }
+                }
+            }
+            if !names.is_empty() {
+                if let Ok(named) = fetch_models(&names) {
+                    providers = named;
+                }
+            }
+        }
+        let mut defaults = Map::new();
+        if let Ok(payload) = self.fetch_payload(inst, "/api/model/default") {
+            if let Some(data) = obj_get(&payload, "data") {
+                if let (Some(provider_id), Some(model_id)) =
+                    (str_field(data, "providerID"), str_field(data, "modelID"))
+                {
+                    defaults.insert(provider_id, json!(model_id));
+                }
+            }
+        }
+        let connected: Vec<Value> = providers
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| str_field(entry, "id"))
+                    .map(|id| json!(id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(json!({
+            "providers": providers,
+            "connected": connected,
+            "defaults": Value::Object(defaults),
+        }))
+    }
+
+    /// Creates a session and extracts its id server-side.
+    pub fn create_session(
+        &self,
+        inst: &ServeInstance,
+        v2: bool,
+        title: &str,
+        rules: &Value,
+    ) -> Result<String, String> {
+        let (path, body) = if v2 {
+            ("/api/session", json!({"title": title, "permissions": rules}))
+        } else {
+            ("/session", json!({"title": title, "permission": rules}))
+        };
+        let (status, text) = self.request(inst, "POST", path, Some(&body), None)?;
+        let parsed = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+        if !(200..300).contains(&status) {
+            return Err(payload_error(&parsed)
+                .unwrap_or_else(|| format!("session create failed: HTTP {status}")));
+        }
+        extract_session_id(&parsed)
+            .ok_or_else(|| "opencode session create returned no id".to_string())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1510,4 +1941,66 @@ mod tests {
         assert_eq!(out.last().unwrap()["text"], "Hi");
         let out = n.apply(&ev(r#"{"type":"session.execution.succeeded","data":{"sessionID":"s1"}}"#));
         assert_eq!(out, vec![json!({"kind": "idle"})]);
+    }
+    #[test]
+    fn catalog_v1_parses_connected_and_defaults() {
+        let payload = json!({
+            "all": [
+                {"id": "opencode", "name": "OpenCode", "models": {
+                    "big-pickle": {"id": "big-pickle", "name": "Big Pickle"},
+                    "plain": {},
+                }},
+                {"id": "xai", "name": "SpaceXSI", "models": {"grok": {"id": "grok", "name": "Grok"}}},
+            ],
+            "connected": ["opencode"],
+            "default": {"opencode": "big-pickle"},
+        });
+        let catalog = normalize_catalog_v1(&payload);
+        assert_eq!(catalog["connected"], json!(["opencode"]));
+        assert_eq!(catalog["providers"][0]["models"][0]["label"], "Big Pickle");
+        assert_eq!(catalog["providers"][0]["models"][1]["id"], "plain");
+        assert_eq!(catalog["defaults"]["opencode"], "big-pickle");
+        assert_eq!(catalog["providers"].as_array().unwrap().len(), 1);
+        let from_config = normalize_catalog_v1(&json!({
+            "providers": [{"id": "opencode", "name": "OpenCode", "models": {"big-pickle": {"id": "big-pickle", "name": "Big Pickle"}}}],
+            "default": {"opencode": "big-pickle"},
+        }));
+        assert_eq!(from_config["providers"][0]["models"][0]["label"], "Big Pickle");
+    }
+
+    #[test]
+    fn catalog_v2_list_variants_and_session_ids() {
+        let names: HashMap<String, String> = HashMap::new();
+        let list = normalize_model_list_v2(
+            &json!({"data": [
+                {"modelID": "big-pickle", "providerID": "opencode", "name": "Big Pickle"},
+                {"id": "other-1", "providerID": "opencode"},
+                {"modelID": "grok-1", "providerID": "xai", "name": "Grok"},
+            ]}),
+            &names,
+        );
+        assert_eq!(list[0]["id"], "opencode");
+        assert_eq!(list[0]["models"][0]["label"], "Big Pickle");
+        assert_eq!(list[0]["models"][1]["label"], "other-1");
+        assert_eq!(list[1]["id"], "xai");
+        let with_variants = normalize_model_list_v2(
+            &json!({"data": [
+                {"providerID": "opencode", "modelID": "m1", "name": "Model One", "variants": [{"id": "low"}, {"id": "medium"}, {"id": "high"}, {"id": "xhigh"}]},
+                {"providerID": "opencode", "modelID": "m2", "name": "Model Two", "variants": []},
+            ]}),
+            &names,
+        );
+        assert_eq!(
+            with_variants[0]["models"][0]["efforts"],
+            json!(["default", "low", "medium", "high", "xhigh"])
+        );
+        assert!(with_variants[0]["models"][1].get("efforts").is_none());
+        let descriptors = with_variants[0]["models"][0]["descriptors"].as_array().unwrap();
+        assert_eq!(descriptors[0]["id"], "variant");
+        assert_eq!(extract_session_id(&json!({"id": "ses-1"})).as_deref(), Some("ses-1"));
+        assert_eq!(
+            extract_session_id(&json!({"data": {"id": "ses-2"}})).as_deref(),
+            Some("ses-2")
+        );
+        assert_eq!(extract_session_id(&json!({})), None);
     }}

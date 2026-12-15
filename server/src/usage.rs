@@ -93,6 +93,7 @@ pub struct UsageInstanceRef {
     pub provider: String,
     pub enabled: bool,
     pub usage_access: Option<String>,
+    pub cursor_api_key: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3894,7 +3895,7 @@ fn antigravity_roots(request: &ScanRequest) -> Vec<PathBuf> {
     roots
 }
 
-fn scan_antigravity(request: &ScanRequest, start_ms: i64) -> Vec<Entry> {
+fn scan_antigravity(request: &ScanRequest, start_ms: i64) -> (Vec<Entry>, i64) {
     let mut cache = match &request.cache_dir {
         Some(dir) => ag_load_cache(dir),
         None => AgCacheFile {
@@ -3903,6 +3904,7 @@ fn scan_antigravity(request: &ScanRequest, start_ms: i64) -> Vec<Entry> {
         },
     };
     let mut visited: HashSet<String> = HashSet::new();
+    let mut scanned_count: i64 = 0;
     let mut per_database: Vec<(Vec<Entry>, BTreeMap<i64, Option<String>>)> = Vec::new();
     for root in antigravity_roots(request) {
         let nested = root.join("conversations");
@@ -3918,6 +3920,7 @@ fn scan_antigravity(request: &ScanRequest, start_ms: i64) -> Vec<Entry> {
                 cache.databases.remove(&key);
                 continue;
             };
+            scanned_count += 1;
             if let Some(hit) = cache.databases.get(&key) {
                 if hit.fingerprint == fingerprint {
                     per_database.push((hit.candidates.clone(), hit.models.clone()));
@@ -3950,7 +3953,7 @@ fn scan_antigravity(request: &ScanRequest, start_ms: i64) -> Vec<Entry> {
     if let Some(dir) = &request.cache_dir {
         ag_save_cache(dir, &cache);
     }
-    resolve_antigravity_candidates(&per_database)
+    (resolve_antigravity_candidates(&per_database), scanned_count)
 }
 // ---------------------------------------------------------------------------
 // Cursor account usage scan (source provider-cursor accountUsage):
@@ -4134,7 +4137,7 @@ fn fetch_cursor_records(
     now_ms: i64,
 ) -> Option<(String, Vec<Entry>)> {
     let (status, exchanged) = cursor_post(
-        &format!("{CURSOR_API_ENDPOINT}/auth/exchange_user_api_key"),
+        &format!("{}/auth/exchange_user_api_key", cursor_api_endpoint()),
         api_key,
         &json!({}),
     )?;
@@ -4152,7 +4155,7 @@ fn fetch_cursor_records(
     let account_key = sha256_hex(subject.as_bytes());
     let membership = |method: &str| -> Option<Value> {
         let (status, body) = cursor_post(
-            &format!("{CURSOR_API_ENDPOINT}/aiserver.v1.DashboardService/{method}"),
+            &format!("{}/aiserver.v1.DashboardService/{method}", cursor_api_endpoint()),
             &access_token,
             &json!({}),
         )?;
@@ -4237,7 +4240,7 @@ fn cursor_read_scope(
             body["userId"] = json!(user_id);
         }
         let (status, parsed) = cursor_post(
-            &format!("{CURSOR_API_ENDPOINT}/aiserver.v1.DashboardService/GetFilteredUsageEvents"),
+            &format!("{}/aiserver.v1.DashboardService/GetFilteredUsageEvents", cursor_api_endpoint()),
             access_token,
             &body,
         )?;
@@ -4422,77 +4425,215 @@ fn cursor_read_scope(
     Some(records)
 }
 
-fn cursor_load_cache(dir: Option<&Path>, api_key_hash: &str) -> Option<CursorCacheFile> {
-    let dir = dir?;
-    let text = fs::read_to_string(dir.join(CURSOR_CACHE_FILE)).ok()?;
-    let cache: CursorCacheFile = serde_json::from_str(&text).ok()?;
-    if cache.version != CURSOR_CACHE_VERSION || cache.api_key_hash != api_key_hash {
-        return None;
-    }
-    Some(cache)
+/// Endpoint override seam for tests (source: HttpClient layer
+/// injection; NSH equivalent): unset in production.
+fn cursor_api_endpoint() -> String {
+    std::env::var("T1CODE_NSH_CURSOR_API_ENDPOINT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| CURSOR_API_ENDPOINT.to_string())
 }
 
-fn cursor_save_cache(dir: &Path, cache: &CursorCacheFile) {
+/// Multi-account cursor cache (source accountCache.ts): one file keyed
+/// by credential hash, string-interned tuple records. A malformed
+/// account is dropped whole. Legacy single-account NSH files decode
+/// into a one-entry map for continuity.
+fn encode_cursor_account_caches(
+    caches: &BTreeMap<String, CursorCacheFile>,
+) -> String {
+    let mut strings: Vec<String> = Vec::new();
+    let mut indexes: HashMap<String, usize> = HashMap::new();
+    let intern = |value: &str, strings: &mut Vec<String>, indexes: &mut HashMap<String, usize>| -> usize {
+        if let Some(index) = indexes.get(value) {
+            return *index;
+        }
+        let index = strings.len();
+        strings.push(value.to_string());
+        indexes.insert(value.to_string(), index);
+        index
+    };
+    let mut accounts = Map::new();
+    for (credential_key, cache) in caches {
+        let records: Vec<Value> = cache
+            .records
+            .iter()
+            .map(|record| {
+                json!([
+                    record.ts,
+                    intern(&record.model, &mut strings, &mut indexes),
+                    intern(&record.session, &mut strings, &mut indexes),
+                    record.input,
+                    record.cached,
+                    record.cache_write,
+                    record.output,
+                    record.reported_cost,
+                    if record.dedupe.is_empty() { Value::Null } else { json!(record.dedupe) },
+                ])
+            })
+            .collect();
+        accounts.insert(
+            credential_key.clone(),
+            json!({
+                "accountKey": cache.account_key,
+                "sinceMs": cache.since_ms,
+                "untilMs": cache.until_ms,
+                "fetchedAtMs": cache.fetched_at_ms,
+                "records": records,
+            }),
+        );
+    }
+    json!({
+        "version": CURSOR_CACHE_VERSION,
+        "strings": strings,
+        "accounts": Value::Object(accounts),
+    })
+    .to_string()
+}
+
+fn decode_cursor_account_caches(text: &str) -> BTreeMap<String, CursorCacheFile> {
+    let mut out: BTreeMap<String, CursorCacheFile> = BTreeMap::new();
+    let Ok(root) = serde_json::from_str::<Value>(text) else {
+        return out;
+    };
+    // Legacy single-account shape (pre multi-account port).
+    if root.get("account_key").is_some() && root.get("api_key_hash").is_some() {
+        if let Ok(legacy) = serde_json::from_value::<CursorCacheFile>(root.clone()) {
+            if legacy.version == CURSOR_CACHE_VERSION {
+                out.insert(legacy.api_key_hash.clone(), legacy);
+            }
+        }
+        return out;
+    }
+    if root.get("version").and_then(Value::as_i64) != Some(CURSOR_CACHE_VERSION as i64) {
+        return out;
+    }
+    let strings: Vec<String> = match root.get("strings") {
+        Some(Value::Array(items))
+            if items.iter().all(|item| item.is_string()) =>
+        {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        }
+        _ => return out,
+    };
+    let Some(accounts) = root.get("accounts").and_then(Value::as_object) else {
+        return out;
+    };
+    for (credential_key, raw) in accounts {
+        let Some(account) = raw.as_object() else {
+            continue;
+        };
+        let (Some(account_key), Some(since_ms), Some(until_ms), Some(fetched_at_ms), Some(records)) = (
+            account.get("accountKey").and_then(Value::as_str),
+            account.get("sinceMs").and_then(Value::as_i64),
+            account.get("untilMs").and_then(Value::as_i64),
+            account.get("fetchedAtMs").and_then(Value::as_i64),
+            account.get("records").and_then(Value::as_array),
+        ) else {
+            continue;
+        };
+        let mut decoded: Vec<Entry> = Vec::new();
+        let mut valid = true;
+        for row in records {
+            let Some(tuple) = row.as_array() else {
+                valid = false;
+                break;
+            };
+            if tuple.len() != 9 {
+                valid = false;
+                break;
+            }
+            let model = tuple[1].as_u64().and_then(|i| strings.get(i as usize));
+            let session = tuple[2].as_u64().and_then(|i| strings.get(i as usize));
+            let (Some(ts), Some(model_idx), Some(session_idx)) =
+                (tuple[0].as_i64(), tuple[1].as_u64(), tuple[2].as_u64())
+            else {
+                valid = false;
+                break;
+            };
+            let (Some(model), Some(session)) = (model, session) else {
+                valid = false;
+                break;
+            };
+            let _ = (model_idx, session_idx);
+            let num = |index: usize| tuple[index].as_i64();
+            let (Some(input), Some(cached), Some(cache_write), Some(output)) =
+                (num(3), num(4), num(5), num(6))
+            else {
+                valid = false;
+                break;
+            };
+            let cost = tuple[7].as_f64().filter(|n| n.is_finite());
+            if !tuple[7].is_null() && cost.is_none() {
+                valid = false;
+                break;
+            }
+            let dedupe = match &tuple[8] {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                _ => {
+                    valid = false;
+                    break;
+                }
+            };
+            decoded.push(Entry {
+                ts,
+                provider: "cursor".to_string(),
+                model: model.clone(),
+                rate_model: cursor_rate_model(model),
+                session: session.clone(),
+                dedupe,
+                input,
+                cached,
+                cache_write,
+                output,
+                reported_cost: cost,
+                speed: "standard".to_string(),
+                ..Default::default()
+            });
+        }
+        if !valid {
+            continue;
+        }
+        out.insert(
+            credential_key.clone(),
+            CursorCacheFile {
+                version: CURSOR_CACHE_VERSION,
+                account_key: account_key.to_string(),
+                api_key_hash: credential_key.clone(),
+                fetched_at_ms,
+                since_ms,
+                until_ms,
+                records: decoded,
+            },
+        );
+    }
+    out
+}
+
+fn load_cursor_caches(dir: Option<&Path>) -> BTreeMap<String, CursorCacheFile> {
+    let Some(dir) = dir else {
+        return BTreeMap::new();
+    };
+    match fs::read_to_string(dir.join(CURSOR_CACHE_FILE)) {
+        Ok(text) => decode_cursor_account_caches(&text),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+fn save_cursor_caches(dir: &Path, caches: &BTreeMap<String, CursorCacheFile>) {
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    let Ok(text) = serde_json::to_string(cache) else {
-        return;
-    };
+    let text = encode_cursor_account_caches(caches);
     let tmp = dir.join(format!("{CURSOR_CACHE_FILE}.tmp-{}", std::process::id()));
     if fs::write(&tmp, text).is_ok() {
         let _ = fs::rename(&tmp, dir.join(CURSOR_CACHE_FILE));
     }
 }
-
-fn resolve_cursor_api_key(request: &ScanRequest) -> String {
-    // Source: the server reads its own credential store. NSH adaptation:
-    // the store is the app's Storage file (provider instances with env)
-    // in the data dir; the scan request field remains as a fallback.
-    if let Some(dir) = &request.cache_dir {
-        if let Some(parent) = dir.parent() {
-            if let Ok(text) = fs::read_to_string(parent.join("storage.json")) {
-                if let Ok(root) = serde_json::from_str::<Value>(&text) {
-                    if let Some(raw) = root.get("t1code-nsh.provider-instances.v1") {
-                        let instances: Option<Value> = match raw {
-                            Value::String(s) => serde_json::from_str(s).ok(),
-                            other => Some(other.clone()),
-                        };
-                        if let Some(Value::Array(instances)) = instances {
-                            for inst in &instances {
-                                if inst.get("driver").and_then(Value::as_str) != Some("cursor") {
-                                    continue;
-                                }
-                                if let Some(env) = inst.get("env").and_then(Value::as_array) {
-                                    for entry in env {
-                                        if entry.get("name").and_then(Value::as_str)
-                                            == Some("CURSOR_API_KEY")
-                                        {
-                                            let value = entry
-                                                .get("value")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("")
-                                                .trim();
-                                            if !value.is_empty() {
-                                                return value.to_string();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let requested = request.cursor_api_key.trim();
-    if !requested.is_empty() {
-        return requested.to_string();
-    }
-    std::env::var("CURSOR_API_KEY").unwrap_or_default()
-}
-
 struct CursorFetchRange {
     since_ms: i64,
     until_ms: i64,
@@ -4605,129 +4746,226 @@ static CURSOR_SPANS: std::sync::Mutex<Option<HashMap<String, i64>>> =
 static CHECKED_UNLISTED: std::sync::Mutex<Option<HashSet<String>>> =
     std::sync::Mutex::new(None);
 
-fn scan_cursor(request: &ScanRequest, start_ms: i64, now: i64) -> Vec<Entry> {
-    let api_key = resolve_cursor_api_key(request);
-    if api_key.trim().is_empty() {
-        return Vec::new();
+fn push_cursor_key(keys: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && !keys.iter().any(|existing| existing == value) {
+        keys.push(value.to_string());
     }
-    let credential_key = sha256_hex(api_key.as_bytes());
-    let mut cache = cursor_load_cache(request.cache_dir.as_deref(), &credential_key);
-    let filtered = |cache: &CursorCacheFile| -> Vec<Entry> {
-        cache
-            .records
-            .iter()
-            .filter(|r| r.ts >= start_ms)
-            .cloned()
-            .collect()
-    };
-    if let Some(c) = &cache {
-        if now - c.fetched_at_ms < CURSOR_ACCOUNT_TTL_MS {
-            return filtered(c);
-        }
-    }
-    {
-        let failures = CURSOR_FAILURES
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if let Some(map) = &*failures {
-            if let Some(at) = map.get(&credential_key) {
-                if now - *at < CURSOR_ACCOUNT_TTL_MS {
-                    return cache.map(|c| filtered(&c)).unwrap_or_default();
-                }
-            }
-        }
-    }
-    let mut span = {
-        let spans = CURSOR_SPANS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        spans
-            .as_ref()
-            .and_then(|map| map.get(&credential_key).copied())
-            .unwrap_or(i64::MAX)
-    };
-    let mut widening = true;
-    let mut widened = false;
-    let mut checked_account = false;
-    for _ in 0..64 {
-        let range = cursor_fetch_range(cache.as_ref(), start_ms, now, span);
-        match fetch_cursor_records(&api_key, range.since_ms, range.until_ms) {
-            Some((account_key, records)) => {
-                if !checked_account {
-                    checked_account = true;
-                    if let Some(c) = &cache {
-                        if c.account_key != account_key {
-                            cache = None;
-                            continue;
+}
+
+/// Credential precedence (source CursorUsageAccounts.scan): configured
+/// instance env keys first (in instance order), then the request
+/// field, then the process env; deduped.
+fn resolve_cursor_api_keys(request: &ScanRequest) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(dir) = &request.cache_dir {
+        if let Some(parent) = dir.parent() {
+            if let Ok(text) = fs::read_to_string(parent.join("storage.json")) {
+                if let Ok(root) = serde_json::from_str::<Value>(&text) {
+                    if let Some(raw) = root.get("t1code-nsh.provider-instances.v1") {
+                        let instances: Option<Value> = match raw {
+                            Value::String(s) => serde_json::from_str(s).ok(),
+                            other => Some(other.clone()),
+                        };
+                        if let Some(Value::Array(instances)) = instances {
+                            for inst in &instances {
+                                if inst.get("driver").and_then(Value::as_str) != Some("cursor") {
+                                    continue;
+                                }
+                                if let Some(env) = inst.get("env").and_then(Value::as_array) {
+                                    for entry in env {
+                                        if entry.get("name").and_then(Value::as_str)
+                                            == Some("CURSOR_API_KEY")
+                                        {
+                                            let value = entry
+                                                .get("value")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            push_cursor_key(&mut keys, value);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                let merged = merge_cursor_fetch(
-                    cache.as_ref(),
-                    &account_key,
-                    &credential_key,
-                    &range,
-                    records,
-                    now,
-                    start_ms,
-                );
-                if let Some(dir) = &request.cache_dir {
-                    cursor_save_cache(dir, &merged);
-                }
-                {
-                    let mut failures = CURSOR_FAILURES
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    if let Some(map) = failures.as_mut() {
-                        map.remove(&credential_key);
-                    }
-                }
-                let done = merged.since_ms <= start_ms && merged.until_ms >= now;
-                cache = Some(merged);
-                if done {
-                    break;
-                }
-                widened = widening && span != i64::MAX;
-                if widened {
-                    span = span.saturating_mul(2);
-                    let mut spans = CURSOR_SPANS
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    spans
-                        .get_or_insert_with(HashMap::new)
-                        .insert(credential_key.clone(), span);
-                }
-            }
-            None => {
-                let new_span =
-                    ((range.until_ms - range.since_ms) / 2).max(CURSOR_MIN_FETCH_SPAN_MS);
-                {
-                    let mut spans = CURSOR_SPANS
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    spans
-                        .get_or_insert_with(HashMap::new)
-                        .insert(credential_key.clone(), new_span);
-                }
-                span = new_span;
-                if widened {
-                    widened = false;
-                    widening = false;
-                    continue;
-                }
-                let mut failures = CURSOR_FAILURES
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
-                failures
-                    .get_or_insert_with(HashMap::new)
-                    .insert(credential_key.clone(), now);
-                break;
             }
         }
     }
-    cache.map(|c| filtered(&c)).unwrap_or_default()
+    push_cursor_key(&mut keys, &request.cursor_api_key);
+    if let Ok(env_key) = std::env::var("CURSOR_API_KEY") {
+        push_cursor_key(&mut keys, &env_key);
+    }
+    keys
 }
 
+/// Remote key precedence (source: instance env merged over the
+/// environment's process env): configured keys first, then the
+/// remote shell env key, deduped.
+fn pick_remote_cursor_keys(configured: &[String], shell_key: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in configured {
+        push_cursor_key(&mut keys, key);
+    }
+    push_cursor_key(&mut keys, shell_key);
+    keys
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_cursor_accounts(
+    _request: &ScanRequest,
+    api_keys: &[String],
+    start_ms: i64,
+    now: i64,
+    caches: &mut BTreeMap<String, CursorCacheFile>,
+) -> (Vec<Entry>, bool) {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut dirty = false;
+    let mut seen: HashSet<String> = HashSet::new();
+    for api_key in api_keys {
+        if api_key.trim().is_empty() || !seen.insert(api_key.clone()) {
+            continue;
+        }
+        let credential_key = sha256_hex(api_key.as_bytes());
+        let mut cache = caches.get(&credential_key).cloned();
+        let filtered = |cache: &CursorCacheFile| -> Vec<Entry> {
+            cache
+                .records
+                .iter()
+                .filter(|r| r.ts >= start_ms)
+                .cloned()
+                .collect()
+        };
+        if let Some(c) = &cache {
+            if now - c.fetched_at_ms < CURSOR_ACCOUNT_TTL_MS {
+                out.extend(filtered(c));
+                continue;
+            }
+        }
+        {
+            let failures = CURSOR_FAILURES
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(map) = &*failures {
+                if let Some(at) = map.get(&credential_key) {
+                    if now - *at < CURSOR_ACCOUNT_TTL_MS {
+                        if let Some(c) = &cache {
+                            out.extend(filtered(c));
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut span = {
+            let spans = CURSOR_SPANS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            spans
+                .as_ref()
+                .and_then(|map| map.get(&credential_key).copied())
+                .unwrap_or(i64::MAX)
+        };
+        let mut widening = true;
+        let mut widened = false;
+        let mut checked_account = false;
+        for _ in 0..64 {
+            let range = cursor_fetch_range(cache.as_ref(), start_ms, now, span);
+            match fetch_cursor_records(api_key, range.since_ms, range.until_ms) {
+                Some((account_key, records)) => {
+                    if !checked_account {
+                        checked_account = true;
+                        if let Some(c) = &cache {
+                            if c.account_key != account_key {
+                                cache = None;
+                                caches.remove(&credential_key);
+                                dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+                    let merged = merge_cursor_fetch(
+                        cache.as_ref(),
+                        &account_key,
+                        &credential_key,
+                        &range,
+                        records,
+                        now,
+                        start_ms,
+                    );
+                    caches.insert(credential_key.clone(), merged.clone());
+                    dirty = true;
+                    {
+                        let mut failures = CURSOR_FAILURES
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if let Some(map) = failures.as_mut() {
+                            map.remove(&credential_key);
+                        }
+                    }
+                    let done = merged.since_ms <= start_ms && merged.until_ms >= now;
+                    cache = Some(merged);
+                    if done {
+                        break;
+                    }
+                    widened = widening && span != i64::MAX;
+                    if widened {
+                        span = span.saturating_mul(2);
+                        let mut spans = CURSOR_SPANS
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        spans
+                            .get_or_insert_with(HashMap::new)
+                            .insert(credential_key.clone(), span);
+                    }
+                }
+                None => {
+                    let new_span =
+                        ((range.until_ms - range.since_ms) / 2).max(CURSOR_MIN_FETCH_SPAN_MS);
+                    {
+                        let mut spans = CURSOR_SPANS
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        spans
+                            .get_or_insert_with(HashMap::new)
+                            .insert(credential_key.clone(), new_span);
+                    }
+                    span = new_span;
+                    if widened {
+                        widened = false;
+                        widening = false;
+                        continue;
+                    }
+                    let mut failures = CURSOR_FAILURES
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let map = failures.get_or_insert_with(HashMap::new);
+                    map.insert(credential_key.clone(), now);
+                    break;
+                }
+            }
+        }
+        if let Some(c) = &cache {
+            out.extend(filtered(c));
+        }
+    }
+    (out, dirty)
+}
+
+fn scan_cursor(request: &ScanRequest, start_ms: i64, now: i64) -> Vec<Entry> {
+    let keys = resolve_cursor_api_keys(request);
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let mut caches = load_cursor_caches(request.cache_dir.as_deref());
+    let (entries, dirty) = scan_cursor_accounts(request, &keys, start_ms, now, &mut caches);
+    if dirty {
+        if let Some(dir) = &request.cache_dir {
+            save_cursor_caches(dir, &caches);
+        }
+    }
+    entries
+}
 // ---------------------------------------------------------------------------
 // Summary disk cache, Codex tier ledger, unlisted-model rate refresh
 // ---------------------------------------------------------------------------
@@ -4788,6 +5026,10 @@ def main():
 
     agg = {}
     sessions = {}
+    scanned = {}
+    cursor_reported = {}
+    def count_file(provider):
+        scanned[provider] = scanned.get(provider, 0) + 1
 
     def add(ts, provider, model, session, uncached, cached, cache_write, out):
         if ts < start_ms or ts > now_ms:
@@ -4828,6 +5070,7 @@ def main():
     for path in glob.glob(os.path.join(codex_home, "sessions", "**", "*.jsonl"), recursive=True):
         if not recent_file(path):
             continue
+        count_file("codex")
         model = "unknown"
         session = os.path.basename(path)
         prev = None
@@ -4864,6 +5107,7 @@ def main():
     for path in glob.glob(os.path.join(claude_home, "projects", "**", "*.jsonl"), recursive=True):
         if not recent_file(path):
             continue
+        count_file("claude")
         for line in read_lines(path):
             if '"usage"' not in line:
                 continue
@@ -4891,6 +5135,7 @@ def main():
     for path in glob.glob(os.path.join(pi_dir, "**", "*.jsonl"), recursive=True):
         if not recent_file(path):
             continue
+        count_file("pi")
         session = os.path.basename(path)
         for line in read_lines(path):
             if "usage" not in line:
@@ -4932,6 +5177,7 @@ def main():
     for path in glob.glob(os.path.join(oc_data, "storage", "message", "**", "*.json"), recursive=True):
         if not recent_file(path):
             continue
+        count_file("opencode")
         try:
             with open(path, "r", encoding="utf-8", errors="ignore") as fh:
                 obj = json.load(fh)
@@ -4956,6 +5202,7 @@ def main():
     # OpenCode DBs: <data>/opencode.db (+ modern variants)
     seen_msg = set()
     for dbpath in sorted(glob.glob(os.path.join(oc_data, "opencode*.db"))):
+        count_file("opencode")
         try:
             conn = sqlite3.connect("file:" + dbpath + "?mode=ro", uri=True, timeout=2)
         except Exception:
@@ -5008,6 +5255,111 @@ def main():
         finally:
             conn.close()
 
+    # Muse: ~/.muse/sessions/**/session.jsonl (model_completed events)
+    muse_home = dirs.get("museHome") or os.path.join(home, ".muse")
+    for path in glob.glob(os.path.join(muse_home, "sessions", "**", "session.jsonl"), recursive=True):
+        if not recent_file(path):
+            continue
+        count_file("muse")
+        for line in read_lines(path):
+            if "model_completed" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("schema_version") != 1 or obj.get("record_type") != "event" or obj.get("payload_type") != "runtime.session":
+                continue
+            if obj.get("payload_schema_version") not in (1, 3):
+                continue
+            payload = obj.get("payload") or {}
+            event = payload.get("event") or {}
+            if event.get("kind") not in ("model_completed", "automated_review_completed"):
+                continue
+            stream = obj.get("stream") or {}
+            if stream.get("kind") != "session":
+                continue
+            session = str(stream.get("id") or obj.get("id") or "")
+            model_raw = event.get("model")
+            if isinstance(model_raw, str):
+                model = model_raw
+            elif isinstance(model_raw, dict):
+                model = str(model_raw.get("model_id") or "")
+            else:
+                model = ""
+            if not model:
+                continue
+            usage = event.get("usage") or {}
+            inp = num(usage.get("input_tokens"))
+            cached = min(num(usage.get("cache_read_tokens") or usage.get("cached_input_tokens") or usage.get("cached_tokens")), inp)
+            cache_write = min(num(usage.get("cache_write_tokens")), inp - cached)
+            recorded = obj.get("recorded_at")
+            ts = int(recorded) // 1000 if isinstance(recorded, (int, float)) else 0
+            add(ts, "muse", model, session, inp - cached - cache_write, cached, cache_write, num(usage.get("output_tokens")))
+
+    # Grok: ~/.grok/sessions/**/updates.jsonl (turn_completed usage)
+    grok_home = dirs.get("grokHome") or os.path.join(home, ".grok")
+    for path in glob.glob(os.path.join(grok_home, "sessions", "**", "updates.jsonl"), recursive=True):
+        if not recent_file(path):
+            continue
+        count_file("grok")
+        for line in read_lines(path):
+            if "turn_completed" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            params = obj.get("params") or {}
+            update = params.get("update") or {}
+            if update.get("sessionUpdate") != "turn_completed":
+                continue
+            usage = update.get("usage") or {}
+            def gtots(u):
+                return (num(u.get("inputTokens")), num(u.get("outputTokens")), num(u.get("cachedReadTokens")), num(u.get("cacheCreationTokens")))
+            def gticks(u):
+                v = u.get("costUsdTicks") if isinstance(u, dict) else None
+                return v / 1e10 if isinstance(v, (int, float)) and v >= 0 else None
+            def gtotal(t):
+                inp, out_t, cached, cw = t
+                return max(0, inp - cached - cw) + cached + cw + out_t
+            meta = params.get("_meta") or {}
+            ts = meta.get("agentTimestampMs")
+            if not isinstance(ts, (int, float)):
+                raw_ts = obj.get("timestamp")
+                if isinstance(raw_ts, (int, float)):
+                    ts = int(raw_ts) if raw_ts > 1e12 else int(raw_ts * 1000)
+                else:
+                    continue
+            session = str(params.get("sessionId") or "")
+            top_cost = gticks(usage)
+            model_entries = []
+            model_usage = usage.get("modelUsage") or {}
+            if isinstance(model_usage, dict):
+                for mname, mu in model_usage.items():
+                    if mname and isinstance(mu, dict):
+                        model_entries.append((str(mname), gtots(mu), gticks(mu)))
+            used_ticked = sum(c for _n, _t, c in model_entries if c is not None)
+            denom = sum(gtotal(t) for _n, t, c in model_entries if c is None)
+            remaining = max(0.0, top_cost - used_ticked) if top_cost is not None else None
+            def gadd(model_name, totals, ticks):
+                inp, out_t, cached, cw = totals
+                add(int(ts), "grok", model_name, session, max(0, inp - cached - cw), cached, cw, out_t)
+                reported = ticks
+                if reported is None and remaining is not None and denom > 0:
+                    reported = remaining * (gtotal(totals) / denom)
+                if reported:
+                    k = ("grok", model_name, bucket_ms(int(ts)))
+                    cursor_reported[k] = cursor_reported.get(k, 0.0) + reported
+            if model_entries:
+                for mname, totals, ticks in model_entries:
+                    gadd(mname, totals, ticks)
+            else:
+                gadd("grok", gtots(usage), top_cost)
+
+    ag_root = dirs.get("antigravityData") or os.path.join(home, ".gemini", "antigravity")
+    ag_conv = os.path.join(ag_root, "conversations")
+    ag_dir = ag_conv if os.path.isdir(ag_conv) else ag_root
     providers = {}
     for (provider, model, bucket), vals in agg.items():
         entry = providers.setdefault(provider, {"sessions": len(sessions.get(provider, set())), "buckets": []})
@@ -5020,17 +5372,19 @@ def main():
             "output": vals[3],
             "records": vals[4],
             "sessions": sorted(vals[5]),
+            "reportedCost": cursor_reported.get((provider, model, bucket)),
         })
-    roots = {"codex": codex_home, "claude": claude_home, "pi": pi_dir, "opencode": oc_data}
+    roots = {"codex": codex_home, "claude": claude_home, "pi": pi_dir, "opencode": oc_data, "muse": muse_home, "grok": grok_home, "antigravity": ag_root, "cursor": os.path.join(home, ".cursor")}
     volumes = {}
     for k, v in roots.items():
         try:
             st = os.stat(v); volumes[k] = str(st.st_dev) + ":" + str(st.st_ino)
         except OSError:
             volumes[k] = ""
-    print(json.dumps({"startMs": start_ms, "nowMs": now_ms, "hourly": hourly, "providers": providers, "home": home, "roots": roots, "volumes": volumes}))
+    print(json.dumps({"startMs": start_ms, "nowMs": now_ms, "hourly": hourly, "providers": providers, "home": home, "roots": roots, "volumes": volumes, "scannedFiles": scanned}))
 
-main()"##;
+main()
+"##;
 
 // ---------------------------------------------------------------------------
 // Contract window helpers (packages/contracts usage.ts, UsageService.ts)
@@ -5779,6 +6133,142 @@ fn run_remote_broker(ssh: &RemoteScanTarget, days: i64) -> Option<Value> {
     serde_json::from_str::<Value>(last).ok()
 }
 
+fn ssh_base_argv(ssh: &RemoteScanTarget) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "/usr/bin/ssh".to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=10".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=no".to_string(),
+    ];
+    if let Some(port) = ssh.port {
+        argv.push("-p".to_string());
+        argv.push(port.to_string());
+    }
+    if let Some(identity) = &ssh.identity_file {
+        if !identity.is_empty() {
+            argv.push("-i".to_string());
+            argv.push(identity.clone());
+        }
+    }
+    argv.push(ssh.target.clone());
+    argv
+}
+
+fn run_ssh_capture(ssh: &RemoteScanTarget, remote_cmd: &str) -> Option<Vec<u8>> {
+    let mut argv = ssh_base_argv(ssh);
+    argv.push(remote_cmd.to_string());
+    let output = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    Some(output.stdout)
+}
+
+/// The remote machine's Cursor credential (source: the environment's
+/// own server reads its process env / instance env CURSOR_API_KEY).
+fn resolve_remote_cursor_key(ssh: &RemoteScanTarget) -> String {
+    let script = "printf '%s' \"$CURSOR_API_KEY\"";
+    let cmd = format!("zsh -lc {}", shell_quote_usage(script));
+    let Some(bytes) = run_ssh_capture(ssh, &cmd) else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Remote Antigravity scan with full local parity: DB files are
+/// fetched over ssh and parsed by the same protobuf reader +
+/// cross-database candidate resolution as the local scan.
+fn scan_remote_antigravity(
+    ssh: &RemoteScanTarget,
+    start_ms: i64,
+    cache_dir: Option<&Path>,
+) -> (Vec<Entry>, i64) {
+    let roots_script = "for d in \"$HOME/.gemini/antigravity\" \"$HOME/.gemini/antigravity-cli\" \"$HOME/.gemini/antigravity-ide\" \"$HOME/.gemini/antigravity-backup\" \"$HOME/.config/antigravity\"; do [ -d \"$d\" ] && echo \"$d\"; done";
+    let Some(roots_out) = run_ssh_capture(
+        ssh,
+        &format!("zsh -lc {}", shell_quote_usage(roots_script)),
+    ) else {
+        return (Vec::new(), 0);
+    };
+    let roots_text = String::from_utf8_lossy(&roots_out);
+    let roots: Vec<String> = roots_text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if roots.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let list_py = "import os,sys\nfor root in sys.argv[1:]:\n conv=os.path.join(root,'conversations')\n d=conv if os.path.isdir(conv) else root\n for dp,_dn,fs in os.walk(d):\n  for f in fs:\n   if f.endswith('.db'):\n    p=os.path.join(dp,f)\n    try: print(int(os.path.getmtime(p)*1000),p)\n    except OSError: pass\n";
+    let list_cmd = format!(
+        "python3 -c {} {}",
+        shell_quote_usage(list_py),
+        roots
+            .iter()
+            .map(|root| shell_quote_usage(root))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let Some(list_out) = run_ssh_capture(ssh, &list_cmd) else {
+        return (Vec::new(), 0);
+    };
+    let list_text = String::from_utf8_lossy(&list_out);
+    let mut files: Vec<(i64, String)> = Vec::new();
+    for line in list_text.lines() {
+        if let Some((mtime, path)) = line.split_once('\t') {
+            if let Ok(mtime_ms) = mtime.trim().parse::<i64>() {
+                if mtime_ms >= start_ms {
+                    files.push((mtime_ms, path.to_string()));
+                }
+            }
+        }
+    }
+    files.sort();
+    let tmp_base = cache_dir
+        .map(|dir| dir.join("remote-antigravity"))
+        .unwrap_or_else(|| std::env::temp_dir().join("remote-antigravity"));
+    let _ = fs::create_dir_all(&tmp_base);
+    let mut scanned: i64 = 0;
+    let mut per_database: Vec<(Vec<Entry>, BTreeMap<i64, Option<String>>)> = Vec::new();
+    for (mtime_ms, remote_path) in &files {
+        let Some(bytes) = run_ssh_capture(
+            ssh,
+            &format!("cat -- {}", shell_quote_usage(remote_path)),
+        ) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        scanned += 1;
+        let tmp = tmp_base.join(format!("{}.db", sha256_hex(remote_path.as_bytes())));
+        if fs::write(&tmp, &bytes).is_err() {
+            continue;
+        }
+        let session_id = Path::new(remote_path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some((candidates, models)) =
+            read_antigravity_database(&tmp, &session_id, *mtime_ms)
+        {
+            per_database.push((candidates, models));
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+    (resolve_antigravity_candidates(&per_database), scanned)
+}
 /// SSH-environment usage scan (source: the environment's own server
 /// UsageService): the server runs the broker over ssh, then prices
 /// and contracts the aggregated buckets itself.
@@ -5797,32 +6287,11 @@ pub fn scan_remote(request: &ScanRequest) -> Value {
         return served;
     }
     let days = ((win.now - win.start_ms) / 86_400_000).max(1);
-    let Some(broker) = run_remote_broker(&ssh, days) else {
-        let mut scan = Scan::new(win.start_ms, win.now, win.hourly);
-        scan.providers.clear();
-        let pricing = PricingInfo {
-            status: "unavailable".to_string(),
-            fetched_at_ms: None,
-            known_models: 0,
-        };
-        return build_contract_summary(
-            &scan,
-            Vec::new(),
-            Vec::new(),
-            &pricing,
-            win.start_ms,
-            win.now,
-            win.hourly,
-            win.offset,
-            &win.since_day,
-            &win.until_day,
-            &win.time_zone,
-            request,
-            request.cache_dir.as_deref(),
-            &win.cache_key,
-            scan_started,
-        );
-    };
+    // A failed broker (unreachable ssh) still allows the cursor
+    // account fetch below when a key is configured client-side.
+    let broker = run_remote_broker(&ssh, days).unwrap_or_else(|| {
+        json!({"providers": {}, "roots": {}, "volumes": {}, "scannedFiles": {}})
+    });
     let mut source_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
     if let Some(roots) = obj_get(&broker, "roots").and_then(Value::as_object) {
         for (provider, root) in roots {
@@ -5875,6 +6344,14 @@ pub fn scan_remote(request: &ScanRequest) -> Value {
                         .unwrap_or(0),
                     output: obj_get(bucket, "output").and_then(Value::as_i64).unwrap_or(0),
                     model_calls: obj_get(bucket, "records").and_then(Value::as_i64).unwrap_or(1),
+                    rate_model: if provider == "antigravity" {
+                        antigravity_rate_model(&model)
+                    } else {
+                        str_field(bucket, "rateModel").unwrap_or_default()
+                    },
+                    reported_cost: obj_get(bucket, "reportedCost")
+                        .and_then(Value::as_f64)
+                        .filter(|value| value.is_finite() && *value > 0.0),
                     speed: "standard".to_string(),
                     ..Default::default()
                 };
@@ -5938,7 +6415,74 @@ pub fn scan_remote(request: &ScanRequest) -> Value {
             }
         }
     }
+    // Cursor runs the full local account reader with the remote
+    // machine's credentials (configured instance env first, then the
+    // remote shell env), sharing the multi-account disk cache.
+    let mut cursor_fetched = false;
+    if !blocked.contains("cursor") {
+        let configured: Vec<String> = request
+            .instances
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .filter(|inst| {
+                        inst.provider == "cursor"
+                            && inst.enabled
+                            && inst.usage_access.as_deref() == Some("allowed")
+                    })
+                    .filter_map(|inst| inst.cursor_api_key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shell_key = resolve_remote_cursor_key(&ssh);
+        let cursor_keys = pick_remote_cursor_keys(&configured, &shell_key);
+        if !cursor_keys.is_empty() {
+            cursor_fetched = true;
+            let mut caches = load_cursor_caches(request.cache_dir.as_deref());
+            let (cursor_entries, dirty) = scan_cursor_accounts(
+                request,
+                &cursor_keys,
+                win.start_ms,
+                win.now,
+                &mut caches,
+            );
+            if dirty {
+                if let Some(dir) = &request.cache_dir {
+                    save_cursor_caches(dir, &caches);
+                }
+            }
+            for entry in &cursor_entries {
+                if !model_filter_keeps(&entry, request.model_filter.as_ref()) {
+                    continue;
+                }
+                let priced = price_entry(entry, &table, &overrides);
+                scan.add_entry(entry, priced);
+            }
+        }
+    }
+    // Antigravity runs the full local protobuf reader on DBs fetched
+    // over ssh (cross-database candidate resolution included).
+    let mut remote_ag_scanned: i64 = 0;
+    if !blocked.contains("antigravity") {
+        let (ag_entries, ag_scanned) =
+            scan_remote_antigravity(&ssh, win.start_ms, request.cache_dir.as_deref());
+        remote_ag_scanned = ag_scanned;
+        for entry in &ag_entries {
+            if !model_filter_keeps(entry, request.model_filter.as_ref()) {
+                continue;
+            }
+            let priced = price_entry(entry, &table, &overrides);
+            scan.add_entry(entry, priced);
+        }
+    }
+    if cursor_fetched && !source_roots.contains_key("cursor") {
+        source_roots.insert("cursor".to_string(), PathBuf::from("~/.cursor"));
+    }
     let volumes = obj_get(&broker, "volumes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let broker_scanned = obj_get(&broker, "scannedFiles")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
@@ -5957,7 +6501,14 @@ pub fn scan_remote(request: &ScanRequest) -> Value {
                 .unwrap_or("")
                 .to_string(),
             status: "ok".to_string(),
-            scanned_files: 0,
+            scanned_files: if provider == "antigravity" {
+                remote_ag_scanned
+            } else {
+                broker_scanned
+                    .get(provider)
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+            },
             skipped_files: 0,
             malformed_records: 0,
             distinct_sessions: scan
@@ -6163,7 +6714,8 @@ pub fn scan(request: &ScanRequest) -> Value {
         },
     );
 
-    let antigravity_entries = scan_antigravity(request, start_ms);
+    let (antigravity_entries, antigravity_scanned) = scan_antigravity(request, start_ms);
+    *scanned_files.entry("antigravity".to_string()).or_default() += antigravity_scanned;
     collected.extend(antigravity_entries);
 
     let cursor_entries = scan_cursor(request, start_ms, now);
@@ -7214,6 +7766,7 @@ mod tests {
             provider: provider.to_string(),
             enabled: true,
             usage_access: access.map(str::to_string),
+            cursor_api_key: None,
         };
         let blocked_req = ScanRequest {
             days: 1,
@@ -7265,5 +7818,161 @@ mod tests {
                 .iter()
                 .all(|r| r["provider"] != "claude"),
             "denied instances are not re-asked: {denied}"
+        );
+    }
+    #[test]
+    fn cursor_fetch_against_mock_api_persists_multi_account_cache() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        fn b64url(bytes: &[u8]) -> String {
+            const ALPHABET: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut out = String::new();
+            for chunk in bytes.chunks(3) {
+                let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+                let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+                out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+                out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+                if chunk.len() > 1 {
+                    out.push(ALPHABET[(n >> 6) as usize & 63] as char);
+                }
+                if chunk.len() > 2 {
+                    out.push(ALPHABET[n as usize & 63] as char);
+                }
+            }
+            out
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let exchange_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits = exchange_hits.clone();
+        let now = now_ms();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut socket) = stream else { continue };
+                let _ = socket.set_read_timeout(Some(Duration::from_millis(3000)));
+                let mut request: Vec<u8> = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match socket.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            request.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&request);
+                            if let Some(header_end) = text.find("\r\n\r\n") {
+                                let content_length: usize = text[..header_end]
+                                    .lines()
+                                    .find_map(|line| {
+                                        line.to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if request.len() >= header_end + 4 + content_length {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+                let auth = text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("authorization:")
+                            .map(|v| v.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                let api_key = auth.strip_prefix("Bearer ").unwrap_or("").to_string();
+                let jwt_for = |sub: &str| {
+                    format!(
+                        "{}.{}.sig",
+                        b64url(b"{\"alg\":\"none\"}"),
+                        b64url(format!("{{\"sub\":\"{sub}\"}}").as_bytes())
+                    )
+                };
+                let body: Value = if path.ends_with("/auth/exchange_user_api_key") {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    json!({"accessToken": jwt_for(&format!("user-{api_key}"))})
+                } else if path.ends_with("GetTeams") {
+                    json!({"teams": []})
+                } else if path.ends_with("GetMe") {
+                    json!({"userId": 42})
+                } else if path.ends_with("GetFilteredUsageEvents") {
+                    json!({
+                        "totalUsageEventsCount": 2,
+                        "usageEventsDisplay": [
+                            {"timestamp": format!("{}", now - 1000), "model": "gpt-5", "conversationId": "c1", "tokenUsage": {"inputTokens": 100, "outputTokens": 20, "cacheReadTokens": 10, "cacheWriteTokens": 5, "totalCents": 150}},
+                            {"timestamp": format!("{}", now - 2000), "model": "gpt-5", "conversationId": "c2", "tokenUsage": {"inputTokens": 50, "outputTokens": 10, "cacheReadTokens": 0, "cacheWriteTokens": 0, "totalCents": 50}},
+                        ],
+                    })
+                } else {
+                    json!({})
+                };
+                let payload = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = socket.write_all(response.as_bytes());
+            }
+        });
+        std::env::set_var(
+            "T1CODE_NSH_CURSOR_API_ENDPOINT",
+            format!("http://127.0.0.1:{port}"),
+        );
+        let dir = temp_home("cursor-mock");
+        let start_ms = now - 86_400_000;
+        let request = ScanRequest {
+            days: 1,
+            cache_dir: Some(dir.clone()),
+            cursor_api_key: "test-key".to_string(),
+            ..Default::default()
+        };
+        let entries = scan_cursor(&request, start_ms, now);
+        assert_eq!(entries.len(), 2, "entries: {entries:?}");
+        let input_sum: i64 = entries.iter().map(|e| e.input).sum();
+        let reported_sum: f64 = entries.iter().filter_map(|e| e.reported_cost).sum();
+        assert_eq!(input_sum, 150);
+        assert!((reported_sum - 2.0).abs() < 1e-9, "reported {reported_sum}");
+        let persisted = load_cursor_caches(Some(&dir));
+        assert!(
+            persisted.contains_key(&sha256_hex(b"test-key")),
+            "multi-account cache persisted: {:?}",
+            persisted.keys().collect::<Vec<_>>()
+        );
+        // TTL-fresh second scan: no new exchange against the mock.
+        let again = scan_cursor(&request, start_ms, now);
+        assert_eq!(again.len(), 2);
+        assert_eq!(exchange_hits.load(Ordering::SeqCst), 1);
+        // Second account accumulates alongside the first in one file.
+        let mut caches = load_cursor_caches(Some(&dir));
+        let (more, dirty) = scan_cursor_accounts(
+            &request,
+            &["other-key".to_string()],
+            start_ms,
+            now,
+            &mut caches,
+        );
+        assert_eq!(more.len(), 2);
+        assert!(dirty);
+        save_cursor_caches(&dir, &caches);
+        let reloaded = load_cursor_caches(Some(&dir));
+        assert_eq!(reloaded.len(), 2, "two accounts persisted");
+        assert!(reloaded.contains_key(&sha256_hex(b"other-key")));
+        std::env::remove_var("T1CODE_NSH_CURSOR_API_ENDPOINT");
+        // Remote key precedence: configured first, then shell, deduped.
+        assert_eq!(
+            pick_remote_cursor_keys(&["k1".to_string(), "k2".to_string()], "k2"),
+            vec!["k1".to_string(), "k2".to_string()]
+        );
+        assert_eq!(
+            pick_remote_cursor_keys(&[], "shell-key"),
+            vec!["shell-key".to_string()]
         );
     }}

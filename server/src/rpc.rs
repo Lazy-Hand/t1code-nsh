@@ -1279,6 +1279,64 @@ async fn handle_request(
                 ),
             }
         }
+        "opencode.catalog" => {
+            let env_key = opencode_env_key(&payload);
+            let v2 = payload.get("v2").and_then(Value::as_bool).unwrap_or(false);
+            let registry = Arc::clone(&state.opencode);
+            let joined = tokio::task::spawn_blocking(move || {
+                let inst = registry
+                    .get(&env_key)
+                    .ok_or_else(|| "opencode serve is not running".to_string())?;
+                registry.fetch_catalog(&inst, v2)
+            })
+            .await;
+            match joined {
+                Ok(Ok(value)) => send_exit_success(&tx, &id, value),
+                Ok(Err(message)) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": message}),
+                ),
+                Err(error) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": error.to_string()}),
+                ),
+            }
+        }
+        "opencode.createSession" => {
+            let env_key = opencode_env_key(&payload);
+            let v2 = payload.get("v2").and_then(Value::as_bool).unwrap_or(false);
+            let title = payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let rules = payload.get("rules").cloned().unwrap_or(Value::Null);
+            let registry = Arc::clone(&state.opencode);
+            let joined = tokio::task::spawn_blocking(move || {
+                let inst = registry
+                    .get(&env_key)
+                    .ok_or_else(|| "opencode serve is not running".to_string())?;
+                registry.create_session(&inst, v2, &title, &rules)
+            })
+            .await;
+            match joined {
+                Ok(Ok(session_id)) => {
+                    send_exit_success(&tx, &id, json!({"sessionId": session_id}))
+                }
+                Ok(Err(message)) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": message}),
+                ),
+                Err(error) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": error.to_string()}),
+                ),
+            }
+        }
         "opencode.messages" | "opencode.permissions" | "opencode.sessionIdle" => {
             let env_key = opencode_env_key(&payload);
             let session_id = payload

@@ -18,6 +18,16 @@ pub const MAX_OUTPUT_LINES: usize = 80;
 
 /// Pure: the loopback port a listening line announces.
 pub fn parse_listen_port(line: &str) -> Option<u16> {
+    // Browser sidecar style announcement: a bare "PORT <n>" line.
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix("PORT ") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(port) = digits.parse::<u16>() {
+            if port > 0 {
+                return Some(port);
+            }
+        }
+    }
     if !line.to_ascii_lowercase().contains("listening") {
         return None;
     }
@@ -608,6 +618,8 @@ mod tests {
         );
         assert_eq!(parse_listen_port("Listening at 127.0.0.1:9"), Some(9));
         assert_eq!(parse_listen_port("GET http://127.0.0.1:45678"), None);
+        assert_eq!(parse_listen_port("PORT 49152"), Some(49152));
+        assert_eq!(parse_listen_port("PORT abc"), None);
         assert_eq!(parse_listen_port("listening on 0.0.0.0:8080"), None);
         assert_eq!(parse_listen_port(""), None);
     }

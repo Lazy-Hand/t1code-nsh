@@ -9,7 +9,7 @@ import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
 import { environmentFetch, environmentServerReady } from "./server";
 import { rpcCall } from "./rpcClient";
-import { ensureOpenCodeOnServer, openCodeMessages, openCodePermissions, openCodeRequest, openCodeSessionIdle, stopOpenCodeOnServer, subscribeOpenCodeStream, type OpenCodeSnapshot } from "./providerHost";
+import { createOpenCodeSession, ensureOpenCodeOnServer, fetchOpenCodeCatalog, openCodeMessages, openCodePermissions, openCodeRequest, openCodeSessionIdle, stopOpenCodeOnServer, subscribeOpenCodeStream, type OpenCodeSnapshot } from "./providerHost";
 import { closeProviderTransport, openProviderTransport, subscribeProviderLines, writeProviderLine } from "./providerHost";
 import { execViaServer, splitShellWords } from "./serverExec";
 import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, McpServerConfig, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
@@ -136,16 +136,6 @@ function asRecord(value: unknown): JsonRecord | null {
     : null;
 }
 
-/** `POST /session` may return the session directly or SDK-wrapped in `data`. */
-export function extractSessionId(payload: unknown): string | null {
-  const root = asRecord(payload);
-  const direct = root?.id;
-  if (typeof direct === "string" && direct) return direct;
-  const wrapped = asRecord(root?.data)?.id;
-  return typeof wrapped === "string" && wrapped ? wrapped : null;
-}
-
-/** Assistant text from a `POST /session/{id}/message` response's parts. */
 export function payloadError(payload: unknown): string | null {
   const root = asRecord(payload);
   const err = asRecord(root?.error ?? asRecord(root?.data)?.error);
@@ -258,9 +248,12 @@ async function runQuiet(
   args: string[],
   timeoutMs: number,
 ): Promise<string | null> {
+  // Local probes run in the environment server (source: the server
+  // process owns execution); null when no server runs.
   try {
-    const { stdout } = await run(command, args, { timeoutMs });
-    return stdout;
+    const via = await execViaServer({ argv: [command, ...args], timeoutMs });
+    if (!via || via.timedOut) return null;
+    return via.stdout;
   } catch {
     return null;
   }
@@ -5832,6 +5825,7 @@ function stopCodexSession(threadKey: string): boolean {
 }
 
 /** Best-effort live Codex catalog via a short-lived app-server model/list. */
+let mcpProbeSeq = 0;
 let piCatalogSeq = 0;
 let codexCatalogSeq = 0;
 let codexCatalogCache: { id: string; label: string; efforts?: string[] }[] | null = null;
@@ -6569,7 +6563,8 @@ export function gitMenuItems(
 }
 
 async function runGitText(args: string[], cwd: string, timeoutMs = 30000): Promise<string> {
-  const r = await run("git", args, { cwd, timeoutMs });
+  const r = await execViaServer({ argv: ["git", ...args], cwd, timeoutMs });
+  if (!r) throw new Error("environment server unavailable");
   if (r.code != null && r.code !== 0) {
     throw new Error(r.stderr.trim().slice(0, 300) || `git ${args[0]} exited ${r.code}`);
   }
@@ -6767,14 +6762,16 @@ export async function createGhPr(
     throw new Error(`Cannot write PR body file: ${errorText(e)}`);
   }
   const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
-  const r = await run(
-    "/bin/zsh",
-    [
+  const r = await execViaServer({
+    argv: [
+      "/bin/zsh",
       "-ilc",
-      `exec gh pr create --title ${q(title)} --body-file ${q(bodyPath)}`,
+      "exec gh pr create --title " + q(title) + " --body-file " + q(bodyPath),
     ],
-    { cwd, timeoutMs: 120000 },
-  );
+    cwd,
+    timeoutMs: 120000,
+  });
+  if (!r) throw new Error("environment server unavailable");
   if (r.code != null && r.code !== 0) {
     throw new Error(r.stderr.trim().slice(0, 400) || `gh pr create exited ${r.code}`);
   }
@@ -7809,86 +7806,92 @@ async function probeMcpStdio(
   entry: McpServerEntry,
 ): Promise<{ ok: boolean; detail: string }> {
   const t = entry.transport as Extract<McpTransport, { type: "stdio" }>;
+  if (!environmentServerReady()) {
+    return { ok: false, detail: "environment server unavailable" };
+  }
   const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
-  const child = spawn(
-    "/bin/zsh",
-    [
-      "-ilc",
-      `${shellEnvPrefix(t.env.map((e) => ({ name: e.name, value: expandEnvValue(e.value) })))}exec ${q(t.command)} ${t.args.map(q).join(" ")}`.trim(),
-    ],
-    { stdin: "pipe", lines: true, cwd: isolatedDataDir() },
-  );
-  const send = (rec: unknown) => {
-    try {
-      child.write(JSON.stringify(rec) + "\n");
-    } catch {}
-  };
-  const result = await new Promise<{ ok: boolean; detail: string }>((resolve) => {
+  const script = `${shellEnvPrefix(t.env.map((e) => ({ name: e.name, value: expandEnvValue(e.value) })))}exec ${q(t.command)} ${t.args.map(q).join(" ")}`.trim();
+  const key = "mcp-probe:" + String(++mcpProbeSeq);
+  if (!(await openProviderTransport(key, ["/bin/zsh", "-ilc", script], isolatedDataDir()))) {
+    return { ok: false, detail: "environment server unavailable" };
+  }
+  return await new Promise<{ ok: boolean; detail: string }>((resolve) => {
     const tools: string[] = [];
     let toolsAsked = false;
+    let done = false;
+    const finish = (value: { ok: boolean; detail: string }) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      handle?.close();
+      void closeProviderTransport(key);
+      resolve(value);
+    };
     const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {}
-      resolve(
+      finish(
         tools.length
           ? { ok: true, detail: `${tools.length} tools: ${tools.slice(0, 12).join(", ")}` }
           : { ok: false, detail: "Timed out waiting for MCP response" },
       );
     }, 12000);
-    child.on("stdout", (line: string) => {
-      let msg: Record<string, unknown> | null = null;
-      try {
-        msg = asRecord(JSON.parse((line as string).trim()));
-      } catch {
-        return;
-      }
-      if (!msg) return;
-      if (msg.id === 1 && !toolsAsked) {
-        toolsAsked = true;
-        send({ jsonrpc: "2.0", method: "notifications/initialized" });
-        send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-      } else if (msg.id === 2) {
-        const names = parseMcpToolsPayload(msg.result);
-        tools.push(...names);
-        clearTimeout(timer);
+    const handle = subscribeProviderLines(
+      key,
+      0,
+      (line) => {
+        let msg: Record<string, unknown> | null = null;
         try {
-          child.kill();
-        } catch {}
-        resolve({
-          ok: true,
-          detail: names.length
-            ? `${names.length} tools: ${names.slice(0, 12).join(", ")}`
-            : "Connected (no tools listed)",
-        });
-      } else if (msg.error && (msg.id === 1 || msg.id === 2)) {
-        clearTimeout(timer);
-        try {
-          child.kill();
-        } catch {}
-        resolve({ ok: false, detail: errorText(asRecord(msg.error)?.message ?? "MCP error") });
-      }
-    });
-    child.on("exit", () => {
-      clearTimeout(timer);
-      resolve(
-        tools.length
-          ? { ok: true, detail: `${tools.length} tools: ${tools.slice(0, 12).join(", ")}` }
-          : { ok: false, detail: "Server exited before responding" },
-      );
-    });
-    send({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2024-11-05",
-        capabilities: {},
-        clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+          msg = asRecord(JSON.parse(line.trim()));
+        } catch {
+          return;
+        }
+        if (!msg) return;
+        if (msg.id === 1 && !toolsAsked) {
+          toolsAsked = true;
+          void writeProviderLine(key, JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+          void writeProviderLine(key, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }));
+        } else if (msg.id === 2) {
+          const names = parseMcpToolsPayload(msg.result);
+          tools.push(...names);
+          finish({
+            ok: true,
+            detail: names.length
+              ? `${names.length} tools: ${names.slice(0, 12).join(", ")}`
+              : "Connected (no tools listed)",
+          });
+        } else if (msg.error && (msg.id === 1 || msg.id === 2)) {
+          finish({ ok: false, detail: errorText(asRecord(msg.error)?.message ?? "MCP error") });
+        }
       },
+      () => {
+        finish(
+          tools.length
+            ? { ok: true, detail: `${tools.length} tools: ${tools.slice(0, 12).join(", ")}` }
+            : { ok: false, detail: "Server exited before responding" },
+        );
+      },
+    );
+    if (!handle) {
+      finish({ ok: false, detail: "Server exited before responding" });
+      return;
+    }
+    void writeProviderLine(
+      key,
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "t1code-nsh", version: "1.0.0" },
+        },
+      }),
+    ).then((ok) => {
+      if (!ok) {
+        finish({ ok: false, detail: "Server exited before responding" });
+      }
     });
   });
-  return result;
 }
 
 function expandEnvValue(v: string): string {
@@ -8300,22 +8303,26 @@ export function orderThreadsForJump(
 }
 // --- Keep-awake + read-aloud (macOS system tools via process grants) --------
 
-let keepAwakeChild: { kill: () => void } | null = null;
+let keepAwakeOn = false;
 
 export function setKeepAwake(want: boolean): void {
-  try {
-    if (want && !keepAwakeChild) {
-      keepAwakeChild = spawn("/usr/bin/caffeinate", ["-i"]);
-    } else if (!want && keepAwakeChild) {
-      keepAwakeChild.kill();
-      keepAwakeChild = null;
-    }
-  } catch {
-    keepAwakeChild = null;
+  // Caffeinate runs as a server-owned provider session (source: the
+  // server supervises long-lived helpers); closing it ends the hold.
+  if (want === keepAwakeOn) return;
+  keepAwakeOn = want;
+  if (want) {
+    void openProviderTransport("keep-awake", ["/usr/bin/caffeinate", "-i"]).then(
+      (ok) => {
+        if (!ok) keepAwakeOn = false;
+      },
+    );
+  } else {
+    void closeProviderTransport("keep-awake");
   }
 }
 
-let sayChild: { kill: () => void } | null = null;
+let sayKey: string | null = null;
+let saySeq = 0;
 
 /** Open a path in a macOS app via `open -a` through the login shell (already granted). */
 /** Editor definitions (contracts editor.ts EDITORS): id/label plus the
@@ -8560,8 +8567,11 @@ export async function openInEditor(app: string, path: string): Promise<boolean> 
   if (!path) return false;
   try {
     const quoted = (v: string) => '"' + v.replaceAll('"', '\"') + '"';
-    const r = await run("/bin/zsh", ["-lc", "open -a " + quoted(app) + " " + quoted(path)], { timeoutMs: 8000 });
-    return r.code === 0;
+    const r = await execViaServer({
+      argv: ["/bin/zsh", "-lc", "open -a " + quoted(app) + " " + quoted(path)],
+      timeoutMs: 8000,
+    });
+    return r?.code === 0;
   } catch {
     return false;
   }
@@ -8626,10 +8636,10 @@ export async function fetchAcpRegistry(): Promise<AcpRegistryAgent[]> {
 }
 
 export function stopSpeaking(): void {
-  try {
-    sayChild?.kill();
-  } catch {}
-  sayChild = null;
+  if (sayKey) {
+    void closeProviderTransport(sayKey);
+    sayKey = null;
+  }
 }
 
 export interface SpeakOptions {
@@ -8643,23 +8653,35 @@ export function speakText(text: string, options?: SpeakOptions): boolean {
   const spoken = speechTextFor(text, options?.skipCodeBlocks ?? true);
   if (!spoken) return false;
   stopSpeaking();
-  try {
-    sayChild = spawn(
-      "/usr/bin/say",
-      speakArgs(spoken, options?.voice ?? "", options?.speed ?? 1),
+  if (!environmentServerReady()) return false;
+  // Playback runs as a server-owned session so stop can end it.
+  const key = "say:" + String(++saySeq);
+  sayKey = key;
+  void openProviderTransport(key, [
+    "/usr/bin/say",
+    ...speakArgs(spoken, options?.voice ?? "", options?.speed ?? 1),
+  ]).then((ok) => {
+    if (!ok) {
+      if (sayKey === key) sayKey = null;
+      return;
+    }
+    subscribeProviderLines(
+      key,
+      0,
+      () => {},
+      () => {
+        if (sayKey === key) sayKey = null;
+      },
     );
-    return true;
-  } catch {
-    sayChild = null;
-    return false;
-  }
+  });
+  return true;
 }
 
 /** The system voices `say` offers (empty when the host cannot list them). */
 export async function listSayVoices(): Promise<SayVoice[]> {
   try {
-    const { stdout } = await run("/usr/bin/say", ["-v", "?"], { timeoutMs: 5000 });
-    return parseSayVoices(stdout);
+    const r = await execViaServer({ argv: ["/usr/bin/say", "-v", "?"], timeoutMs: 5000 });
+    return parseSayVoices(r?.stdout ?? "");
   } catch {
     return [];
   }
@@ -8758,8 +8780,11 @@ export function parseSimulatorProbeOutput(stdout: string): LocalSimulatorProbe {
 
 export async function probeLocalSimulators(): Promise<LocalSimulatorProbe> {
   try {
-    const r = await run("/bin/zsh", ["-lc", SIMULATOR_SHELL_SCRIPT], { timeoutMs: 30000 });
-    return parseSimulatorProbeOutput(r.stdout ?? "");
+    const r = await execViaServer({
+      argv: ["/bin/zsh", "-lc", SIMULATOR_SHELL_SCRIPT],
+      timeoutMs: 30000,
+    });
+    return parseSimulatorProbeOutput(r?.stdout ?? "");
   } catch {
     return parseSimulatorProbeOutput("");
   }
@@ -9359,43 +9384,6 @@ export function reasoningVariantLabel(value: string): string {
   return value === "xhigh" ? "Extra High" : titleCaseSlug(value);
 }
 
-/** Ported from the original openCodeVariantDescriptors/inferDefaultVariant:
- * the Default choice sends no variant (id "default"). */
-export function inferDefaultVariant(providerID: string, variants: ReadonlyArray<string>): string | undefined {
-  if (variants.length === 1) return variants[0];
-  if (providerID === "anthropic" || providerID.startsWith("google")) {
-    return variants.includes("high") ? "high" : undefined;
-  }
-  if (providerID === "openai" || providerID === "opencode" || providerID === "opencode-go") {
-    return variants.includes("medium") ? "medium" : variants.includes("high") ? "high" : undefined;
-  }
-  return undefined;
-}
-
-export function openCodeVariantDescriptors(
-  providerID: string,
-  variants: ReadonlyArray<string>,
-): CustomModelDescriptor[] {
-  if (variants.length === 0) return [];
-  const inferred = inferDefaultVariant(providerID, variants);
-  return [
-    {
-      id: "variant",
-      label: "Reasoning",
-      type: "select",
-      options: [
-        { id: "default", label: "Default" },
-        ...variants.map((id) => ({
-          id,
-          label: reasoningVariantLabel(id),
-          ...(id === inferred ? { isDefault: true } : {}),
-        })),
-      ],
-      currentValue: "default",
-    },
-  ];
-}
-
 function catalogFlags(m: JsonRecord | null): Partial<CatalogModelItem> {
   return {
     ...(m?.isDefault === true ? { isDefault: true } : {}),
@@ -9404,69 +9392,6 @@ function catalogFlags(m: JsonRecord | null): Partial<CatalogModelItem> {
     ...(m?.isUnavailable === true ? { isUnavailable: true } : {}),
     ...(m?.supportsTextGeneration === false ? { supportsTextGeneration: false } : {}),
   };
-}
-
-/** Parse GET /provider (1.x): { all: [{id,name,models:{id:{id,name}}}], connected, default }. */
-export function parseProviderCatalog(payload: unknown): ModelCatalog {
-  const root = asRecord(payload);
-  // /config/providers answers { providers, default } (small);
-  // /provider answers { all, connected, default } (multi-MB catalog).
-  const allRaw = Array.isArray(root?.all)
-    ? root.all
-    : Array.isArray(root?.providers)
-      ? root.providers
-      : [];
-  const connectedRaw = Array.isArray(root?.connected)
-    ? root.connected.filter((x): x is string => typeof x === "string")
-    : [];
-  const connected = connectedRaw.length
-    ? connectedRaw
-    : allRaw
-        .map((e) => asRecord(e)?.id)
-        .filter((x): x is string => typeof x === "string");
-  const connectedSet = new Set(connected);
-  const providers: ProviderEntry[] = [];
-  for (const entry of allRaw) {
-    const p = asRecord(entry);
-    if (!p || typeof p.id !== "string") continue;
-    if (!connectedSet.has(p.id)) continue;
-    const modelsObj = asRecord(p.models) ?? {};
-    const models: CatalogModelItem[] = [];
-    for (const [modelId, modelValue] of Object.entries(modelsObj)) {
-      const m = asRecord(modelValue);
-      const variantIds = variantIdsOf(m?.variants);
-      const limitCtx = asRecord(m?.limit)?.context;
-      models.push({
-        id: typeof m?.id === "string" ? m.id : modelId,
-        label: typeof m?.name === "string" && m.name ? m.name : modelId,
-        ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
-        ...(variantIds.length
-          ? { descriptors: openCodeVariantDescriptors(p.id, variantIds) }
-          : {}),
-        ...(typeof limitCtx === "number" && limitCtx > 0
-          ? { contextWindow: limitCtx }
-          : {}),
-        ...(typeof m?.autoCompactThreshold === "number" && m.autoCompactThreshold > 0
-          ? { autoCompactThreshold: m.autoCompactThreshold }
-          : {}),
-        ...catalogFlags(m),
-      });
-    }
-    providers.push({
-      id: p.id,
-      name: typeof p.name === "string" && p.name ? p.name : p.id,
-      models,
-    });
-  }
-  // (connected computed above)
-  const defaults: Record<string, string> = {};
-  const rawDefaults = asRecord(root?.default);
-  if (rawDefaults) {
-    for (const [k, v] of Object.entries(rawDefaults)) {
-      if (typeof v === "string") defaults[k] = v;
-    }
-  }
-  return { providers, connected, defaults };
 }
 
 export const CATALOG_STORAGE_KEY = "t1code-nsh.catalog.v1";
@@ -9673,90 +9598,12 @@ export async function withStdioProviders(
 }
 
 async function fetchServeCatalog(target: ServeTarget): Promise<ModelCatalog> {
-  const v2 = isServerV2For(target);
-  const fetchT = (path: string, init?: RequestInit) => fetchJson(path, init, target);
-  let catalog: ModelCatalog;
-  if (v2) {
-      // Mirrors t1-code settleOpenCode2Catalog (provider-opencode status.ts:571-591):
-      // a cold OpenCode v2 server first returns an unsettled pre-auth snapshot
-      // (e.g. 87 models under only `opencode` with activation="auto") for ~3-5s
-      // until auth/provider plugins finish activating (settling to connected
-      // providers like opencode + opencode-go = 33 models). Wait until provider
-      // activation settles (or up to 10s), then require two agreeing reads.
-      const fingerprint = (list: ProviderEntry[]) =>
-        list
-          .flatMap((p) => p.models.map((m) => `${p.id}/${m.id}`))
-          .sort()
-          .join("\n");
-      const providersActivating = async (list: ProviderEntry[]): Promise<boolean> => {
-        if (!(list.length === 1 && list[0].id === "opencode" && list[0].models.length > 30)) {
-          return false;
-        }
-        try {
-          const prov = asRecord(await fetchT("/api/provider"));
-          const arr = Array.isArray(prov?.data) ? prov.data : [];
-          return !arr.some((p) => asRecord(p)?.activation === "enabled");
-        } catch {
-          return false;
-        }
-      };
-      let v2Providers = parseV2ModelList(await fetchT("/api/model"));
-      for (let attempt = 0; attempt < 20 && !v2Providers.length; attempt++) {
-        await delay(500);
-        v2Providers = parseV2ModelList(await fetchT("/api/model"));
-      }
-      if (!v2Providers.length) throw new Error("v2 model list is empty");
-      let prevFp = fingerprint(v2Providers);
-      for (let settle = 0; settle < 20; settle++) {
-        const stillCold = await providersActivating(v2Providers);
-        await delay(500);
-        const next = parseV2ModelList(await fetchT("/api/model"));
-        if (next.length) {
-          const nextFp = fingerprint(next);
-          v2Providers = next;
-          if (!stillCold && nextFp === prevFp) break;
-          prevFp = nextFp;
-        }
-      }
-      // Sub-provider display names (OpenCode Go / OpenCode API / ...)
-      // for the picker source badges (original subProviderLabelFor).
-      try {
-        const prov = asRecord(await fetchT("/api/provider"));
-        const arr = Array.isArray(prov?.data) ? prov.data : [];
-        const names = new Map<string, string>();
-        for (const e of arr) {
-          const r = asRecord(e);
-          if (typeof r?.id === "string" && typeof r?.name === "string" && r.name) {
-            names.set(r.id, r.name);
-          }
-        }
-        if (names.size) {
-          v2Providers = parseV2ModelList(await fetchT("/api/model"), names);
-        }
-      } catch {}
-      const v2Defaults: Record<string, string> = {};
-      try {
-        const def = asRecord(asRecord(await fetchT("/api/model/default"))?.data);
-        if (typeof def?.providerID === "string" && typeof def?.modelID === "string") {
-          v2Defaults[def.providerID] = def.modelID;
-        }
-      } catch {
-        // defaults are cosmetic for the picker
-      }
-      catalog = {
-        providers: v2Providers,
-        connected: v2Providers.map((p) => p.id),
-        defaults: v2Defaults,
-      };
-    } else {
-      // /config/providers is the small effective-config catalog;
-      // /provider is a multi-MB full catalog and only a fallback.
-      catalog = parseProviderCatalog(await fetchT("/config/providers"));
-      if (!catalog.providers.length) {
-        catalog = parseProviderCatalog(await fetchT("/provider"));
-      }
-    }
-    return catalog;
+  // The server fetches and normalizes the catalog (incl. v2 settle
+  // reads); parsing no longer happens in the client.
+  if (!environmentServerReady()) {
+    throw new Error("environment server unavailable (opencode requests run through it)");
+  }
+  return (await fetchOpenCodeCatalog(target.envId, isServerV2For(target))) as ModelCatalog;
 }
 
 export async function fetchModelCatalog(opts?: {
@@ -9882,19 +9729,6 @@ export function toV2Rules(
 
 /** Parse GET /api/model ({data:[{modelID/id,providerID,name}]}) grouped by provider. */
 /** Variant ids from a catalog entry's variants (records or strings). */
-function variantIdsOf(variants: unknown): string[] {
-  if (!Array.isArray(variants)) return [];
-  const ids: string[] = [];
-  for (const v of variants) {
-    if (typeof v === "string" && v) ids.push(v);
-    else {
-      const id = asRecord(v)?.id;
-      if (typeof id === "string" && id) ids.push(id);
-    }
-  }
-  return ids;
-}
-
 /** Display label for an effort level (original reasoningVariantLabel). */
 export function effortLabel(level: string): string {
   if (level === "xhigh") return "Extra High";
@@ -9965,46 +9799,6 @@ function sendableEffort(sel: ModelSelection | null | undefined): string | undefi
   return levels && levels.includes(effort) ? effort : undefined;
 }
 
-export function parseV2ModelList(
-  payload: unknown,
-  providerNames?: Map<string, string>,
-): ProviderEntry[] {
-  const root = asRecord(payload);
-  const arr = Array.isArray(root?.data) ? root.data : Array.isArray(payload) ? payload : [];
-  const byProvider = new Map<string, ProviderEntry>();
-  for (const entry of arr) {
-    const m = asRecord(entry);
-    const providerID = typeof m?.providerID === "string" ? m.providerID : null;
-    const modelId =
-      typeof m?.modelID === "string"
-        ? m.modelID
-        : typeof m?.id === "string"
-          ? m.id
-          : null;
-    if (!providerID || !modelId) continue;
-    let provider = byProvider.get(providerID);
-    if (!provider) {
-      provider = {
-        id: providerID,
-        name: providerNames?.get(providerID) ?? providerID,
-        models: [],
-      };
-      byProvider.set(providerID, provider);
-    }
-    const variantIds = variantIdsOf(m?.variants);
-    provider.models.push({
-      id: modelId,
-      label: typeof m?.name === "string" && m.name ? m.name : modelId,
-      ...(variantIds.length ? { efforts: ["default", ...variantIds] } : {}),
-      ...(variantIds.length
-        ? { descriptors: openCodeVariantDescriptors(providerID, variantIds) }
-        : {}),
-      ...catalogFlags(m),
-    });
-  }
-  return [...byProvider.values()];
-}
-
 async function ensureSessionId(
   threadKey: string,
   title: string,
@@ -10017,18 +9811,13 @@ async function ensureSessionId(
   const fetchT = (path: string, init?: RequestInit) => fetchJson(path, init, t);
   let sessionId = sessionByThread.get(threadKey);
   if (!sessionId) {
-    const created = await fetchT(v2 ? "/api/session" : "/session", {
-      method: "POST",
-      body: JSON.stringify(
-        v2
-          ? { title, permissions: toV2Rules(rules) }
-          : { title, permission: rules },
-      ),
-    });
-    const id = extractSessionId(created);
-    if (!id) throw new Error("opencode session create returned no id");
-    sessionId = id;
-    sessionByThread.set(threadKey, id);
+    sessionId = await createOpenCodeSession(
+      t.envId,
+      v2,
+      title,
+      v2 ? toV2Rules(rules) : rules,
+    );
+    sessionByThread.set(threadKey, sessionId);
     lastRulesKeyBySession.set(sessionId, permissionMode);
   } else if (lastRulesKeyBySession.get(sessionId) !== permissionMode) {
     // Restored or mode-changed session: PATCH appends server-side, so
@@ -10860,9 +10649,12 @@ export async function captureScreenSnapshot(now = Date.now()): Promise<CapturedS
   const dir = await appDataDir();
   const path = dir + "/snapshots/snap-" + String(now) + ".png";
   await mkdir(dir + "/snapshots", { recursive: true }).catch(() => {});
-  const { code, stderr } = await run("/usr/sbin/screencapture", snapshotArgs(path), {
+  const shot = await execViaServer({
+    argv: ["/usr/sbin/screencapture", ...snapshotArgs(path)],
     timeoutMs: 15000,
   });
+  if (!shot) throw new Error("environment server unavailable");
+  const { code, stderr } = shot;
   if (code !== 0) throw new Error((stderr ?? "").trim() || "screencapture failed");
   const bytes = await readFile(path).catch(() => null);
   if (!bytes || bytes.byteLength === 0) throw new Error("the snapshot file was empty");

@@ -553,6 +553,8 @@ struct UsageInstanceRequest {
     enabled: bool,
     #[serde(default)]
     usage_access: Option<String>,
+    #[serde(default, rename = "cursorApiKey")]
+    cursor_api_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -667,6 +669,7 @@ async fn usage_scan(
                     provider: inst.provider.clone(),
                     enabled: inst.enabled,
                     usage_access: inst.usage_access.clone(),
+                    cursor_api_key: inst.cursor_api_key.clone(),
                 })
                 .collect()
         }),

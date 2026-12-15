@@ -214,8 +214,6 @@ test("projectMonogram derives t1-code style initials and 14%-tinted palette", as
 test("catalog, rules and presentation pure helpers", async () => {
   const {
     basicAuthHeader,
-    parseProviderCatalog,
-    parseV2ModelList,
     toV2Rules,
     permissionRulesForMode,
     toolDisplayLabel,
@@ -244,19 +242,6 @@ test("catalog, rules and presentation pure helpers", async () => {
   expect(formatDuration(125000)).toBe("2m 5s");
   expect(formatDuration(3723000)).toBe("1h 2m 3s");
   expect(basicAuthHeader("pw")).toBe("Basic " + btoa("opencode:pw"));
-  // v2 shapes: grouped model list, message snapshot, permission parse.
-  const v2Models = parseV2ModelList({
-    data: [
-      { modelID: "big-pickle", providerID: "opencode", name: "Big Pickle" },
-      { id: "other-1", providerID: "opencode" },
-      { modelID: "grok-1", providerID: "xai", name: "Grok" },
-    ],
-  });
-  expect(v2Models.map((p) => p.id)).toEqual(["opencode", "xai"]);
-  expect(v2Models[0].models).toEqual([
-    { id: "big-pickle", label: "Big Pickle" },
-    { id: "other-1", label: "other-1" },
-  ]);
   expect(toV2Rules([{ permission: "bash", pattern: "*", action: "ask" }])).toEqual([
     { action: "bash", resource: "*", effect: "ask" },
   ]);
@@ -316,43 +301,6 @@ test("catalog, rules and presentation pure helpers", async () => {
   expect(thoughtPreviewLine("plain thought without terminator")).toBe(
     "plain thought without terminator",
   );
-  // Model catalog parsing + permission mode rulesets.
-  const catalog = parseProviderCatalog({
-    all: [
-      {
-        id: "opencode",
-        name: "OpenCode",
-        models: {
-          "big-pickle": { id: "big-pickle", name: "Big Pickle" },
-          plain: {},
-        },
-      },
-      { id: "xai", name: "SpaceXSI", models: { grok: { id: "grok", name: "Grok" } } },
-    ],
-    connected: ["opencode"],
-    default: { opencode: "big-pickle" },
-  });
-  expect(catalog.connected).toEqual(["opencode"]);
-  expect(catalog.providers[0].models).toEqual([
-    { id: "big-pickle", label: "Big Pickle" },
-    { id: "plain", label: "plain" },
-  ]);
-  expect(catalog.defaults.opencode).toBe("big-pickle");
-  // Non-connected providers are dropped before building model lists.
-  expect(catalog.providers.map((p) => p.id)).toEqual(["opencode"]);
-  const fromConfig = parseProviderCatalog({
-    providers: [
-      {
-        id: "opencode",
-        name: "OpenCode",
-        models: { "big-pickle": { id: "big-pickle", name: "Big Pickle" } },
-      },
-    ],
-    default: { opencode: "big-pickle" },
-  });
-  expect(fromConfig.providers[0].models).toEqual([
-    { id: "big-pickle", label: "Big Pickle" },
-  ]);
   expect(permissionRulesForMode("full")).toEqual([
     { permission: "*", pattern: "*", action: "allow" },
     { permission: "external_directory", pattern: "*", action: "allow" },
@@ -1707,28 +1655,7 @@ test("pi rpc helpers: lines, models, tool parts", async () => {
 });
 
 test("effort levels: catalog parse, glyph math, picker persistence", async () => {
-  const { parseV2ModelList, effortGlyphFor, effortLabel } = await import(
-    "./src/agent"
-  );
-  const catalog = parseV2ModelList({
-    data: [
-      {
-        providerID: "opencode",
-        modelID: "m1",
-        name: "Model One",
-        variants: [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }],
-      },
-      { providerID: "opencode", modelID: "m2", name: "Model Two", variants: [] },
-    ],
-  });
-  expect(catalog[0].models[0].efforts).toEqual([
-    "default",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-  ]);
-  expect(catalog[0].models[1].efforts).toBeUndefined();
+  const { effortGlyphFor, effortLabel } = await import("./src/agent");
   expect(effortLabel("xhigh")).toBe("Extra High");
   expect(effortGlyphFor(["default", "low", "medium", "high"], "medium")).toEqual({
     bars: { count: 3, filled: 2 },
@@ -2387,9 +2314,10 @@ test("snapshot: capture arguments and the composer button", async () => {
   });
   await app.waitUntil(() => app.layout("label:Take snapshot") !== null);
   await app.press("label:Take snapshot");
-  // Headless cannot spawn screencapture; the failure is reported, not silent.
+  // Screencapture runs in the environment server (unavailable
+  // headless); the failure is reported, not silent.
   await app.waitUntil(() =>
-    app.texts().some((x) => x.includes("process is available on desktop hosts")),
+    app.texts().some((x) => x.includes("environment server unavailable")),
   );
 });
 
@@ -5812,7 +5740,7 @@ test("timeline tool output with a patch renders as a diff", async () => {
 test("terminal labels, pane ids and session keys follow the original", async () => {
   const { terminalNumber, nextTerminalId, parseTerminalPanes, getTerminalLabel } =
     await import("./src/ThreadView");
-  const { terminalSocketName, drawerTerminalSessionKey, panelTerminalSessionKey } =
+  const { drawerTerminalSessionKey, panelTerminalSessionKey } =
     await import("./src/TerminalPane");
   expect(terminalNumber("term-1")).toBe("1");
   expect(terminalNumber("terminal-12")).toBe("12");
@@ -5837,14 +5765,6 @@ test("terminal labels, pane ids and session keys follow the original", async () 
     "t-1": { ids: ["term-1", "term-2"], active: "term-2", orientation: "column" },
     "t-2": { ids: ["term-1"], active: "term-1", orientation: "row" },
   });
-  expect(terminalSocketName("drawer:t-1:term-1")).toBe(
-    terminalSocketName("drawer:t-1:term-1"),
-  );
-  expect(terminalSocketName("drawer:t-1:term-1")).not.toBe(
-    terminalSocketName("drawer:t-1:term-2"),
-  );
-  expect(terminalSocketName("a/b:c d").includes("/")).toBe(false);
-  expect(terminalSocketName("a/b:c d").length).toBe(16);
   expect(drawerTerminalSessionKey("t1", "term-2")).toBe("drawer:t1:term-2");
   expect(panelTerminalSessionKey("~/x", undefined)).toBe("panel:~/x|local");
   expect(panelTerminalSessionKey(undefined, "env-9")).toBe("panel:|env-9");
@@ -9034,7 +8954,7 @@ test("environment server terminal: request shapes and output parsing", async () 
   expect(T.chunkTerminalWrite("y".repeat(65536 * 2 + 5)).map((c) => c.length)).toEqual([
     65536, 65536, 5,
   ]);
-  // No server headless: open resolves null so the pane uses the broker.
+  // No server headless: open resolves null and the pane reports unavailable.
   expect(await T.createTerminalSession({ key: "drawer:t1:term-1", cols: 80, rows: 24 })).toBeNull();
   expect(S.serverSocketUrl(14096, "/api/terminal/stream?key=k&after=0")).toBe(
     "ws://127.0.0.1:14096/api/terminal/stream?key=k&after=0",
@@ -9066,9 +8986,8 @@ test("environment server: the diagnostics row reports the local server", async (
   expect(app.texts().includes("Not running.")).toBe(true);
 });
 
-test("quit sweep: a direct quit writes the broker sweep marker path", async () => {
+test("quit: a direct quit never shows the second-press hint", async () => {
   const T = await import("./src/TerminalPane");
-  expect(T.terminalSweepMarkerPath("/data/pty")).toBe("/data/pty/.terminals-sweep");
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
@@ -9078,8 +8997,7 @@ test("quit sweep: a direct quit writes the broker sweep marker path", async () =
   });
   await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
   await app.quitRequest();
-  // A direct quit never shows the second-press hint; the broker sweep itself
-  // needs real processes, verified outside the headless runner.
+  // A direct quit never shows the second-press hint.
   await app.wait(300);
   expect(app.texts().some((x) => x.includes("again to quit"))).toBe(false);
 });
