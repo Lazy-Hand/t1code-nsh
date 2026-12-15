@@ -2771,6 +2771,9 @@ _version: 2
 "Current checkout":
   en: "Current checkout"
   zh: "当前工作副本"
+"Could not generate a title.":
+  en: "Could not generate a title."
+  zh: "无法生成标题。"
 "Previous worktree":
   en: "Previous worktree"
   zh: "上一个工作树"

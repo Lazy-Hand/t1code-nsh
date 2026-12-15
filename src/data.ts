@@ -183,25 +183,172 @@ export function projectIconColorHex(color: ProjectIconColor): string {
 }
 
 /**
- * Local thread title from the first user message (deviation: the
- * original generates titles with the model; NSH derives locally
- * with no extra round-trip). First line, markdown markers stripped,
- * whitespace collapsed, cut at a word boundary around 48 chars.
+ * Thread title seed from the first send (port of the original
+ * deriveThreadTitleSeed in packages/client-runtime/src/operations/
+ * threadTitle.ts + ChatView deriveComposerSendTitle): the whole prompt
+ * normalized onto one line, truncated at 50 chars with "...", with
+ * attached-image / file / fallback-label seeds when there is no text.
+ * Deviations: NSH's composer is plain text, so composer context
+ * references and model mentions arrive already flattened (markdown
+ * links unwrap to their label; no reference/image-token handling);
+ * fallbacks are English literals (the original localizes via gt).
  */
-export function deriveThreadTitle(text: string): string {
-  const firstLine = text.split("\n").find((l) => l.trim()) ?? "";
-  const clean = firstLine
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^>\s?/, "")
-    .replace(/^[-*+]\s+/, "")
-    .replace(/[*_`]/g, "")
+export interface ThreadTitleSeedAttachment {
+  name: string;
+  mime?: string;
+}
+
+const TITLE_EXTENDER = /[\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u0300-\u036F\u20D0-\u20FF]/u;
+
+/** Port of shared/String truncate (default 50) with grapheme back-off:
+ * the cut moves back so it never splits a combining sequence, ZWJ
+ * chain, variation selector or skin-tone modifier. */
+export function truncateTitle(text: string, maxLength = 50): string {
+  const trimmed = text.trim();
+  const characters = Array.from(trimmed);
+  if (characters.length <= maxLength) return trimmed;
+  let end = Math.trunc(maxLength);
+  while (
+    end > 0 &&
+    (TITLE_EXTENDER.test(characters[end] ?? "") || characters[end] === "\u200d")
+  ) {
+    end -= 1;
+  }
+  const prefix = characters.slice(0, end).join("").trimEnd();
+  return prefix + "...";
+}
+
+function normalizeTitleSeed(value: string): string {
+  return value
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .trim()
     .replace(/\s+/g, " ")
-    .trim();
-  if (!clean) return "Untitled thread";
-  if (clean.length <= 48) return clean;
-  const cut = clean.slice(0, 48);
-  const lastSpace = cut.lastIndexOf(" ");
-  return (lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+    .normalize("NFC");
+}
+
+export function deriveThreadTitle(
+  text: string,
+  attachments: readonly ThreadTitleSeedAttachment[] = [],
+  fallbackLabels: readonly (string | null | undefined)[] = [],
+): string {
+  const clean = normalizeTitleSeed(text);
+  if (clean) return truncateTitle(clean);
+  const images = attachments.filter((a) => (a.mime ?? "").startsWith("image/"));
+  if (images.length > 0) {
+    return images.length === 1 ? "Attached image" : "Attached images";
+  }
+  const attachmentName = normalizeTitleSeed(attachments[0]?.name ?? "");
+  if (attachmentName) return truncateTitle("File: " + attachmentName);
+  for (const label of fallbackLabels) {
+    const normalized = normalizeTitleSeed(label ?? "");
+    if (normalized) return truncateTitle(normalized);
+  }
+  return "New thread";
+}
+
+const TITLE_CONTEXT_MAX = 8_000;
+const TITLE_CONTEXT_MAX_MESSAGE = 2_000;
+const TITLE_CONTEXT_MIN_LATER_USER = 160;
+const TITLE_CONTEXT_OMITTED = "[Earlier content truncated]\n\n";
+const TITLE_CONTEXT_TRUNCATED = "\n[Content truncated]\n";
+
+/** Port of limitTitleMessage (provider-core threadTitleContext): keep the
+ * head and tail of an over-budget message around a truncation marker. */
+export function limitTitleMessage(text: string, budget: number): string {
+  if (text.length <= budget) return text;
+  if (budget <= TITLE_CONTEXT_TRUNCATED.length) return "";
+  const available = budget - TITLE_CONTEXT_TRUNCATED.length;
+  let head = Math.ceil(available / 2);
+  let tail = available - head;
+  const last = text.charCodeAt(head - 1);
+  if (last >= 0xd800 && last <= 0xdbff) head -= 1;
+  const first = text.charCodeAt(text.length - tail);
+  if (tail > 0 && first >= 0xdc00 && first <= 0xdfff) tail -= 1;
+  return `${text.slice(0, head)}${TITLE_CONTEXT_TRUNCATED}${tail > 0 ? text.slice(-tail) : ""}`;
+}
+
+export interface TitleContextMessage {
+  role: string;
+  text: string;
+  attachments?: readonly { name: string }[];
+}
+
+/**
+ * Port of formatThreadTitleContext (provider-core): budget-selects user
+ * and assistant messages into "ROLE:\ntext" sections for the title
+ * generation prompt. Deviations: system/reasoning already excluded by
+ * role filter; automated notices and attachment ids are not modeled in
+ * NSH; assistant citations are left as plain text (no citation strip).
+ */
+export function formatThreadTitleContext(
+  messages: readonly TitleContextMessage[],
+): { message: string } {
+  const sections = messages.flatMap((message, index) =>
+    (message.role === "user" || message.role === "assistant") &&
+    (message.text.trim() || message.attachments?.length)
+      ? [{ index, message, prefix: `${message.role.toUpperCase()}:\n` }]
+      : [],
+  );
+  const formatted = new Map<number, string>();
+  const contentsFor = (section: (typeof sections)[number]) => {
+    const cached = formatted.get(section.index);
+    if (cached !== undefined) return cached;
+    const text = section.message.text.trim();
+    const names = section.message.attachments?.map((a) => a.name).join(", ");
+    const contents = [text, ...(names ? [`[Attachments: ${names}]`] : [])]
+      .filter(Boolean)
+      .join("\n");
+    formatted.set(section.index, contents);
+    return contents;
+  };
+  const selected = new Map<number, string>();
+  let remaining = TITLE_CONTEXT_MAX - TITLE_CONTEXT_OMITTED.length;
+  const add = (section: (typeof sections)[number], budget: number) => {
+    if (selected.has(section.index)) return;
+    const limit = Math.min(budget, remaining) - section.prefix.length - 2;
+    if (limit <= TITLE_CONTEXT_TRUNCATED.length) return;
+    const contents = limitTitleMessage(contentsFor(section), limit);
+    if (!contents) return;
+    const text = section.prefix + contents;
+    selected.set(section.index, text);
+    remaining -= text.length + 2;
+  };
+  const firstUser = sections.find((s) => s.message.role === "user");
+  if (firstUser) add(firstUser, TITLE_CONTEXT_MAX_MESSAGE);
+  const laterUsers = sections.filter(
+    (s) => s.message.role === "user" && s !== firstUser,
+  );
+  const share = Math.max(
+    TITLE_CONTEXT_MIN_LATER_USER,
+    Math.floor((remaining - 2_000) / Math.max(1, laterUsers.length)),
+  );
+  for (const section of [...laterUsers].reverse()) {
+    add(section, Math.min(TITLE_CONTEXT_MAX_MESSAGE, share, remaining - 2_000));
+  }
+  for (const section of [...sections].reverse()) {
+    if (section.message.role === "assistant") add(section, TITLE_CONTEXT_MAX_MESSAGE);
+  }
+  for (const role of ["user", "assistant"] as const) {
+    for (const section of [...sections].reverse()) {
+      const previous = selected.get(section.index);
+      if (section.message.role !== role || previous === undefined) continue;
+      const expanded =
+        section.prefix +
+        limitTitleMessage(
+          contentsFor(section),
+          previous.length + remaining - section.prefix.length,
+        );
+      remaining -= expanded.length - previous.length;
+      selected.set(section.index, expanded);
+    }
+  }
+  const retained = sections.filter((s) => selected.has(s.index));
+  const truncated = retained.some(
+    (s) => selected.get(s.index) !== s.prefix + contentsFor(s),
+  );
+  return {
+    message: `${truncated || retained.length < sections.length ? TITLE_CONTEXT_OMITTED : ""}${retained.map((s) => selected.get(s.index)).join("\n\n")}`,
+  };
 }
 
 /**

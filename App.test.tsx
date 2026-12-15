@@ -34,7 +34,7 @@ import {
   MCP_SERVERS_STORAGE_KEY,
   ENVIRONMENTS_STORAGE_KEY,
 } from "./src/persistence";
-import { deriveThreadTitle, type Message } from "./src/data";
+import { deriveThreadTitle, formatThreadTitleContext, type Message } from "./src/data";
 import { parseT3ProjectScripts } from "./src/workspace";
 import {
   toolRunAt,
@@ -708,11 +708,34 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
       .followUpBehavior,
   ).toBe("queue");
   expect(deriveThreadTitle("Short title")).toBe("Short title");
-  expect(deriveThreadTitle("# Heading\n\nbody text")).toBe("Heading");
+  // Whole prompt normalized onto one line (no first-line/markdown rules).
+  expect(deriveThreadTitle("# Heading\n\nbody text")).toBe("# Heading body text");
+  expect(deriveThreadTitle("line one\nline two")).toBe("line one line two");
   expect(
     deriveThreadTitle("Please refactor the sidebar grouping logic completely now"),
-  ).toBe("Please refactor the sidebar grouping logic…");
-  expect(deriveThreadTitle("   ")).toBe("Untitled thread");
+  ).toBe("Please refactor the sidebar grouping logic complet...");
+  expect(deriveThreadTitle("   ")).toBe("New thread");
+  expect(deriveThreadTitle("", [{ name: "shot.png", mime: "image/png" }])).toBe(
+    "Attached image",
+  );
+  expect(
+    deriveThreadTitle("", [
+      { name: "a.png", mime: "image/png" },
+      { name: "b.png", mime: "image/png" },
+    ]),
+  ).toBe("Attached images");
+  expect(deriveThreadTitle("", [{ name: "notes.md", mime: "text/markdown" }])).toBe(
+    "File: notes.md",
+  );
+  expect(deriveThreadTitle("", [], ["  Fallback label  "])).toBe("Fallback label");
+  // Title generation context: budget-selected ROLE sections.
+  expect(
+    formatThreadTitleContext([
+      { role: "user", text: "hello world" },
+      { role: "assistant", text: "hi there" },
+      { role: "reasoning", text: "thinking" },
+    ]).message,
+  ).toBe("USER:\nhello world\n\nASSISTANT:\nhi there");
   // permission.asked folds into pendingPermissions exactly once.
   const ps = newSseState();
   const permEvent = {
@@ -957,7 +980,7 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
     { timeout: 30000 },
   );
   await app.waitUntil(() =>
-    app.texts().some((x) => x === "Please refactor the sidebar grouping logic…"),
+    app.texts().some((x) => x === "Please refactor the sidebar grouping logic complet..."),
   );
   await app.waitUntil(() =>
     app.texts().some((x) => x.includes("Worked for")),

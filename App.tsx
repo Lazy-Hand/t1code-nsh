@@ -99,7 +99,7 @@ import {
   appDataDir,
 } from "./src/bots";
 import { foldSearchQuery, foldInPlace, newThreadNoProjectIndex, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
-import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projectMonogramStyle, projects, SCRATCH_PROJECT_ID, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
+import { demoFiles, demoPatch, deriveThreadTitle, formatThreadTitleContext, initialThreads, projectMonogramStyle, projects, SCRATCH_PROJECT_ID, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
 import {
   DetailsCard,
   resolveThreadDetailsCardMode,
@@ -794,18 +794,21 @@ function App() {
     const entry = scopedTextGenerators()[sel.providerID];
     return entry && entry.enabled ? { sel, td } : null;
   };
-  const generateThreadTitle = async (
-    threadId: string,
-    firstUserText: string,
-  ): Promise<string | null> => {
+  const generateThreadTitle = async (threadId: string): Promise<string | null> => {
     const hit = textGenTitleFor(threadId);
     if (!hit) return null;
     const t = threads().find((x) => x.id === threadId);
-    const proj = t ? allProjects().find((p) => p.id === t.projectId) : undefined;
+    if (!t) return null;
+    const proj = allProjects().find((p) => p.id === t.projectId);
+    // Original generation context: budget-selected USER:/ASSISTANT:
+    // sections through the relevant run (formatThreadTitleContext).
+    const context = formatThreadTitleContext(t.messages);
+    if (!context.message) return null;
     const prompt = [
       "Write a short title for a coding thread. Reply with the title only, no quotes.",
       hit.td.titleInstructions ? "Instructions: " + hit.td.titleInstructions : "",
-      firstUserText.slice(0, 2000),
+      proj ? "Project: " + proj.name : "",
+      context.message,
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -817,25 +820,34 @@ function App() {
         prompt,
       });
       const title = out.split("\n")[0].trim().replace(/^"+|"+$/g, "");
-      return title || null;
+      // A generated placeholder keeps the seed (original service treats a
+      // "New thread" result as unchanged).
+      return title && title !== "New thread" ? title : null;
     } catch {
       return null;
     }
   };
   const regenerateThreadTitle = (threadId: string) => {
-    const t = threads().find((x) => x.id === threadId);
-    const firstUser = t?.messages.find((m) => m.role === "user");
-    if (!t || !firstUser) return;
-    const title = deriveThreadTitle(firstUser.text);
-    threads.set(threads().map((x) => (x.id === threadId ? { ...x, title } : x)));
+    const thread = threads().find((x) => x.id === threadId);
+    const firstUser = thread?.messages.find((m) => m.role === "user");
+    if (!thread || !firstUser) return;
+    // With a text-generation model configured, the current title stands
+    // until the generated one lands (original regeneration keeps the
+    // title on failure); without one, fall back to the local derivation.
     if (textGenTitleFor(threadId)) {
-      void generateThreadTitle(threadId, firstUser.text).then((generated) => {
-        if (!generated) return;
+      void generateThreadTitle(threadId).then((generated) => {
+        if (!generated) {
+          agentNote.set(t("Could not generate a title."));
+          return;
+        }
         threads.set(
           threads().map((x) => (x.id === threadId ? { ...x, title: generated } : x)),
         );
       });
+      return;
     }
+    const title = deriveThreadTitle(firstUser.text, firstUser.attachments ?? []);
+    threads.set(threads().map((x) => (x.id === threadId ? { ...x, title } : x)));
   };
   const discardThreadDraft = (threadId: string) => {
     // Discarding a draft thread drops the draft itself (original
@@ -2862,11 +2874,34 @@ function App() {
     sendAttachments: AttachmentInput[],
   ) => {
     // The first send promotes a draft to a thread record (original
-    // markDraftThreadPromoting in composerDraftStore): it joins the
-    // sidebar list and persistence from here on.
+    // markDraftThreadPromoting in composerDraftStore) and seeds its title
+    // (original deriveComposerSendTitle at promotion): a placeholder-
+    // titled, message-less thread takes the derived seed immediately; a
+    // chosen title (renamed, forked) is kept.
+    const seedTitle = (() => {
+      const cur = threads().find((x) => x.id === threadId);
+      if (!cur || cur.messages.length > 0) return null;
+      const current = cur.title.trim();
+      if (
+        current !== "" &&
+        current !== "Untitled thread" &&
+        current !== "New thread"
+      ) {
+        return null;
+      }
+      return deriveThreadTitle(text, sendAttachments);
+    })();
     if (threads().find((x) => x.id === threadId)?.draft) {
       threads.set(
-        threads().map((x) => (x.id === threadId ? { ...x, draft: false } : x)),
+        threads().map((x) =>
+          x.id === threadId
+            ? { ...x, draft: false, ...(seedTitle ? { title: seedTitle } : {}) }
+            : x,
+        ),
+      );
+    } else if (seedTitle) {
+      threads.set(
+        threads().map((x) => (x.id === threadId ? { ...x, title: seedTitle } : x)),
       );
     }
     const title = threads().find((x) => x.id === threadId)?.title ?? "";
@@ -2972,26 +3007,19 @@ function App() {
       segTextNow = segText;
       lastFull = full;
     };
-    // First completed turn names an untitled thread (local
-    // derivation; the original generates titles with the model).
+    // The seed title stands until the configured text-generation model
+    // replaces it after the turn (original initial title generation);
+    // without a model the seed is the title.
     const autoTitle = () => {
-      const cur = threads().find((x) => x.id === threadId);
-      const derived = deriveThreadTitle(text);
-      if (cur && cur.title === "Untitled thread" && derived !== "Untitled thread") {
+      if (!seedTitle || !textGenTitleFor(threadId)) return;
+      void generateThreadTitle(threadId).then((generated) => {
+        if (!generated) return;
         threads.set(
-          threads().map((x) => (x.id === threadId ? { ...x, title: derived } : x)),
+          threads().map((x) =>
+            x.id === threadId && x.title === seedTitle ? { ...x, title: generated } : x,
+          ),
         );
-        if (textGenTitleFor(threadId)) {
-          void generateThreadTitle(threadId, text).then((generated) => {
-            if (!generated) return;
-            threads.set(
-              threads().map((x) =>
-                x.id === threadId && x.title === derived ? { ...x, title: generated } : x,
-              ),
-            );
-          });
-        }
-      }
+      });
     };
     const landAssistant = (
       full: string,

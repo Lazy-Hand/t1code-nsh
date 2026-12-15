@@ -5196,3 +5196,33 @@ sidecar 分发与更新（2026-12-14）：
   Hero（NoProjectsHero）未移植，回退选择器（NSH 恒有种子项目，实际难触发）。
   验证：nsh check 0；新增 "sidebar title goes home..." 与 "new thread reopens
   the project's empty draft" 两条用例；new thread 相关 5 条全过。
+
+新聊天标题生成对齐（2026-12-15）：
+  用户提出新聊天开始后线程 title 生成问题。原版参考：
+  packages/client-runtime/src/operations/threadTitle.ts（deriveThreadTitleSeed：
+  整段归一化、50 字 grapheme 安全截断 + "..."、附件兜底 Attached image/File:、
+  fallbackLabels、最终 "New thread"）、apps/web/src/components/ChatView.logic.ts
+  deriveComposerSendTitle（terminal/review/annotation fallbackLabels）、
+  apps/web/src/components/chat/useComposerSend.ts（发送时把 titleSeed 交给创建：
+  thread "thread-title.generate" effect kind "initial"，种子立即成为标题）、
+  apps/server/src/orchestration-v2/ThreadTitleRegenerationService.ts +
+  packages/provider-core/src/server/threadTitleContext.ts（formatThreadTitleContext
+  预算选择 USER:/ASSISTANT: 上下文、生成 "New thread" 视为 unchanged、initial
+  重试 2 次指数退避、regenerate 失败保标题）。
+  NSH 改动：data.ts 移植 deriveThreadTitleSeed（新 deriveThreadTitle 签名
+  (text, attachments, fallbackLabels)，truncateTitle、limitTitleMessage、
+  formatThreadTitleContext）；startTurn 提升时即种标题（仅消息为空且标题为
+  占位符 Untitled/New thread/空时，对齐 hasTitleSetBeforeFirstMessage）；
+  autoTitle 改为仅在配置文本生成模型时于首轮结束后以生成标题替换种子；
+  手动重生成在配置模型时只等生成结果（失败保标题并 note），无配置才本地派生；
+  生成提示词改用 formatThreadTitleContext 上下文（首轮 USER+ASSISTANT 预算选择）
+  并纳入项目名，生成结果为 "New thread" 视为无结果。
+  偏差：composer 上下文引用/模型提及未建模（纯文本输入，markdown 链接解包为文字）；
+  截断 grapheme 回退仅覆盖扩展符/ZWJ/变体选择器/肤色修饰符（原 UAX29 全量含
+  Hangul/prepend 未移植）；assistant citations 不剥离；兜底字符串为英文字面量
+  （Attached image/File:/New thread，未走 i18n）；初始生成无重试退避；provider
+  提示词形态不同（NSH 单提示词 vs 原版结构化输出）。
+  验证：nsh check 0；deriveThreadTitle 单元断言按原算法更新（整段归一化、
+  50 字 "..."、附件/兜底种子、context 格式化）；thread management 集成用例
+  （发送即以种子为标题、fork/undo 不受影响）通过。
+  过程注记：truncateTitle 扩展符正则缺 u 标志曾导致误截断，已修复并有断言覆盖。
