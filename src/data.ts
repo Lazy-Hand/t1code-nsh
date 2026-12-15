@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 export type Role = "user" | "assistant" | "tool" | "approval" | "reasoning";
 
 /**
@@ -198,52 +199,535 @@ export interface ThreadTitleSeedAttachment {
   mime?: string;
 }
 
-const TITLE_EXTENDER = /[\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u0300-\u036F\u20D0-\u20FF]/u;
+// --- Grapheme-safe truncation (port of packages/shared/src/String.ts) ---
+// Thai/Lao AM vowels (U+0E33, U+0EB3) are Lo letters with SpacingMark grapheme-break class.
+const TITLE_EXTENDER = /[\p{M}\p{Grapheme_Extend}\p{Emoji_Modifier}\u0e33\u0eb3]/u;
+const TITLE_EMOJI_EXTENDER = /[\p{Grapheme_Extend}\p{Emoji_Modifier}]/u;
+const TITLE_PICTOGRAPHIC = /\p{Extended_Pictographic}/u;
+const TITLE_PREPEND =
+  /[\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2\u0D4E\u{110BD}\u{110CD}\u{111C2}\u{111C3}\u{113D1}\u{1193F}\u{11941}\u{11A84}-\u{11A89}\u{11D46}\u{11F02}]/u;
+const TITLE_CONTROL =
+  /^(?:[\p{Cc}\p{Zl}\p{Zp}\p{Cf}]|(?=\p{Cn})\p{Default_Ignorable_Code_Point})$/u;
+const TITLE_ZWJ = "\u200d";
+// UAX #29 GB9c: Linker and Consonant come from Unicode 17.0 DerivedCoreProperties.txt.
+const TITLE_CONJUNCT_LINKER =
+  /[\u094D\u09CD\u0ACD\u0B4D\u0C4D\u0D4D\u1039\u17D2\u1A60\u1B44\u1BAB\uA9C0\uAAF6\u{10A3F}\u{11133}\u{113D0}\u{1193E}\u{11A47}\u{11A99}\u{11F42}]/u;
+const TITLE_CONJUNCT_CONSONANT =
+  /[\u0915-\u0939\u0958-\u095F\u0978-\u097F\u0995-\u09A8\u09AA-\u09B0\u09B2\u09B6-\u09B9\u09DC-\u09DD\u09DF\u09F0-\u09F1\u0A95-\u0AA8\u0AAA-\u0AB0\u0AB2-\u0AB3\u0AB5-\u0AB9\u0AF9\u0B15-\u0B28\u0B2A-\u0B30\u0B32-\u0B33\u0B35-\u0B39\u0B5C-\u0B5D\u0B5F\u0B71\u0C15-\u0C28\u0C2A-\u0C39\u0C58-\u0C5A\u0D15-\u0D3A\u1000-\u102A\u103F\u1050-\u1055\u105A-\u105D\u1061\u1065-\u1066\u106E-\u1070\u1075-\u1081\u108E\u1780-\u17B3\u1A20-\u1A54\u1B0B-\u1B0C\u1B13-\u1B33\u1B45-\u1B4C\u1B83-\u1BA0\u1BAE-\u1BAF\u1BBB-\u1BBD\uA989-\uA98B\uA98F-\uA9B2\uA9E0-\uA9E4\uA9E7-\uA9EF\uA9FA-\uA9FE\uAA60-\uAA6F\uAA71-\uAA73\uAA7A\uAA7E-\uAA7F\uAAE0-\uAAEA\uABC0-\uABDA\u{10A00}\u{10A10}-\u{10A13}\u{10A15}-\u{10A17}\u{10A19}-\u{10A35}\u{11103}-\u{11126}\u{11144}\u{11147}\u{11380}-\u{11389}\u{1138B}\u{11390}-\u{113B5}\u{11900}-\u{11906}\u{11909}\u{1190C}-\u{11913}\u{11915}-\u{11916}\u{11918}-\u{1192F}\u{11A00}\u{11A0B}-\u{11A32}\u{11A50}\u{11A5C}-\u{11A83}\u{11F04}-\u{11F10}\u{11F12}-\u{11F33}]/u;
+// Indic_Conjunct_Break=Extend: grapheme extenders and ZWJ, but not ZWNJ, which explicitly breaks the conjunct.
+const TITLE_CONJUNCT_EXTEND = /(?!\u200c)[\p{Grapheme_Extend}\p{Emoji_Modifier}\u200d]/u;
+// UAX #29 GB6-GB8: conjoining jamo ranges come from Unicode 17.0 HangulSyllableType.txt.
+const TITLE_HANGUL_L = /[\u1100-\u115F\uA960-\uA97C]/u;
+const TITLE_HANGUL_V = /[\u1160-\u11A7\uD7B0-\uD7C6]/u;
+const TITLE_HANGUL_T = /[\u11A8-\u11FF\uD7CB-\uD7FB]/u;
+const TITLE_HANGUL_JOIN = /^(?:L (?:L|V|LV|LVT)|(?:LV|V) [VT]|(?:LVT|T) T)$/;
 
-/** Port of shared/String truncate (default 50) with grapheme back-off:
- * the cut moves back so it never splits a combining sequence, ZWJ
- * chain, variation selector or skin-tone modifier. */
-export function truncateTitle(text: string, maxLength = 50): string {
-  const trimmed = text.trim();
-  const characters = Array.from(trimmed);
-  if (characters.length <= maxLength) return trimmed;
-  let end = Math.trunc(maxLength);
+function hangulSyllableType(character: string): string {
+  const code = character.codePointAt(0) ?? 0;
+  // Every 28th precomposed syllable from U+AC00 has no final consonant.
+  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 === 0 ? "LV" : "LVT";
+  if (TITLE_HANGUL_L.test(character)) return "L";
+  if (TITLE_HANGUL_V.test(character)) return "V";
+  return TITLE_HANGUL_T.test(character) ? "T" : "";
+}
+
+/** Trims a cut prefix, also dropping trailing Prepend characters that would join the next char (UAX #29 GB9b). */
+export function trimTitleCutPrefix(prefix: string, next: string): string {
+  const trimmed = prefix.trimEnd();
+  const after = trimmed.length < prefix.length ? prefix.slice(trimmed.length) : next;
+  const cp = after.codePointAt(0);
+  const c = cp === undefined ? "" : String.fromCodePoint(cp);
+  if (
+    !c ||
+    (TITLE_CONTROL.test(c) && !TITLE_PREPEND.test(c) && !TITLE_EXTENDER.test(c) && c !== TITLE_ZWJ)
+  ) {
+    return trimmed;
+  }
+  let end = trimmed.length;
+  while (end > 0) {
+    const ch = Array.from(trimmed.slice(Math.max(0, end - 2), end)).at(-1) ?? "";
+    if (!TITLE_PREPEND.test(ch)) break;
+    end -= ch.length;
+  }
+  return end === trimmed.length
+    ? trimmed
+    : trimTitleCutPrefix(trimmed.slice(0, end), trimmed.slice(end));
+}
+
+/** Moves a cut before characters[end] back so it does not split a grapheme cluster (UAX #29). */
+export function graphemeCutIndex(characters: readonly string[], end: number): number {
+  // GB9: a joiner always belongs to the character before it.
+  while (end > 0 && (TITLE_EXTENDER.test(characters[end] ?? "") || characters[end] === TITLE_ZWJ)) {
+    end -= 1;
+  }
   while (
     end > 0 &&
-    (TITLE_EXTENDER.test(characters[end] ?? "") || characters[end] === "\u200d")
+    TITLE_HANGUL_JOIN.test(
+      hangulSyllableType(characters[end - 1] ?? "") + " " + hangulSyllableType(characters[end] ?? ""),
+    )
   ) {
     end -= 1;
   }
-  const prefix = characters.slice(0, end).join("").trimEnd();
-  return prefix + "...";
+  while (end > 0 && TITLE_CONJUNCT_CONSONANT.test(characters[end] ?? "")) {
+    let start = end - 1;
+    let linked = false;
+    while (start > 0) {
+      const character = characters[start] ?? "";
+      const isLinker = TITLE_CONJUNCT_LINKER.test(character);
+      if (!isLinker && !TITLE_CONJUNCT_EXTEND.test(character)) break;
+      linked ||= isLinker;
+      start -= 1;
+    }
+    if (!linked || !TITLE_CONJUNCT_CONSONANT.test(characters[start] ?? "")) break;
+    end = start;
+  }
+  while (end > 0) {
+    const joiner = end - 1;
+    if (characters[joiner] !== TITLE_ZWJ || !TITLE_PICTOGRAPHIC.test(characters[end] ?? "")) break;
+
+    let start = joiner - 1;
+    while (TITLE_EMOJI_EXTENDER.test(characters[start] ?? "")) {
+      start -= 1;
+    }
+    if (!TITLE_PICTOGRAPHIC.test(characters[start] ?? "")) break;
+    end = start;
+  }
+
+  // Regional indicators pair up from the start of their run, so an odd count
+  // before the cut means it would split a flag.
+  if (/\p{RI}/u.test(characters[end] ?? "")) {
+    let pairedIndicators = 0;
+    while (/\p{RI}/u.test(characters[end - 1 - pairedIndicators] ?? "")) {
+      pairedIndicators += 1;
+    }
+    end -= pairedIndicators % 2;
+  }
+  return end;
+}
+
+/** Port of shared/String truncate (default 50): grapheme-safe cut + "...". */
+export function truncateTitle(text: string, maxLength = 50): string {
+  const trimmed = text.trim();
+  let end = Math.trunc(maxLength);
+  const characters: string[] = [];
+  for (const character of trimmed) {
+    characters.push(character);
+    if (maxLength >= 0 && characters.length === end + 1) break;
+  }
+  if (characters.length <= maxLength) {
+    return trimmed;
+  }
+  end = graphemeCutIndex(characters, end);
+  return trimTitleCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "") + "...";
+}
+
+// --- Assistant citations (port of shared/assistantCitationsToPlainText) ---
+const CITATION_HREF_PREFIX = "t3-citation://v1/";
+// 9 * (8000 text + 8000 comment + 3*4096 ids + 2*32 context) + 1000 (contracts).
+const CITATION_MAX_HREF_LENGTH = 256_168;
+// The original bounds the href by the contract max in the regex itself;
+// QuickJS caps quantifiers at 65535, so the match is unbounded here and
+// parseAssistantCitationHref enforces the length cap.
+const CITATION_LINK = new RegExp(
+  "\\[Assistant quote\\]\\((" +
+    CITATION_HREF_PREFIX.replace(/\//g, "\\/") +
+    "[^\\s)]+)\\)",
+  "g",
+);
+
+function parseAssistantCitationHref(
+  href: string,
+): { text: string; comment?: string } | null {
+  if (!href.startsWith(CITATION_HREF_PREFIX) || href.length > CITATION_MAX_HREF_LENGTH) {
+    return null;
+  }
+  try {
+    const url = new URL(href);
+    const parts = href.slice(CITATION_HREF_PREFIX.length).split("?", 1)[0]!.split("/");
+    if (
+      url.protocol !== "t3-citation:" ||
+      url.hostname !== "v1" ||
+      parts.length !== 3 ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.hash
+    ) {
+      return null;
+    }
+    const requiredKeys = ["text", "start", "end", "prefix", "suffix"];
+    const comment = url.searchParams.get("comment");
+    if (
+      url.searchParams.size !== requiredKeys.length + (comment === null ? 0 : 1) ||
+      requiredKeys.some((key) => url.searchParams.getAll(key).length !== 1)
+    ) {
+      return null;
+    }
+    const start = url.searchParams.get("start") ?? "";
+    const end = url.searchParams.get("end") ?? "";
+    if (!/^\d{1,16}$/.test(start) || !/^\d{1,16}$/.test(end)) return null;
+    const text = url.searchParams.get("text");
+    if (text === null) return null;
+    return comment === null ? { text } : { text, comment };
+  } catch {
+    return null;
+  }
+}
+
+/** Citation links become their quoted text (plus a Comment line when present). */
+export function assistantCitationsToPlainText(prompt: string): string {
+  return prompt.replace(CITATION_LINK, (source: string, href: string) => {
+    const citation = parseAssistantCitationHref(href);
+    if (!citation) return source;
+    return citation.comment === undefined
+      ? citation.text
+      : citation.text + "\nComment: " + citation.comment;
+  });
+}
+
+// --- Composer context references (port of shared/composerContextReferences) ---
+const CONTEXT_HREF_PREFIX = "t3-context://v1/";
+const CONTEXT_KIND_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+const CONTEXT_ID_PATTERN = /^[a-z0-9_-]{1,128}$/i;
+const CONTEXT_LABEL_MAX_CHARS = 200;
+const CONTEXT_LINK = new RegExp(
+  "(!?)\\[([^\\[\\]\\n]{0,512})\\]\\((t3-context://v1/[^\\s)]{1,200})\\)",
+  "g",
+);
+
+export interface ComposerContextOccurrence {
+  kind: string;
+  contextId: string;
+  label: string;
+  image: boolean;
+  source: string;
+  start: number;
+  end: number;
+}
+
+function parseComposerContextHref(
+  href: string,
+): { kind: string; contextId: string } | null {
+  if (!href.startsWith(CONTEXT_HREF_PREFIX)) return null;
+  const rest = href.slice(CONTEXT_HREF_PREFIX.length);
+  const parts = rest.split("/");
+  if (parts.length !== 2) return null;
+  const [kind, contextId] = parts as [string, string];
+  if (!CONTEXT_KIND_PATTERN.test(kind) || !CONTEXT_ID_PATTERN.test(contextId)) return null;
+  return { kind, contextId };
+}
+
+export function sanitizeComposerContextLabel(label: string, kind: string): string {
+  const normalized = label
+    .replace(/[\[\]\\\r\n]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (normalized.length <= CONTEXT_LABEL_MAX_CHARS) return normalized || kind;
+  const characters = Array.from(normalized);
+  let end = 0;
+  for (let units = 0; units + characters[end]!.length <= CONTEXT_LABEL_MAX_CHARS; end++) {
+    units += characters[end]!.length;
+  }
+  end = graphemeCutIndex(characters, end);
+  const cleaned = trimTitleCutPrefix(characters.slice(0, end).join(""), characters[end] ?? "");
+  return cleaned.length > 0 ? cleaned : kind;
+}
+
+/** Closed-fence ranges by line scan (the original parses markdown with remark;
+ * only closed fences suppress references, an unclosed fence does not). */
+function closedFenceRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let fenceStart = -1;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const trimmed = line.replace(/^\s{0,3}/, "");
+    const fence = new RegExp("^(\\x60{3,}|~{3,})").exec(trimmed);
+    if (!fenceChar) {
+      if (fence) {
+        fenceChar = fence[1]![0]!;
+        fenceLen = fence[1]!.length;
+        fenceStart = offset;
+      }
+    } else if (fence && fence[1]![0] === fenceChar && fence[1]!.length >= fenceLen) {
+      ranges.push({ start: fenceStart, end: offset + line.length });
+      fenceChar = "";
+      fenceStart = -1;
+    }
+    offset += line.length + 1;
+  }
+  return ranges;
+}
+
+export function collectComposerContextReferences(
+  text: string,
+): ComposerContextOccurrence[] {
+  const occurrences: ComposerContextOccurrence[] = [];
+  if (!text.includes("](t3-context:")) return occurrences;
+  const fences = closedFenceRanges(text);
+  for (const match of text.matchAll(CONTEXT_LINK)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (fences.some((range) => end > range.start && start < range.end)) continue;
+    const parsed = parseComposerContextHref(match[3]!);
+    if (!parsed) continue;
+    occurrences.push({
+      ...parsed,
+      label: sanitizeComposerContextLabel(match[2]!, parsed.kind),
+      image: match[1] === "!",
+      source: match[0],
+      start,
+      end,
+    });
+  }
+  return occurrences;
+}
+
+export function replaceComposerContextReferences(
+  text: string,
+  replace: (occurrence: ComposerContextOccurrence) => string,
+): string {
+  let result = "";
+  let cursor = 0;
+  for (const occurrence of collectComposerContextReferences(text)) {
+    result += text.slice(cursor, occurrence.start) + replace(occurrence);
+    cursor = occurrence.end;
+  }
+  return result + text.slice(cursor);
+}
+
+// --- File links + plain @mentions (NSH composer tokens are plain text) ---
+const SCRIPT_PUNCTUATION = /(?=[\u3000-\u303F\uFF00-\uFFEF\u060C\u061B\u061F\u06D4])[\p{P}\p{S}]/u;
+const MENTION_TRAILING_CHARS = ".,!?;:\u2026\u2019\u201D\u00BB\u203A";
+const MENTION_TRAILING_PUNCTUATION_REGEX = new RegExp(
+  "[" + MENTION_TRAILING_CHARS + "]|" + SCRIPT_PUNCTUATION.source,
+  "u",
+);
+const DECORATOR_CALL_REFERENCE_REGEX = /^[\p{ID_Start}_$][\p{ID_Continue}.$\u200c\u200d]*\(/u;
+const URI_SCHEME_REGEX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\/\\]/;
+
+function stripTrailingMentionPunctuation(path: string): string {
+  let end = path.length;
+  const extraCloseParens: Record<string, number> = { ")": 0, "\uFF09": 0 };
+  for (const char of path) {
+    if (char === ")" || char === "\uFF09") extraCloseParens[char]! += 1;
+    else if (char === "(") extraCloseParens[")"]! -= 1;
+    else if (char === "\uFF08") extraCloseParens["\uFF09"]! -= 1;
+  }
+  while (end > 0) {
+    const char = path[end - 1] ?? "";
+    if (char === ")" || char === "\uFF09") {
+      if (extraCloseParens[char]! <= 0) break;
+      extraCloseParens[char]! -= 1;
+    } else if (char === "\uFF08" || !MENTION_TRAILING_PUNCTUATION_REGEX.test(char)) break;
+    end -= 1;
+  }
+  return path.slice(0, end);
+}
+
+function fileLinkBasename(path: string): string {
+  const separatorIndex = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return separatorIndex >= 0 ? path.slice(separatorIndex + 1) : path;
+}
+
+/** [label](path) file links become their basename when the label already
+ * is the basename (port of composerFileLinksToPlainText; the original
+ * incremental matcher and its CJK-boundary rules are simplified to a
+ * single regex pass). */
+export function composerFileLinksToPlainText(text: string): string {
+  return text.replace(
+    /\[((?:\\.|[^[\]\\]){0,512})\]\(([^)\s]+)\)/g,
+    (source: string, rawLabel: string, dest: string) => {
+      if (dest.startsWith("//")) return source;
+      const label = rawLabel.replace(
+        /\\(.)|&#9(1|3);/g,
+        (_m: string, escaped?: string, code?: string) => escaped ?? (code === "1" ? "[" : "]"),
+      );
+      let path = dest;
+      try {
+        path = decodeURIComponent(dest);
+      } catch {}
+      const hasExternalScheme =
+        URI_SCHEME_REGEX.test(path) && !WINDOWS_DRIVE_PATH_REGEX.test(path);
+      if (hasExternalScheme) return source;
+      const basename = fileLinkBasename(path);
+      return label === basename ? basename : source;
+    },
+  );
+}
+
+/**
+ * NSH adaptation: plain @path mention tokens (the NSH composer inserts
+ * them as text, where the original editor produces t3-context chips whose
+ * labels the title seed keeps) become their path in the title seed.
+ * Token rules mirror collectMentionTokens' @ branch.
+ */
+export function plainMentionsToLabels(text: string): string {
+  const regex = /(^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s|$)/g;
+  let result = "";
+  let cursor = 0;
+  for (const match of text.matchAll(regex)) {
+    const prefix = match[1] ?? "";
+    const quoted = match[2];
+    const raw = match[3] ?? "";
+    const path =
+      quoted !== undefined
+        ? quoted.replace(/\\(["\\])/g, "$1")
+        : stripTrailingMentionPunctuation(raw);
+    // The original also excludes scoped-package typing (@scope/pkg), but
+    // NSH-inserted file paths look exactly like that, so the exclusion
+    // would defeat the adaptation; only decorator calls stay verbatim.
+    if (
+      !path ||
+      (quoted === undefined && DECORATOR_CALL_REFERENCE_REGEX.test(path))
+    ) {
+      continue;
+    }
+    const start = match.index + prefix.length;
+    const trimmed = quoted === undefined ? raw.length - path.length : 0;
+    const end = start + match[0].length - prefix.length - trimmed;
+    result += text.slice(cursor, start) + path;
+    cursor = end;
+  }
+  return result + text.slice(cursor);
+}
+
+// --- Model mentions (port of client-runtime composerModelMentions) ---
+const MODEL_MENTION_PATTERN = /(?<![^\s,(["'])model:([a-zA-Z][a-zA-Z0-9_-]*)\/([^\s,"']+)/gu;
+const MODEL_SENTENCE_PUNCTUATION = ".;:!?";
+const MODEL_CLOSING_BRACKETS: Readonly<Record<string, string>> = { ")": "(", "]": "[" };
+
+function trimModelSlug(slug: string): string {
+  let end = slug.length;
+  const open: string[] = [];
+  for (let index = 0; index < end; index += 1) {
+    const char = slug[index]!;
+    const opening = MODEL_CLOSING_BRACKETS[char];
+    if (char === "(" || char === "[") open.push(char);
+    else if (opening !== undefined && open.pop() !== opening) end = index;
+  }
+  while (end > 0 && MODEL_SENTENCE_PUNCTUATION.includes(slug[end - 1]!)) end -= 1;
+  return slug.slice(0, end);
+}
+
+export interface ComposerModelMentionOccurrence {
+  instanceId: string;
+  model: string;
+  source: string;
+  start: number;
+  end: number;
+}
+
+export function collectComposerModelMentions(
+  text: string,
+): ReadonlyArray<ComposerModelMentionOccurrence> {
+  if (!text.includes("model:")) return [];
+  const occurrences: ComposerModelMentionOccurrence[] = [];
+  for (const match of text.matchAll(MODEL_MENTION_PATTERN)) {
+    const instanceId = match[1]!;
+    const model = trimModelSlug(match[2]!);
+    if (model.length === 0) continue;
+    const start = match.index;
+    const end = start + "model:".length + instanceId.length + 1 + model.length;
+    occurrences.push({ instanceId, model, source: text.slice(start, end), start, end });
+  }
+  return occurrences;
+}
+
+function modelMentionsAsSlugs(value: string): string {
+  let result = "";
+  let cursor = 0;
+  for (const mention of collectComposerModelMentions(value)) {
+    result += value.slice(cursor, mention.start) + mention.model;
+    cursor = mention.end;
+  }
+  return result + value.slice(cursor);
 }
 
 function normalizeTitleSeed(value: string): string {
-  return value
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+  // Mentioned macOS paths can be NFD; titles show them composed.
+  return assistantCitationsToPlainText(value)
     .trim()
     .replace(/\s+/g, " ")
     .normalize("NFC");
 }
 
+/**
+ * Prompt text for the title seed (port of threadTitleTextFromPrompt):
+ * context references become labels (image references drop out and are
+ * counted), file links become basenames, NSH plain @mentions become
+ * paths, model mentions become slugs.
+ */
+export function threadTitleTextFromPrompt(value: string): {
+  text: string;
+  imageCount: number;
+} {
+  const imageIds = new Set<string>();
+  let prose = replaceComposerContextReferences(value, (occurrence) => {
+    if (occurrence.kind === "image") {
+      imageIds.add(occurrence.contextId);
+      return "";
+    }
+    return occurrence.label;
+  });
+  prose = composerFileLinksToPlainText(prose);
+  prose = plainMentionsToLabels(prose);
+  prose = modelMentionsAsSlugs(prose);
+  return { text: normalizeTitleSeed(prose), imageCount: imageIds.size };
+}
+
+function attachedImagesTitle(count: number): string {
+  return count === 1 ? t("Attached image") : t("Attached images");
+}
+
+/**
+ * Local thread title seed from the first send (port of the original
+ * deriveThreadTitleSeed in packages/client-runtime/src/operations/
+ * threadTitle.ts + ChatView deriveComposerSendTitle): the whole prompt
+ * normalized onto one line, truncated at 50 chars with "...", with
+ * attached-image / file / fallback-label seeds when there is no text.
+ * Deviations: NSH's composer is plain text, so @mentions arrive as
+ * plain tokens (converted to labels above) and the original's
+ * structured context-reference chips only arrive via pasted text;
+ * fence skipping is a line scan, not remark parsing; the file-link
+ * matcher is a single regex pass, not the incremental scanner.
+ */
 export function deriveThreadTitle(
   text: string,
   attachments: readonly ThreadTitleSeedAttachment[] = [],
   fallbackLabels: readonly (string | null | undefined)[] = [],
 ): string {
-  const clean = normalizeTitleSeed(text);
+  const { text: clean, imageCount } = threadTitleTextFromPrompt(text);
   if (clean) return truncateTitle(clean);
+  if (imageCount > 0) {
+    return attachedImagesTitle(imageCount);
+  }
   const images = attachments.filter((a) => (a.mime ?? "").startsWith("image/"));
   if (images.length > 0) {
-    return images.length === 1 ? "Attached image" : "Attached images";
+    return attachedImagesTitle(images.length);
   }
   const attachmentName = normalizeTitleSeed(attachments[0]?.name ?? "");
-  if (attachmentName) return truncateTitle("File: " + attachmentName);
+  if (attachmentName) return truncateTitle(t("File: %{name}", { name: attachmentName }));
   for (const label of fallbackLabels) {
     const normalized = normalizeTitleSeed(label ?? "");
     if (normalized) return truncateTitle(normalized);
   }
-  return "New thread";
+  return t("New thread");
+}
+
+/** Initial title generation retries transient failures (original
+ * ThreadTitleRegenerationService: 2 retries, exponential from 2s, never
+ * for provider refusals). */
+const TITLE_PROVIDER_REFUSAL = /\b(?:40[13]|forbidden|unauthori[sz]ed|quota|usage limit)\b/iu;
+
+export function isRetryableTitleGenerationFailure(message: string): boolean {
+  return !TITLE_PROVIDER_REFUSAL.test(message);
+}
+
+export function titleGenerationRetryDelayMs(attempt: number): number {
+  return 2000 * 2 ** attempt;
 }
 
 const TITLE_CONTEXT_MAX = 8_000;

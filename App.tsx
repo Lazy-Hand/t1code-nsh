@@ -99,7 +99,7 @@ import {
   appDataDir,
 } from "./src/bots";
 import { foldSearchQuery, foldInPlace, newThreadNoProjectIndex, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
-import { demoFiles, demoPatch, deriveThreadTitle, formatThreadTitleContext, initialThreads, projectMonogramStyle, projects, SCRATCH_PROJECT_ID, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
+import { demoFiles, demoPatch, deriveThreadTitle, formatThreadTitleContext, initialThreads, isRetryableTitleGenerationFailure, projectMonogramStyle, projects, SCRATCH_PROJECT_ID, threadPendingApproval, titleGenerationRetryDelayMs, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
 import {
   DetailsCard,
   resolveThreadDetailsCardMode,
@@ -794,16 +794,18 @@ function App() {
     const entry = scopedTextGenerators()[sel.providerID];
     return entry && entry.enabled ? { sel, td } : null;
   };
-  const generateThreadTitle = async (threadId: string): Promise<string | null> => {
+  const generateThreadTitleAttempt = async (
+    threadId: string,
+  ): Promise<{ ok: true; title: string | null } | { ok: false; error: string }> => {
     const hit = textGenTitleFor(threadId);
-    if (!hit) return null;
+    if (!hit) return { ok: true, title: null };
     const t = threads().find((x) => x.id === threadId);
-    if (!t) return null;
+    if (!t) return { ok: true, title: null };
     const proj = allProjects().find((p) => p.id === t.projectId);
     // Original generation context: budget-selected USER:/ASSISTANT:
     // sections through the relevant run (formatThreadTitleContext).
     const context = formatThreadTitleContext(t.messages);
-    if (!context.message) return null;
+    if (!context.message) return { ok: true, title: null };
     const prompt = [
       "Write a short title for a coding thread. Reply with the title only, no quotes.",
       hit.td.titleInstructions ? "Instructions: " + hit.td.titleInstructions : "",
@@ -822,10 +824,14 @@ function App() {
       const title = out.split("\n")[0].trim().replace(/^"+|"+$/g, "");
       // A generated placeholder keeps the seed (original service treats a
       // "New thread" result as unchanged).
-      return title && title !== "New thread" ? title : null;
-    } catch {
-      return null;
+      return { ok: true, title: title && title !== "New thread" ? title : null };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+  };
+  const generateThreadTitle = async (threadId: string): Promise<string | null> => {
+    const result = await generateThreadTitleAttempt(threadId);
+    return result.ok ? result.title : null;
   };
   const regenerateThreadTitle = (threadId: string) => {
     const thread = threads().find((x) => x.id === threadId);
@@ -3012,14 +3018,32 @@ function App() {
     // without a model the seed is the title.
     const autoTitle = () => {
       if (!seedTitle || !textGenTitleFor(threadId)) return;
-      void generateThreadTitle(threadId).then((generated) => {
-        if (!generated) return;
-        threads.set(
-          threads().map((x) =>
-            x.id === threadId && x.title === seedTitle ? { ...x, title: generated } : x,
-          ),
-        );
-      });
+      // Original initial generation: 2 retries, exponential from 2s,
+      // never for provider refusals; the seed stands on final failure.
+      void (async () => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, titleGenerationRetryDelayMs(attempt - 1)),
+            );
+          }
+          const result = await generateThreadTitleAttempt(threadId);
+          if (!result.ok) {
+            if (attempt < 2 && isRetryableTitleGenerationFailure(result.error)) {
+              continue;
+            }
+            return;
+          }
+          if (!result.title) return;
+          const generated = result.title;
+          threads.set(
+            threads().map((x) =>
+              x.id === threadId && x.title === seedTitle ? { ...x, title: generated } : x,
+            ),
+          );
+          return;
+        }
+      })();
     };
     const landAssistant = (
       full: string,

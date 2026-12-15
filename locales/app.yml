@@ -296,6 +296,15 @@ _version: 2
 "New panel tab":
   en: "New panel tab"
   zh: "新建面板标签页"
+"Attached image":
+  en: "Attached image"
+  zh: "附加的图片"
+"Attached images":
+  en: "Attached images"
+  zh: "附加的图片"
+"File: %{name}":
+  en: "File: %{name}"
+  zh: "文件：%{name}"
 "New thread":
   en: "New thread"
   zh: "新建会话"

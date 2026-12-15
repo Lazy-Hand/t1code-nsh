@@ -5263,3 +5263,22 @@ threadDefaults.model → 目录 connected 默认模型）；effort 按钮在有�
 优先），选择后存显式模型+effort。偏差：effort 标签解析为近似（目录条目无
 descriptor 默认值时取首个非 default effort）；下拉菜单本身仍为 NSH Select
 列表形态（非原版模型面板）。
+
+标题种子四项偏差对齐（2026-12-15 续）：原版参考 packages/shared/src/String.ts
+（UAX29 全量正则类 + graphemeCutIndex/trimCutPrefix）、composerContextReferences.ts
+（CONTEXT_LINK/parse/sanitize）、composerInlineTokens.ts（MENTION_TOKEN_REGEX/
+fileLinkMatches/stripTrailingMentionPunctuation）、client-runtime
+composerModelMentions.ts、shared assistantCitations.ts + contracts 常量、
+ThreadTitleRegenerationService.ts（PROVIDER_REFUSAL 与初始生成重试）。
+已对齐：grapheme 全量移植（含 Hangul/Conjunct/RI/emoji ZWJ；QuickJS 支持
+\p 类与 u 标志）；上下文引用 collect/replace 移植；文件链接 basename 规则移植；
+plain @mentions 转标签；模型提及 collect/trim/slug 移植；助手引文解析移植；
+兜底字符串改走 t()；初始生成重试移植（autoTitle 最多 3 次、2s 指数退避、
+401/403/forbidden/quota 类拒答不重试，种子在最终失败时保留）。
+NSH 特有适配与剩余偏差：@提及去掉 scoped-package 排除（NSH 插入路径常形似
+@scope/pkg），手打的 @scope/pkg 与 @handle 在标题中丢 @；围栏跳过为行扫描
+（非 remark 解析）；文件链接匹配为单趟正则（非增量匹配器，CJK 边界规则简化）；
+引文 href 长度上限在解析层校验（正则无界——QuickJS 量词上限 65535），字段级
+Schema 长度上限未全量校验；重试错误分类仅按消息正则（NSH 无 TextGenerationError
+类型）。验证：派生单元断言新增 grapheme（组合字符/国旗/ZWJ emoji）、上下文引用、
+围栏、文件链接、@提及、模型提及、引文、重试策略与中文兜底用例。

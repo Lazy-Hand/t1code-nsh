@@ -34,7 +34,7 @@ import {
   MCP_SERVERS_STORAGE_KEY,
   ENVIRONMENTS_STORAGE_KEY,
 } from "./src/persistence";
-import { deriveThreadTitle, formatThreadTitleContext, type Message } from "./src/data";
+import { deriveThreadTitle, formatThreadTitleContext, isRetryableTitleGenerationFailure, titleGenerationRetryDelayMs, truncateTitle, type Message } from "./src/data";
 import { parseT3ProjectScripts } from "./src/workspace";
 import {
   toolRunAt,
@@ -736,6 +736,51 @@ test("parseStreamSnapshot extracts text/tools/completion", async () => {
       { role: "reasoning", text: "thinking" },
     ]).message,
   ).toBe("USER:\nhello world\n\nASSISTANT:\nhi there");
+  // Grapheme-safe cuts: combining marks, flags and ZWJ emoji never split.
+  expect(truncateTitle("a" + "e\u0301".repeat(30))).toBe("a" + "e\u0301".repeat(24) + "...");
+  expect(truncateTitle("x" + "🇺🇸".repeat(30))).toBe("x" + "🇺🇸".repeat(24) + "...");
+  const family = "👨‍👩‍👧";
+  expect(truncateTitle("a" + family.repeat(20))).toBe("a" + family.repeat(9) + "...");
+  // Context references become labels; image references seed attachment titles.
+  expect(deriveThreadTitle("see [the guide](t3-context://v1/file/abc) now")).toBe(
+    "see the guide now",
+  );
+  expect(deriveThreadTitle("![alt](t3-context://v1/image/xyz)")).toBe("Attached image");
+  // References inside closed code fences stay verbatim.
+  expect(deriveThreadTitle("```\n[the guide](t3-context://v1/file/abc)\n```")).toBe(
+    "``` [the guide](t3-context://v1/file/abc) ```",
+  );
+  // File links become basenames only when the label already is the basename.
+  expect(deriveThreadTitle("[foo.ts](src/foo.ts) please")).toBe("foo.ts please");
+  expect(deriveThreadTitle("[site](https://example.com) please")).toBe(
+    "[site](https://example.com) please",
+  );
+  // Plain @mentions become paths; emails and scoped packages stay verbatim.
+  expect(deriveThreadTitle("fix @src/foo.ts bug")).toBe("fix src/foo.ts bug");
+  expect(deriveThreadTitle("mail me at a@b.com today")).toBe("mail me at a@b.com today");
+  // NSH plain-text adaptation: scoped-looking paths are inserted mentions.
+  expect(deriveThreadTitle("see @scope/pkg thing")).toBe("see scope/pkg thing");
+  // Model mentions become slugs.
+  expect(deriveThreadTitle("use model:opencode/gpt-5 please")).toBe("use gpt-5 please");
+  // Assistant citations become their quoted text.
+  const citationParams = new URLSearchParams({
+    text: "quoted words",
+    start: "0",
+    end: "5",
+    prefix: "",
+    suffix: "",
+  });
+  expect(
+    deriveThreadTitle(
+      "see [Assistant quote](t3-citation://v1/env1/thread1/msg1?" + citationParams + ") now",
+    ),
+  ).toBe("see quoted words now");
+  // Initial generation retry policy: 2 retries, exponential from 2s, never on refusals.
+  expect(isRetryableTitleGenerationFailure("401 Unauthorized")).toBe(false);
+  expect(isRetryableTitleGenerationFailure("quota exceeded")).toBe(false);
+  expect(isRetryableTitleGenerationFailure("network timeout")).toBe(true);
+  expect(titleGenerationRetryDelayMs(0)).toBe(2000);
+  expect(titleGenerationRetryDelayMs(1)).toBe(4000);
   // permission.asked folds into pendingPermissions exactly once.
   const ps = newSseState();
   const permEvent = {
@@ -8246,6 +8291,20 @@ test("project model row shows the effective default model", async () => {
   // original ProviderModelPicker trigger (brand icon + model label).
   await app.waitUntil(() => app.texts().includes("GPT X"));
   expect(app.texts().includes("App default")).toBe(false);
+});
+
+test("title seed fallbacks follow the UI locale", async () => {
+  const { setLanguageSetting } = await import("./src/i18n");
+  setLanguageSetting("zh");
+  try {
+    expect(deriveThreadTitle("")).toBe("新建会话");
+    expect(deriveThreadTitle("", [{ name: "shot.png", mime: "image/png" }])).toBe("附加的图片");
+    expect(deriveThreadTitle("", [{ name: "notes.md", mime: "text/markdown" }])).toBe(
+      "文件：notes.md",
+    );
+  } finally {
+    setLanguageSetting("en");
+  }
 });
 
 test("formatWorkingDuration matches original whole-unit labels", () => {
