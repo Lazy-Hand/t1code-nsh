@@ -5252,3 +5252,14 @@ sidecar 分发与更新（2026-12-14）：
   （effort 按钮仅在已选模型且目录带 efforts 时出现）。
   验证：nsh check 0；macOS 宿主两态截图与原版逐项核对；settings project actions
   集成用例按新回退路径（全局作用域条）更新并通过。
+
+新会话模型行修正（2026-12-15 续）：原版 ProjectDefaultsSettings 的 Model 行是
+ProviderModelPicker 触发器（品牌图标 + 模型名）+ TraitsPicker effort 按钮，
+显示有效选择（项目显式值 → 全局默认 → 目录自动默认），NSH 之前是下拉框且
+无选择时显示 App default。已改：ModelSelect 新增 displayValue/brandIcon
+（触发器品牌图标 + 纯模型名、无箭头），项目行传入有效模型（pd.model →
+threadDefaults.model → 目录 connected 默认模型）；effort 按钮在有效模型目录
+条目带 efforts 时常显（gauge 图标 + 解析后 effort 标签，descriptor 默认值
+优先），选择后存显式模型+effort。偏差：effort 标签解析为近似（目录条目无
+descriptor 默认值时取首个非 default effort）；下拉菜单本身仍为 NSH Select
+列表形态（非原版模型面板）。

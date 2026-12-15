@@ -8229,6 +8229,25 @@ test("settings project actions form adds, displays badges, and persists", async 
   );
 });
 
+test("project model row shows the effective default model", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      "t1code-nsh.thread-defaults.v1": JSON.stringify({
+        model: { providerID: "opencode", modelID: "gpt-x", label: "GPT X" },
+      }),
+    },
+  });
+  await app.press("Settings");
+  await app.press("Projects >> nth=1");
+  await app.press("id:settings-project-row-p-nsh");
+  // No project model is stored: the row resolves the app default like the
+  // original ProviderModelPicker trigger (brand icon + model label).
+  await app.waitUntil(() => app.texts().includes("GPT X"));
+  expect(app.texts().includes("App default")).toBe(false);
+});
+
 test("formatWorkingDuration matches original whole-unit labels", () => {
   expect(formatWorkingDuration(0)).toBe("0s");
   expect(formatWorkingDuration(4999)).toBe("4s");

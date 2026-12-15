@@ -1257,6 +1257,12 @@ function MiniSelect(props: {
 function ModelSelect(props: {
   catalog: ModelCatalog | null;
   value: ModelSelection | null;
+  /** Effective selection shown in the trigger while value is null (the
+   * original settings rows resolve the inherited default model). */
+  displayValue?: ModelSelection | null;
+  /** Compact trigger like the original ProviderModelPicker in settings:
+   * provider brand icon + model label, no chevron. */
+  brandIcon?: boolean;
   onChange: (sel: ModelSelection | null) => void;
   noneLabel?: string;
   /** Shown in the trigger instead of the value (the original "Mixed"). */
@@ -1282,6 +1288,9 @@ function ModelSelect(props: {
     ...(props.noneLabel ? [{ value: NONE, label: props.noneLabel }] : []),
     ...entries.map((e) => ({ value: e.value, label: e.label })),
   ];
+  const shownSelection = props.value ?? props.displayValue ?? null;
+  const shownBrand =
+    props.brandIcon && shownSelection ? brandIconName(shownSelection.providerID) : null;
   return (
     <Select
       class="w-full"
@@ -1293,17 +1302,20 @@ function ModelSelect(props: {
       itemClass="h-8 px-2.5 rounded-md flex-row items-center text-sm text-foreground hover:bg-accent focus:bg-accent selected:bg-accent selected:font-medium"
       trigger={
         <View class="w-full h-8 flex-row items-center gap-1.5 rounded-md border border-border bg-background px-2">
+          {shownBrand ? <Icon name={shownBrand} size={14} /> : null}
           <Text class="flex-1 text-sm text-foreground">
             {props.triggerLabel !== undefined
               ? props.triggerLabel
-              : props.value
-              ? (entries.find(
-                  (e) =>
-                    e.value === `${props.value!.providerID}::${props.value!.modelID}`,
-                )?.label ?? `${props.value.providerID} · ${props.value.modelID}`)
-              : (props.noneLabel ?? "")}
+              : props.brandIcon
+                ? (shownSelection?.label ?? props.noneLabel ?? "")
+                : props.value
+                  ? (entries.find(
+                      (e) =>
+                        e.value === `${props.value!.providerID}::${props.value!.modelID}`,
+                    )?.label ?? `${props.value.providerID} · ${props.value.modelID}`)
+                  : (props.noneLabel ?? "")}
           </Text>
-          <Icon name="chevron-down" size={14} />
+          {props.brandIcon ? null : <Icon name="chevron-down" size={14} />}
         </View>
       }
       value={
@@ -11530,14 +11542,43 @@ const pd = (): ProjectDefaults =>
   props.projectSettings[scopeKey()] ?? defaultProjectDefaults();
 const setPd = (patch: Partial<ProjectDefaults>) =>
   props.onProjectChange(scopeKey(), patch);
-const modelEfforts = () => {
-  const m = pd().model;
-  if (!m) return null;
-  const provider = props.catalog?.providers.find((p) => p.id === m.providerID);
-  const entry = provider?.models.find((x) => x.id === m.modelID);
-  return entry?.efforts?.length ? entry.efforts : null;
+const automaticCatalogModel = (): ModelSelection | null => {
+  const catalog = props.catalog;
+  if (!catalog) return null;
+  for (const pid of catalog.connected) {
+    const provider = catalog.providers.find((p) => p.id === pid);
+    if (!provider?.models.length) continue;
+    const entry =
+      provider.models.find((m) => m.id === catalog.defaults[pid]) ?? provider.models[0];
+    if (entry) {
+      return { providerID: provider.id, modelID: entry.id, label: entry.label };
+    }
+  }
+  return null;
 };
-const effortLabelOf = (e?: string) =>
+const effectiveModel = () =>
+  pd().model ?? props.threadDefaults.model ?? automaticCatalogModel();
+const effectiveModelEntry = () => {
+  const m = effectiveModel();
+  if (!m) return null;
+  return (
+    props.catalog?.providers
+      .find((p) => p.id === m.providerID)
+      ?.models.find((x) => x.id === m.modelID) ?? null
+  );
+};
+const resolvedEffort = () => {
+  const entry = effectiveModelEntry();
+  if (!entry?.efforts?.length) return null;
+  const m = effectiveModel();
+  if (m?.effort && m.effort !== "default") return m.effort;
+  const desc = entry.descriptors?.find((d) => d.id === "effort");
+  if (typeof desc?.currentValue === "string" && desc.currentValue) {
+    return desc.currentValue;
+  }
+  return entry.efforts.find((e) => e !== "default") ?? entry.efforts[0];
+};
+const effortLabelOf = (e?: string | null) =>
   !e || e === "default" ? t("Default") : e.charAt(0).toUpperCase() + e.slice(1);
 const resetActionForm = () => {
   actionFormOpen.set(false);
@@ -12189,38 +12230,38 @@ const renderProjects = () => {
                   <ModelSelect
                     catalog={props.catalog}
                     value={pd().model}
-                    noneLabel={props.threadDefaults.model?.label ?? t("App default")}
+                    displayValue={effectiveModel()}
+                    brandIcon
+                    noneLabel={t("App default")}
                     accessibilityLabel={t("Model")}
                     onChange={(sel) => setPd({ model: sel })}
                   />
-                  {modelEfforts() ? (
+                  {resolvedEffort() ? (
                     <Menu
                       trigger={
                         <View
                           class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
-                          accessibilityLabel={t("Effort") + ": " + effortLabelOf(pd().model?.effort)}
+                          accessibilityLabel={t("Effort") + ": " + effortLabelOf(resolvedEffort()!)}
                         >
+                          <Icon name="gauge" size={13} />
                           <Text class="text-sm text-foreground">
-                            {effortLabelOf(pd().model?.effort)}
+                            {effortLabelOf(resolvedEffort())}
                           </Text>
-                          <Icon name="chevron-down" size={13} />
                         </View>
                       }
                       popupClass="min-w-40 rounded-lg bg-popover border border-border p-1 shadow-lg"
                     >
-                      {modelEfforts()!.map((e) => (
+                      {effectiveModelEntry()!.efforts!.map((e) => (
                         <MenuItem
                           class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
                           accessibilityLabel={effortLabelOf(e)}
                           onSelect={() => {
-                            const m = pd().model;
+                            const m = effectiveModel();
                             if (m) setPd({ model: { ...m, effort: e } });
                           }}
                         >
                           <Text class="flex-1">{effortLabelOf(e)}</Text>
-                          {(pd().model?.effort ?? "default") === e ? (
-                            <Icon name="check" size={13} />
-                          ) : null}
+                          {resolvedEffort() === e ? <Icon name="check" size={13} /> : null}
                         </MenuItem>
                       ))}
                     </Menu>
