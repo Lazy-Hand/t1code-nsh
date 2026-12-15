@@ -5176,3 +5176,23 @@ sidecar 分发与更新（2026-12-14）：
   验证：nsh check 0；新增 composer strip 三选择器 UI 用例（工作区菜单、权限菜单
   选 Supervised、分支菜单搜索）；env chip 用例改走条内工作区菜单；macOS 宿主
   截图核对条与权限菜单。
+
+侧边栏标题与新建按钮分工 + 空草稿复用（2026-12-15）：
+  用户指出原版两者行为不同、NSH 被统一成同一路径。原版参考：
+  apps/web/src/components/sidebar/SidebarChrome.tsx（SidebarBrand 是 Link to="/"，
+  aria "T3 Code home"）、apps/web/src/routes/_chat.index.tsx（IndexDraftLanding：
+  取 sortScopedProjectsForSidebar(未归档项目, threads, "updated_at")[0] 为最近项目，
+  handleNewThread(projectRef, {replace:true})，无项目时 NoProjectsHero）、
+  apps/web/src/hooks/useHandleNewThread.ts（复用语义：同逻辑项目已存空草稿时复用并
+  重置工作区上下文——已打开则不重置；有内容草稿不复用、新建空草稿位于其侧；
+  显式 branch/worktree/envMode 选项优先于默认上下文）、
+  apps/web/src/components/Sidebar.tsx handleNewThreadClick（新建按钮决策，上一条）。
+  NSH 改动：Sidebar 新增独立 onHome，标题按钮改走 goHome（最近项目=线程列表倒序
+  首个命中开放项目的线程近似 updated_at 排序，不经选择器、不理会侧栏 scope；
+  无开放项目时回退选择器）；newThread/newThreadInGroup 复用同项目(组)空草稿
+  （未打开时重置 envMode/branch 到新草稿默认，已打开保持不变），
+  newThreadOnBranch 复用并应用源分支，startThreadWithPrompt 用 fresh 绕过复用。
+  偏差：最近项目排序以列表序近似（NSH updatedAt 是展示字符串）；无项目时首页
+  Hero（NoProjectsHero）未移植，回退选择器（NSH 恒有种子项目，实际难触发）。
+  验证：nsh check 0；新增 "sidebar title goes home..." 与 "new thread reopens
+  the project's empty draft" 两条用例；new thread 相关 5 条全过。

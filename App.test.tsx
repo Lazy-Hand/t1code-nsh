@@ -3454,6 +3454,51 @@ test("new thread stays a draft until the first message is sent", async () => {
   );
 });
 
+test("sidebar title goes home to the most recent project, bypassing the picker", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  // Original: the title is a Link to "/" — the index landing opens a draft
+  // in the most recently active project (seed list ends in t1-code), never
+  // the project picker, regardless of the sidebar scope.
+  await app.press("label:T3 Code home");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("What should we build in t1-code?")),
+  );
+  expect(app.texts().includes("Projects")).toBe(false);
+});
+
+test("new thread reopens the project's empty draft", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  const selId = () =>
+    (JSON.parse(app.storage()[STORAGE_KEY] ?? "{}") as { selectedId?: string }).selectedId;
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => app.texts().includes("Current checkout"));
+  const firstId = selId();
+  expect(firstId).toBeTruthy();
+  // Switch the open draft to a worktree, then New again: the already-open
+  // empty draft is kept as-is (same id, workspace untouched).
+  await app.press("label:Workspace");
+  await app.press("New worktree");
+  await app.waitUntil(() => app.texts().some((x) => x === "New worktree"));
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => app.texts().some((x) => x === "New worktree"));
+  expect(selId()).toBe(firstId);
+  // From another thread, New reopens the same empty draft but resets its
+  // workspace context to the project default (local checkout).
+  await app.press("Rewrite t1-code desktop in nsh");
+  await app.waitUntil(() => selId() !== firstId);
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => selId() === firstId);
+  await app.waitUntil(() => app.texts().filter((x) => x === "Current checkout").length >= 2);
+});
+
 test("browser input normalization and origin helpers", async () => {
   const { normalizeBrowserInput, originOf, parseBrowserTabs, parseBrowserHistory } =
     await import("./src/BrowserPanel");

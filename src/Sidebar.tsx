@@ -406,6 +406,9 @@ export function Sidebar(props: {
    * (original resolveScopedNewThreadProjectRef: a one-project scope skips
    * the project picker). */
   onNewThread: (projectId?: string) => void;
+  /** Sidebar title ("T3 Code home", original Link to "/"): goes home to a
+   * draft in the most recently active project — never the picker. */
+  onHome: () => void;
   onOpenSettings: () => void;
   onArchiveThread: (id: string) => void;
   onTogglePinThread: (id: string) => void;
@@ -1432,7 +1435,7 @@ export function Sidebar(props: {
         <Button
           class="rounded-md px-1 py-0.5 hover:bg-sidebar-row-hover"
           accessibilityLabel={t("T3 Code home")}
-          onPress={() => props.onNewThread(scopedProjectId() ?? undefined)}
+          onPress={() => props.onHome()}
         >
           <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
             t1code-nsh

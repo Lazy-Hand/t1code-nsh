@@ -346,6 +346,19 @@ function App() {
           !draftHasContent(t.id)
         ),
     );
+  /** Original handleNewThread reuse: the project's existing EMPTY draft
+   * (same group, for group drafts) is reopened instead of minting a new
+   * one. A draft with composer content stays listed and a fresh draft
+   * starts beside it. */
+  const reusableEmptyDraft = (projectId: string, groupId?: string) =>
+    threads().find(
+      (t) =>
+        t.draft &&
+        t.projectId === projectId &&
+        (groupId === undefined ? !t.group : t.group?.id === groupId) &&
+        t.messages.length === 0 &&
+        !draftHasContent(t.id),
+    );
   const stopMarks = new Set<string>();
   const activeStreams = new Set<string>();
   const activeCompact = new Set<string>();
@@ -742,6 +755,18 @@ function App() {
   const newThreadOnBranch = (threadId: string) => {
     const src = threads().find((t) => t.id === threadId);
     if (!src) return;
+    // Explicit branch option: reuse the empty draft, applying the branch
+    // (original emptyStoredDraftThread with explicit workspace options).
+    const existingBranchDraft = reusableEmptyDraft(src.projectId);
+    if (existingBranchDraft) {
+      threads.set(
+        threads().map((t) =>
+          t.id === existingBranchDraft.id ? { ...t, branch: src.branch } : t,
+        ),
+      );
+      selectedId.set(existingBranchDraft.id);
+      return;
+    }
     const id = `t-new-${Date.now()}`;
     threads.set([
       ...withoutEmptyDrafts(src.projectId),
@@ -1309,6 +1334,18 @@ function App() {
     const id = `t-new-${Date.now()}`;
     const envMode =
       projectSettings()[projectId]?.envMode ?? threadDefaults().envMode;
+    const existingGroupDraft = reusableEmptyDraft(projectId, group.id);
+    if (existingGroupDraft) {
+      if (existingGroupDraft.id !== selectedId()) {
+        threads.set(
+          threads().map((t) =>
+            t.id === existingGroupDraft.id ? { ...t, envMode, branch: "main" } : t,
+          ),
+        );
+      }
+      selectedId.set(existingGroupDraft.id);
+      return;
+    }
     threads.set([
       ...withoutEmptyDrafts(projectId, group.id),
       {
@@ -4399,7 +4436,30 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     }
     startScratchThread();
   };
-  const newThread = (pidOverride?: string) => {
+  /** Sidebar title ("T3 Code home" Link to "/"): the index landing opens
+   * a draft in the most recently active project (original _chat.index
+   * IndexDraftLanding) — never the picker, and the sidebar scope does not
+   * apply. NSH approximates "most recent" by thread list order (its
+   * updatedAt is a display string). */
+  const goHome = () => {
+    const open = allProjects().filter(
+      (p) => !p.archived && p.id !== SCRATCH_PROJECT_ID,
+    );
+    if (!open.length) {
+      openNewThreadPicker();
+      return;
+    }
+    let target = open[0];
+    for (let i = threads().length - 1; i >= 0; i--) {
+      const p = open.find((x) => x.id === threads()[i].projectId);
+      if (p) {
+        target = p;
+        break;
+      }
+    }
+    newThread(target.id);
+  };
+  const newThread = (pidOverride?: string, opts?: { fresh?: boolean }) => {
     const id = `t-new-${Date.now()}`;
     const pid =
       pidOverride ??
@@ -4407,6 +4467,22 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
       projects[1].id;
     const envMode =
       projectSettings()[pid]?.envMode ?? threadDefaults().envMode;
+    if (!opts?.fresh) {
+      const existing = reusableEmptyDraft(pid);
+      if (existing) {
+        // Reopen the empty draft; a not-open draft's workspace context
+        // resets to the project default (original emptyStoredDraftThread).
+        if (existing.id !== selectedId()) {
+          threads.set(
+            threads().map((t) =>
+              t.id === existing.id ? { ...t, envMode, branch: "main" } : t,
+            ),
+          );
+        }
+        selectedId.set(existing.id);
+        return;
+      }
+    }
     threads.set([
       ...withoutEmptyDrafts(pid),
       {
@@ -4427,7 +4503,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
 
   /** Start a thread in a project with a first prompt (PR fix findings). */
   const startThreadWithPrompt = (projectId: string, prompt: string) => {
-    newThread(projectId);
+    newThread(projectId, { fresh: true });
     if (prompt.trim()) send(prompt);
   };
 
@@ -4461,6 +4537,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               agentNote={agentNote()}
               onSelect={selectThread}
               onNewThread={requestNewThread}
+              onHome={goHome}
               onOpenSettings={() => openSettingsAt("appearance")}
               onArchiveThread={requestArchiveThread}
               onTogglePinThread={requestTogglePinThread}
