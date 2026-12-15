@@ -939,6 +939,26 @@ function App() {
       effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
     );
   };
+  /** Catalog default selection (original automatic catalog model):
+   * first connected provider's default (or first) model. Last
+   * fallback when no per-thread/project/thread default is set, so
+   * new threads show a real model instead of the demo placeholder. */
+  const catalogDefaultSelection = (): ModelSelection | null => {
+    const catalog = catalogCache();
+    if (!catalog) return null;
+    for (const pid of catalog.connected) {
+      if (pid === "replay") continue;
+      const provider = catalog.providers.find((p) => p.id === pid);
+      if (!provider?.models.length) continue;
+      const entry =
+        provider.models.find((m) => m.id === catalog.defaults[pid]) ??
+        provider.models[0];
+      if (entry) {
+        return { providerID: provider.id, modelID: entry.id, label: entry.label };
+      }
+    }
+    return null;
+  };
   /** The selection the composer shows for a thread: per-thread pick,
    * then project defaults, then thread defaults (original new-thread
    * inheritance). Label, effort and picker all read this chain. */
@@ -948,7 +968,8 @@ function App() {
     return (
       modelPrefs().models[threadId] ??
       projectDefaultsFor(threadId)?.model ??
-      effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
+      effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model ??
+      catalogDefaultSelection()
     );
   };
   /** Effective default model label for a fresh draft in a project
@@ -961,6 +982,7 @@ function App() {
       threadDefaults(),
       envSettings(),
     ).model?.label ??
+    catalogDefaultSelection()?.label ??
     "opencode (demo)";
   /** Pull the patch past the preview cap (the diff panel's notice button). */
   const loadFullDiff = () => {

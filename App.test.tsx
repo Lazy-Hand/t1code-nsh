@@ -9524,3 +9524,29 @@ test("project default model shows on a home draft's composer", async () => {
   );
   await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
 });
+
+test("composer falls back to the catalog default model when nothing is configured", async () => {
+  const { CATALOG_STORAGE_KEY } = await import("./src/agent");
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [CATALOG_STORAGE_KEY]: JSON.stringify({
+        providers: [
+          {
+            id: "opencode-go",
+            name: "OpenCode Go",
+            models: [
+              { id: "glm-5", label: "GLM 5" },
+              { id: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+            ],
+          },
+        ],
+        connected: ["opencode-go"],
+        defaults: { "opencode-go": "deepseek-v4-pro" },
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
+  expect(app.texts().includes("opencode (demo)")).toBe(false);
+});

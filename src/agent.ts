@@ -9572,10 +9572,22 @@ export async function loadCatalogCache(): Promise<ModelCatalog | null> {
       ? data.providers.filter(isProviderEntry)
       : [];
     if (!providers.length) return null;
+    const connectedRaw = Array.isArray(data.connected)
+      ? data.connected.filter(
+          (x): x is string =>
+            typeof x === "string" && providers.some((p) => p.id === x),
+        )
+      : [];
+    const defaults: Record<string, string> = {};
+    if (typeof data.defaults === "object" && data.defaults !== null) {
+      for (const [k, v] of Object.entries(data.defaults)) {
+        if (typeof v === "string") defaults[k] = v;
+      }
+    }
     return {
       providers,
-      connected: providers.map((p) => p.id),
-      defaults: {},
+      connected: connectedRaw.length ? connectedRaw : providers.map((p) => p.id),
+      defaults,
     };
   } catch {
     return null;
@@ -9590,6 +9602,8 @@ async function saveCatalogCache(catalog: ModelCatalog): Promise<void> {
         providers: catalog.providers.filter(
           (p) => p.id !== REPLAY_PROVIDER.id,
         ),
+        connected: catalog.connected.filter((id) => id !== REPLAY_PROVIDER.id),
+        defaults: catalog.defaults,
       }),
     );
   } catch {
