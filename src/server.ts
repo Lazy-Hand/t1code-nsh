@@ -75,6 +75,7 @@ export function serverBinaryCandidates(home: string, dataDir: string): string[] 
     // A packaged app installs (or a developer puts) the binary here; the repo
     // build is the development source until packaging copies it into the app.
     home + "/.local/bin/" + SERVER_BINARY_NAME,
+    "/usr/local/bin/" + SERVER_BINARY_NAME,
     repo + "/release/" + SERVER_BINARY_NAME,
     repo + "/debug/" + SERVER_BINARY_NAME,
   ];

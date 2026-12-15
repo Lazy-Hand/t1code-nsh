@@ -41,7 +41,10 @@ export function sidecarBaseUrl(port: number): string {
 }
 
 export function sidecarBinaryCandidates(home: string | null, dataDir: string): string[] {
-  const out = [dataDir + "/browser-server/t1code-browser-server"];
+  const out = [
+    dataDir + "/browser-server/t1code-browser-server",
+    "/usr/local/bin/t1code-browser-server",
+  ];
   if (home) {
     out.push(
       home + "/workspace/project/t1code-nsh/ext/browser-server/target/release/t1code-browser-server",
