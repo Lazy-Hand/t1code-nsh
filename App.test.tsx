@@ -9482,3 +9482,22 @@ test("github star prompt asks after more than five prompts and dismisses", async
   await app.waitUntil(() => !app.texts().includes("Enjoying T3 Code?"));
   expect(app.storage()["t1code-nsh.github-star-prompt.dismissed.v1"]).toBe("true");
 });
+
+test("new thread composer shows the configured default model, not the demo label", async () => {
+  const { DEFAULT_THREAD_DEFAULTS } = await import("./src/persistence");
+  const td = {
+    ...DEFAULT_THREAD_DEFAULTS,
+    model: {
+      providerID: "anthropic",
+      modelID: "claude-sonnet-4-5",
+      label: "Claude Sonnet 4.5",
+    },
+  };
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: { [THREAD_DEFAULTS_KEY]: JSON.stringify(td) },
+  });
+  await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));
+  expect(app.texts().includes("opencode (demo)")).toBe(false);
+});

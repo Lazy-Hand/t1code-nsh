@@ -939,6 +939,18 @@ function App() {
       effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
     );
   };
+  /** The selection the composer shows for a thread: per-thread pick,
+   * then project defaults, then thread defaults (original new-thread
+   * inheritance). Label, effort and picker all read this chain. */
+  const effectiveModelSelection = (threadId: string): ModelSelection | null => {
+    const thread = threads().find((x) => x.id === threadId);
+    const envId = thread ? workspaceEnvForProject(thread.projectId)?.id : undefined;
+    return (
+      modelPrefs().models[threadId] ??
+      projectDefaultsFor(threadId)?.model ??
+      effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
+    );
+  };
   /** Pull the patch past the preview cap (the diff panel's notice button). */
   const loadFullDiff = () => {
     if (!lastRootDir) return;
@@ -4926,26 +4938,24 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 effortDisplay={appearance().effortDisplay}
                 scheme={resolvedSchemeOf(appearance().mode)}
                 effortLabel={(() => {
+                  const sel = effectiveModelSelection(selected().id);
                   const g = effortGlyphFor(
                     catalogCache()?.providers
-                      .find((p) => p.id === (modelPrefs().models[selected().id]?.providerID ?? ""))
-                      ?.models.find(
-                        (m) => m.id === modelPrefs().models[selected().id]?.modelID,
-                      )?.efforts,
-                    modelPrefs().models[selected().id]?.effort,
+                      .find((p) => p.id === (sel?.providerID ?? ""))
+                      ?.models.find((m) => m.id === sel?.modelID)?.efforts,
+                    sel?.effort,
                   );
                   if (g && "label" in g) return g.label;
-                  const lv = modelPrefs().models[selected().id]?.effort;
+                  const lv = sel?.effort;
                   return lv ? effortLabel(lv) : null;
                 })()}
                 effortBars={(() => {
+                  const sel = effectiveModelSelection(selected().id);
                   const g = effortGlyphFor(
                     catalogCache()?.providers
-                      .find((p) => p.id === (modelPrefs().models[selected().id]?.providerID ?? ""))
-                      ?.models.find(
-                        (m) => m.id === modelPrefs().models[selected().id]?.modelID,
-                      )?.efforts,
-                    modelPrefs().models[selected().id]?.effort,
+                      .find((p) => p.id === (sel?.providerID ?? ""))
+                      ?.models.find((m) => m.id === sel?.modelID)?.efforts,
+                    sel?.effort,
                   );
                   return g && "bars" in g ? g.bars : null;
                 })()}
@@ -5043,21 +5053,18 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                   void stopGeneration(selectedId(), workspaceEnvForProject(selected().projectId));
                 }}
                 modelLabel={
-                  modelPrefs().models[selected().id]?.label ?? selected().model
+                  effectiveModelSelection(selected().id)?.label ?? selected().model
                 }
-                modelSelection={
-                  modelPrefs().models[selected().id] ??
-                  projectDefaultsFor(selected().id)?.model ??
+                modelSelection={effectiveModelSelection(selected().id)}
+                favorites={modelPrefs().favorites}
+                permissionMode={
+                  modelPrefs().modes[selected().id] ??
+                  projectDefaultsFor(selected().id)?.permissionMode ??
                   effectiveThreadDefaults(
                     workspaceEnvForProject(selected().projectId)?.id,
                     threadDefaults(),
                     envSettings(),
-                  ).model ??
-                  null
-                }
-                favorites={modelPrefs().favorites}
-                permissionMode={
-                  modelPrefs().modes[selected().id] ?? threadDefaults().permissionMode
+                  ).permissionMode
                 }
                 onSelectModel={(sel) =>
                   modelPrefs.set({
