@@ -4,12 +4,14 @@
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
 
 /// How many output lines a provider keeps for diagnostics.
 pub const MAX_OUTPUT_LINES: usize = 80;
@@ -34,6 +36,10 @@ pub struct ProviderSession {
     child: Mutex<Child>,
     output: Mutex<VecDeque<String>>,
     exited: AtomicBool,
+    stdin: Mutex<Option<std::process::ChildStdin>>,
+    line_log: Mutex<VecDeque<(u64, String)>>,
+    line_seq: AtomicU64,
+    line_notify: tokio::sync::Notify,
 }
 
 impl ProviderSession {
@@ -70,12 +76,94 @@ impl ProviderSession {
         }
     }
 
+    fn push_protocol_line(&self, line: &str) {
+        let seq = self.line_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        {
+            let mut log = self
+                .line_log
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            log.push_back((seq, line.to_string()));
+            while log.len() > 1024 {
+                log.pop_front();
+            }
+        }
+        self.line_notify.notify_waiters();
+        self.line_notify.notify_one();
+    }
+
+    /// Writes one protocol line to the driver's stdin.
+    pub fn write_line(&self, line: &str) -> std::io::Result<()> {
+        let mut stdin = self
+            .stdin
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(stdin) = stdin.as_mut() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "provider stdin is closed",
+            ));
+        };
+        stdin.write_all(line.as_bytes())?;
+        if !line.ends_with('\n') {
+            stdin.write_all(b"\n")?;
+        }
+        stdin.flush()
+    }
+
+    /// Protocol lines past a subscriber cursor, in arrival order.
+    pub fn lines_after(&self, after: u64) -> Vec<(u64, String)> {
+        self.line_log
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .filter(|(seq, _)| *seq > after)
+            .cloned()
+            .collect()
+    }
+
+    pub fn line_notify(&self) -> &tokio::sync::Notify {
+        &self.line_notify
+    }
+
     pub fn stop(&self) {
+        if let Ok(mut stdin) = self.stdin.lock() {
+            *stdin = None;
+        }
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
         }
         self.exited.store(true, Ordering::Relaxed);
+        self.line_notify.notify_waiters();
+        self.line_notify.notify_one();
+    }
+}
+
+fn pump_stream(
+    stream: Option<Box<dyn std::io::Read + Send>>,
+    session: Arc<ProviderSession>,
+    protocol: bool,
+) {
+    if let Some(stream) = stream {
+        std::thread::Builder::new()
+            .name("provider-output".to_string())
+            .spawn(move || {
+                let reader = BufReader::new(stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    session.push_line(&line);
+                    if protocol {
+                        session.push_protocol_line(&line);
+                    }
+                    if let Some(port) = parse_listen_port(&line) {
+                        session
+                            .port
+                            .compare_exchange(0, port as u32, Ordering::Relaxed, Ordering::Relaxed)
+                            .ok();
+                    }
+                }
+            })
+            .ok();
     }
 }
 
@@ -143,40 +231,21 @@ impl ProviderRegistry {
             child: Mutex::new(child),
             output: Mutex::new(VecDeque::new()),
             exited: AtomicBool::new(false),
+            stdin: Mutex::new(None),
+            line_log: Mutex::new(VecDeque::new()),
+            line_seq: AtomicU64::new(0),
+            line_notify: tokio::sync::Notify::new(),
         });
 
-        let pump = |stream: Option<Box<dyn std::io::Read + Send>>,
-                    session: Arc<ProviderSession>| {
-            if let Some(stream) = stream {
-                std::thread::Builder::new()
-                    .name("provider-output".to_string())
-                    .spawn(move || {
-                        let reader = BufReader::new(stream);
-                        for line in reader.lines().map_while(Result::ok) {
-                            session.push_line(&line);
-                            if let Some(port) = parse_listen_port(&line) {
-                                session
-                                    .port
-                                    .compare_exchange(
-                                        0,
-                                        port as u32,
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    )
-                                    .ok();
-                            }
-                        }
-                    })
-                    .ok();
-            }
-        };
-        pump(
+        pump_stream(
             stdout.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
             Arc::clone(&session),
+            false,
         );
-        pump(
+        pump_stream(
             stderr.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
             Arc::clone(&session),
+            false,
         );
 
         self.sessions
@@ -209,6 +278,78 @@ impl ProviderRegistry {
         ))
     }
 
+    /// Spawns a stdio RPC driver (pi/codex/claude/acp transports):
+    /// stdin piped for line writes, stdout lines logged for subscribers.
+    pub fn start_stdio(
+        &self,
+        key: &str,
+        argv: Vec<String>,
+        cwd: Option<PathBuf>,
+        env: Vec<(String, String)>,
+    ) -> Result<Arc<ProviderSession>, String> {
+        if argv.is_empty() {
+            return Err("an empty command".to_string());
+        }
+        if let Some(existing) = self.get(key) {
+            existing.stop();
+        }
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = cwd.as_ref() {
+            command.current_dir(dir);
+        }
+        for (name, value) in &env {
+            command.env(name, value);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("cannot start {}: {error}", argv[0]))?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let session = Arc::new(ProviderSession {
+            key: key.to_string(),
+            pid: child.id(),
+            port: AtomicU32::new(0),
+            child: Mutex::new(child),
+            output: Mutex::new(VecDeque::new()),
+            exited: AtomicBool::new(false),
+            stdin: Mutex::new(stdin),
+            line_log: Mutex::new(VecDeque::new()),
+            line_seq: AtomicU64::new(0),
+            line_notify: tokio::sync::Notify::new(),
+        });
+        pump_stream(
+            stdout.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
+            Arc::clone(&session),
+            true,
+        );
+        pump_stream(
+            stderr.map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>),
+            Arc::clone(&session),
+            false,
+        );
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(key.to_string(), Arc::clone(&session));
+        Ok(session)
+    }
+
+    pub fn write_line(&self, key: &str, line: &str) -> std::io::Result<()> {
+        match self.get(key) {
+            Some(session) => session.write_line(line),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "no provider session",
+            )),
+        }
+    }
+
     pub fn stop(&self, key: &str) -> bool {
         let session = self
             .sessions
@@ -236,6 +377,135 @@ impl ProviderRegistry {
             session.stop();
         }
     }
+}
+
+/// buildOpenCodeMcpConfig (agent.ts): NSH MCP settings to OpenCode's
+/// config "mcp" map. A stdio server whose env secrets are only stored
+/// redacted cannot be handed over and is skipped entirely; remote
+/// headers skip redacted entries individually.
+fn build_opencode_mcp_config(servers: &Map<String, Value>) -> Map<String, Value> {
+    let mut mcp = Map::new();
+    for (name, config) in servers {
+        let Some(config) = config.as_object() else {
+            continue;
+        };
+        if config.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(transport) = config.get("transport").and_then(Value::as_object) else {
+            continue;
+        };
+        if transport.get("type").and_then(Value::as_str) == Some("stdio") {
+            let command = transport
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if command.is_empty() {
+                continue;
+            }
+            let mut environment = Map::new();
+            let mut complete = true;
+            if let Some(Value::Array(vars)) = transport.get("env") {
+                for variable in vars {
+                    let Some(var) = variable.as_object() else {
+                        complete = false;
+                        break;
+                    };
+                    if var.get("valueRedacted").and_then(Value::as_bool) == Some(true) {
+                        complete = false;
+                        break;
+                    }
+                    let var_name = var.get("name").and_then(Value::as_str).unwrap_or("");
+                    let var_value = var.get("value").and_then(Value::as_str).unwrap_or("");
+                    environment.insert(var_name.to_string(), json!(var_value));
+                }
+            }
+            if !complete {
+                continue;
+            }
+            let args: Vec<Value> = transport
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| json!(s))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut command_vec = vec![json!(command)];
+            command_vec.extend(args);
+            mcp.insert(
+                name.clone(),
+                json!({
+                    "type": "local",
+                    "command": command_vec,
+                    "environment": environment,
+                    "enabled": true,
+                }),
+            );
+        } else {
+            let mut headers = Map::new();
+            if let Some(Value::Array(vars)) = transport.get("headers") {
+                for variable in vars {
+                    let Some(var) = variable.as_object() else {
+                        continue;
+                    };
+                    if var.get("valueRedacted").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let var_name = var.get("name").and_then(Value::as_str).unwrap_or("");
+                    let var_value = var.get("value").and_then(Value::as_str).unwrap_or("");
+                    headers.insert(var_name.to_string(), json!(var_value));
+                }
+            }
+            mcp.insert(
+                name.clone(),
+                json!({
+                    "type": "remote",
+                    "url": transport.get("url").and_then(Value::as_str).unwrap_or(""),
+                    "headers": headers,
+                    "enabled": true,
+                }),
+            );
+        }
+    }
+    mcp
+}
+
+/// providerConfigContent (agent.ts): merge the preview client's own MCP
+/// entries over the configured servers (preview wins name clashes).
+/// Returns None when there is nothing to add.
+pub(crate) fn opencode_config_content(
+    preview_content: Option<&str>,
+    mcp_servers: Option<&Map<String, Value>>,
+) -> Option<String> {
+    let built = match mcp_servers {
+        Some(servers) => build_opencode_mcp_config(servers),
+        None => Map::new(),
+    };
+    if built.is_empty() && preview_content.is_none() {
+        return None;
+    }
+    let mut base: Map<String, Value> = match preview_content {
+        Some(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default(),
+        None => Map::new(),
+    };
+    let existing = base
+        .get("mcp")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut merged = built;
+    for (key, value) in existing {
+        merged.insert(key, value);
+    }
+    base.insert("mcp".to_string(), Value::Object(merged));
+    Some(Value::Object(base).to_string())
 }
 
 #[cfg(test)]
@@ -299,4 +569,53 @@ mod tests {
         assert!(error.contains("exited"), "{error}");
         assert!(error.contains("boom"), "{error}");
     }
-}
+    #[test]
+    fn stdio_session_echoes_lines() {
+        let registry = ProviderRegistry::new();
+        let session = registry
+            .start_stdio("cat", vec!["/bin/cat".to_string()], None, vec![])
+            .expect("cat session");
+        registry.write_line("cat", "hello-stdio").expect("write line");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut found = false;
+        while Instant::now() < deadline {
+            if session
+                .lines_after(0)
+                .iter()
+                .any(|(_, line)| line.contains("hello-stdio"))
+            {
+                found = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(found, "echoed line never arrived");
+        assert!(registry.stop("cat"));
+        assert!(!registry.stop("cat"));
+    }
+    #[test]
+    fn opencode_mcp_config_builds_and_preview_wins() {
+        let servers: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "local1": {"enabled": true, "transport": {"type": "stdio", "command": "mybin", "args": ["--x"], "env": [{"name": "A", "value": "1"}]}},
+                "secret1": {"enabled": true, "transport": {"type": "stdio", "command": "s", "args": [], "env": [{"name": "S", "value": "", "valueRedacted": true}]}},
+                "remote1": {"enabled": true, "transport": {"type": "http", "url": "https://r.example", "headers": [{"name": "X", "value": "y"}, {"name": "Y", "value": "", "valueRedacted": true}]}},
+                "clash": {"enabled": true, "transport": {"type": "http", "url": "https://user.example", "headers": []}},
+                "off": {"enabled": false, "transport": {"type": "stdio", "command": "no", "args": [], "env": []}}
+            }"#,
+        )
+        .unwrap();
+        let preview = r#"{"mcp": {"clash": {"type": "remote", "url": "https://preview-wins.example", "headers": {}, "enabled": true}}}"#;
+        let content = opencode_config_content(Some(preview), Some(&servers)).expect("merged config");
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        let mcp = &parsed["mcp"];
+        assert_eq!(mcp["local1"]["command"][0], "mybin");
+        assert_eq!(mcp["local1"]["environment"]["A"], "1");
+        assert!(mcp.get("secret1").is_none(), "redacted stdio server skipped");
+        assert!(mcp.get("off").is_none(), "disabled server skipped");
+        assert_eq!(mcp["remote1"]["headers"]["X"], "y");
+        assert!(mcp["remote1"]["headers"].get("Y").is_none());
+        assert_eq!(mcp["clash"]["url"], "https://preview-wins.example");
+        assert!(opencode_config_content(None, None).is_none());
+        assert!(opencode_config_content(None, Some(&Map::new())).is_none());
+    }}

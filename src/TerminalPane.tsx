@@ -14,9 +14,9 @@ import {
   createTerminalSession,
   killTerminal,
   openTerminalStream,
-  readTerminalOutput,
   resizeTerminal,
   sendTerminalInput,
+  skipTerminalSnapshotContinuation,
   type TerminalOutput,
   type TerminalStreamHandle,
 } from "./serverTerminal";
@@ -519,6 +519,7 @@ export function panelTerminalSessionKey(cwd: string | undefined, envId: string |
 /** End a broker session by key (fire-and-forget; used when a pane is
  * closed without a live attach client). */
 export async function killTerminalSession(key: string): Promise<void> {
+  if (environmentServerReady()) void killTerminal(key);
   try {
     const broker = await brokerPath();
     spawn("/usr/bin/python3", [broker, "kill", brokerSocketPath(broker, key)], {
@@ -575,28 +576,43 @@ export function TerminalPane(props: {
   // The desktop path: the environment server owns the PTY (serverTerminal.ts).
   let sidecarKey: string | null = null;
   let sidecarSeq = 0;
-  let sidecarTimer: ReturnType<typeof setInterval> | null = null;
   let sidecarStream: TerminalStreamHandle | null = null;
+  let sidecarSeqState = 0;
+  let sidecarExited = false;
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-  const stopSidecarPolling = () => {
-    if (sidecarTimer) {
-      clearInterval(sidecarTimer);
-      sidecarTimer = null;
-    }
-  };
   const stopSidecarStream = () => {
     sidecarStream?.close();
     sidecarStream = null;
   };
-  /** One snapshot from the server: write it and note where it ended. */
+  /** One RPC stream event from the server: snapshot history, output
+   * deltas, and lifecycle (cleared/closed/exited). */
   const applySidecarOutput = (gen: number, out: TerminalOutput) => {
     if (gen !== generation) return;
-    if (out.data) {
-      terminal?.write(stripPromptEolMark(out.data));
-      sidecarSeq = out.seq;
+    if (out.historySequenceState !== undefined) {
+      sidecarSeqState = out.historySequenceState;
+    }
+    if (out.cleared) {
+      const esc = String.fromCharCode(27);
+      terminal?.write(esc + "[2J" + esc + "[H");
+    }
+    let data = out.data;
+    if (!out.snapshot && sidecarSeqState !== 0 && data) {
+      const skipped = skipTerminalSnapshotContinuation(sidecarSeqState, data);
+      sidecarSeqState = skipped.state;
+      data = skipped.data;
+    }
+    if (data) {
+      terminal?.write(stripPromptEolMark(data));
+    }
+    if (out.snapshot || data) sidecarSeq = out.seq;
+    if (out.closed) {
+      sidecarExited = true;
+      stopSidecarStream();
+      return;
     }
     if (out.exited) {
-      stopSidecarPolling();
+      sidecarExited = true;
+      stopSidecarStream();
       terminal?.write(
         "\r\n[shell exited" +
           (out.exitCode != null ? " code " + String(out.exitCode) : "") +
@@ -604,47 +620,33 @@ export function TerminalPane(props: {
       );
     }
   };
-  const startSidecarPolling = (gen: number) => {
-    stopSidecarPolling();
-    const key = sidecarKey;
-    if (!key) return;
-    let busy = false;
-    sidecarTimer = setInterval(() => {
-      if (busy || gen !== generation) return;
-      busy = true;
-      void readTerminalOutput(key, sidecarSeq)
-        .then((out) => {
-          if (out) applySidecarOutput(gen, out);
-        })
-        .finally(() => {
-          busy = false;
-        });
-    }, 50);
-  };
-  /** The socket streams the session's output (the source streams terminal
-   * deltas); a refused handshake falls back to polling the same cursor. */
+  /** Attaches to the session event stream; a dropped stream reattaches
+   * with the same cursor + generation (the source resubscribes). */
   const startSidecarStream = (gen: number) => {
     stopSidecarStream();
-    stopSidecarPolling();
     const key = sidecarKey;
     if (!key) return;
-    void openTerminalStream(
+    const scheduleReattach = () => {
+      setTimeout(() => {
+        if (gen === generation && !sidecarExited) startSidecarStream(gen);
+      }, 500);
+    };
+    const handle = openTerminalStream(
       key,
       sidecarSeq,
       (out) => applySidecarOutput(gen, out),
       () => {
         if (gen !== generation) return;
         sidecarStream = null;
-        startSidecarPolling(gen);
+        scheduleReattach();
       },
-    ).then((handle) => {
-      if (handle && gen === generation) {
-        sidecarStream = handle;
-        return;
-      }
-      handle?.close();
-      if (gen === generation) startSidecarPolling(gen);
-    });
+    );
+    if (handle && gen === generation) {
+      sidecarStream = handle;
+      return;
+    }
+    handle?.close();
+    if (gen === generation) scheduleReattach();
   };
   const sendInput = (data: string) => {
     if (sidecarKey) {
@@ -717,6 +719,8 @@ export function TerminalPane(props: {
         ptyMode = true;
         sidecarKey = key;
         sidecarSeq = 0;
+        sidecarSeqState = 0;
+        sidecarExited = false;
         startSidecarStream(gen);
         const queued = bufferedInput;
         bufferedInput = [];
@@ -842,9 +846,10 @@ export function TerminalPane(props: {
     if (sidecarKey) {
       const key = sidecarKey;
       sidecarKey = null;
-      stopSidecarPolling();
       stopSidecarStream();
       sidecarSeq = 0;
+      sidecarSeqState = 0;
+      sidecarExited = false;
       void killTerminal(key);
       killShell();
       return;
@@ -886,7 +891,6 @@ export function TerminalPane(props: {
       resizeTimer = null;
       if (startFallback) clearTimeout(startFallback);
       startFallback = null;
-      stopSidecarPolling();
       stopSidecarStream();
       sidecarKey = null;
       try {

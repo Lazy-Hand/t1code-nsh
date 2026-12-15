@@ -7322,3 +7322,6 @@ _version: 2
 "Ask a side question…":
   en: "Ask a side question…"
   zh: "问个侧问题…"
+"%{count} file(s) omitted from this diff":
+  en: "%{count} file(s) omitted from this diff"
+  zh: "此 diff 省略了 %{count} 个文件"

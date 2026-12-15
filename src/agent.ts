@@ -7,9 +7,11 @@ import { DEFAULT_SNOOZE_PRESETS } from "./persistence";
 import { appDataDir } from "./bots";
 import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
-import { environmentServerReady } from "./server";
+import { environmentFetch, environmentServerReady } from "./server";
+import { rpcCall } from "./rpcClient";
 import { startProviderOnServer, stopProviderOnServer } from "./providerHost";
-import { execViaServer } from "./serverExec";
+import { closeProviderTransport, openProviderTransport, subscribeProviderLines, writeProviderLine } from "./providerHost";
+import { execViaServer, splitShellWords } from "./serverExec";
 import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, McpServerConfig, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
 import type { Thread } from "./data";
 import {
@@ -28,7 +30,7 @@ import {
   writeClaudePreviewMcpConfig,
 } from "./browserSidecar";
 
-// Real OpenCode wiring (Milestone 1 of docs/PLAN.md).
+// Real OpenCode wiring.
 //
 // The original t1-code spawns `opencode serve` and talks HTTP to it
 // (Basic auth `opencode:<password>` from OPENCODE_SERVER_PASSWORD in the
@@ -2031,12 +2033,15 @@ export async function ghRun(
       // The environment server runs the long gh tasks when it is up (the
       // source's server boundary); the app falls back to its own shell.
       if (environmentServerReady()) {
-        const viaServer = await execViaServer({
-          argv: ["/bin/zsh", "-lc", fullArgs],
-          timeoutMs,
-        });
-        if (viaServer && !viaServer.timedOut) {
-          return viaServer.code === 0 ? viaServer.stdout : null;
+        // The server runs argv directly (the source's process runner):
+        // no shell. Strings the tokenizer cannot reproduce exactly fall
+        // back to the direct shell below.
+        const argv = splitShellWords(fullArgs);
+        if (argv && argv.length > 0) {
+          const viaServer = await execViaServer({ argv, timeoutMs });
+          if (viaServer && !viaServer.timedOut) {
+            return viaServer.code === 0 ? viaServer.stdout : null;
+          }
         }
       }
       return await runQuiet("/bin/zsh", ["-lc", fullArgs], timeoutMs);
@@ -2095,7 +2100,7 @@ export async function fetchGhViewerLogin(env: GhEnvInput | null = null): Promise
 }
 
 const GH_PR_SELECTION =
-  "number title state isDraft author{login} labels(first:20){nodes{name color description}} additions deletions createdAt updatedAt url headRefName baseRefName reviewDecision mergeable reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{contexts{nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}";
+  "number title state isDraft author{login} labels(first:20){nodes{name color description}} additions deletions createdAt updatedAt url headRefName baseRefName reviewDecision mergeable reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}";
 const GH_ISSUE_SELECTION =
   "number title state stateReason author{login} labels(first:20){nodes{name color description}} assignees(first:10){nodes{login}} comments{totalCount} createdAt updatedAt url";
 
@@ -2108,6 +2113,22 @@ export async function listPullRequestsPage(
 ): Promise<GhPage<PullRequestListItem>> {
   const remote = await gitRemoteForPath(project.path, env);
   if (!remote) throw new Error("No git remote found for this project.");
+  if (!env && environmentServerReady()) {
+    const viaRpc = await rpcCall("pullRequests.list", {
+      repository: remote.repo,
+      host: remote.host,
+      projectId: project.id,
+      projectTitle: project.title,
+      envId: project.envId ?? "local",
+      state,
+      pageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (viaRpc.ok) {
+      const page = viaRpc.value as GhPage<PullRequestListItem> | null;
+      if (page && Array.isArray(page.items)) return page;
+    }
+  }
   const states =
     state === "all" ? "[OPEN,CLOSED,MERGED]" : state === "merged" ? "[MERGED]" : state === "closed" ? "[CLOSED]" : "[OPEN]";
   const query =
@@ -2150,6 +2171,23 @@ export async function listIssuesPage(
     projectTitle: project.title,
     envId: project.envId ?? "local",
   };
+  if (!env && environmentServerReady()) {
+    const viaRpc = await rpcCall("issues.list", {
+      repository: remote.repo,
+      host: remote.host,
+      projectId: project.id,
+      projectTitle: project.title,
+      envId: project.envId ?? "local",
+      state,
+      search,
+      pageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (viaRpc.ok) {
+      const page = viaRpc.value as GhPage<IssueListItem> | null;
+      if (page && Array.isArray(page.items)) return page;
+    }
+  }
   const slash = remote.repo.indexOf("/");
   const owner = remote.repo.slice(0, slash);
   const name = remote.repo.slice(slash + 1);
@@ -2237,6 +2275,12 @@ export async function fetchPullRequestDetail(
   env: GhEnvInput | null = null,
   cwdPath?: string,
 ): Promise<PullRequestDetail | null> {
+  if (!env && environmentServerReady()) {
+    const viaRpc = await rpcCall("pullRequests.detail", { repository: repo, number });
+    if (viaRpc.ok && viaRpc.value && typeof (viaRpc.value as PullRequestDetail).title === "string") {
+      return viaRpc.value as PullRequestDetail;
+    }
+  }
   try {
     const payload = await ghJsonRun(
       "pr view " + String(number) + " --repo " + shellQuote(repo) +
@@ -2329,14 +2373,58 @@ export async function fetchPullRequestDetail(
   }
 }
 
+export interface PullRequestDiffSlice {
+  patch: string;
+  truncated: boolean;
+  nextCursor: string | null;
+  omittedFileStats?: { path: string; additions: number; deletions: number }[];
+  withheldFilesReadable?: boolean;
+}
+
+/** Typed diff slice via the environment server (source:
+ * PullRequestService.diff); falls back to the direct gh shell path
+ * when no server runs or the slice request fails. */
+export async function fetchPullRequestDiffSlice(
+  repo: string,
+  number: number,
+  env: GhEnvInput | null = null,
+  cwdPath?: string,
+  opts?: { cursor?: string; commit?: string; path?: string },
+): Promise<PullRequestDiffSlice | null> {
+  if (!env && environmentServerReady()) {
+    const response = await environmentFetch("/api/pull-requests/diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        projectId: "",
+        repository: repo,
+        number,
+        ...(opts?.cursor ? { cursor: opts.cursor } : {}),
+        ...(opts?.commit ? { commit: opts.commit } : {}),
+        ...(opts?.path ? { path: opts.path } : {}),
+      }),
+    });
+    if (response?.ok) {
+      try {
+        const data = (await response.json()) as PullRequestDiffSlice;
+        if (data && typeof data.patch === "string") return data;
+      } catch {}
+    }
+  }
+  if (opts?.cursor || opts?.commit || opts?.path) return null;
+  const out = await ghRun("pr diff " + String(number) + " --repo " + shellQuote(repo), env, cwdPath, 60000);
+  if (!out) return null;
+  return { patch: out.slice(0, 400000), truncated: out.length > 400000, nextCursor: null };
+}
+
 export async function fetchPullRequestDiff(
   repo: string,
   number: number,
   env: GhEnvInput | null = null,
   cwdPath?: string,
 ): Promise<string> {
-  const out = await ghRun("pr diff " + String(number) + " --repo " + shellQuote(repo), env, cwdPath, 60000);
-  return out ? out.slice(0, 400000) : "";
+  const slice = await fetchPullRequestDiffSlice(repo, number, env, cwdPath);
+  return slice?.patch ?? "";
 }
 
 export interface IssueDetailComment {
@@ -2364,6 +2452,12 @@ export async function fetchIssueDetail(
   env: GhEnvInput | null = null,
   cwdPath?: string,
 ): Promise<IssueDetail | null> {
+  if (!env && environmentServerReady()) {
+    const viaRpc = await rpcCall("issues.detail", { repository: repo, number });
+    if (viaRpc.ok && viaRpc.value && typeof (viaRpc.value as IssueDetail).title === "string") {
+      return viaRpc.value as IssueDetail;
+    }
+  }
   try {
     const payload = await ghJsonRun(
       "issue view " + String(number) + " --repo " + shellQuote(repo) +
@@ -2410,9 +2504,22 @@ export async function fetchIssueDetail(
   }
 }
 
+/** RPC write attempt: null when no server is running (caller falls
+ * back to its direct gh path); the server's verdict is authoritative
+ * once attempted so a lost response cannot double-post. */
+async function rpcWrite(tag: string, payload: unknown): Promise<boolean | null> {
+  if (!environmentServerReady()) return null;
+  const result = await rpcCall(tag, payload);
+  return result.ok;
+}
+
 export async function postPullRequestComment(
   repo: string, number: number, body: string, env: GhEnvInput | null = null, cwdPath?: string,
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("pullRequests.comment", { repository: repo, number, body, cwd: cwdPath });
+    if (viaRpc !== null) return viaRpc;
+  }
   const out = await ghRun(
     "pr comment " + String(number) + " --repo " + shellQuote(repo) + " --body " + shellQuote(body),
     env, cwdPath, 45000,
@@ -2423,6 +2530,10 @@ export async function postPullRequestComment(
 export async function postIssueComment(
   repo: string, number: number, body: string, env: GhEnvInput | null = null, cwdPath?: string,
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("issues.comment", { repository: repo, number, body, cwd: cwdPath });
+    if (viaRpc !== null) return viaRpc;
+  }
   const out = await ghRun(
     "issue comment " + String(number) + " --repo " + shellQuote(repo) + " --body " + shellQuote(body),
     env, cwdPath, 45000,
@@ -2434,6 +2545,17 @@ export async function reviewPullRequest(
   repo: string, number: number, kind: "approve" | "request-changes", body: string,
   env: GhEnvInput | null = null, cwdPath?: string,
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("pullRequests.submitReview", {
+      repository: repo,
+      number,
+      verdict: kind,
+      body,
+      comments: [],
+      cwd: cwdPath,
+    });
+    if (viaRpc !== null) return viaRpc;
+  }
   const flag = kind === "approve" ? "--approve" : "--request-changes";
   const out = await ghRun(
     "pr review " + String(number) + " --repo " + shellQuote(repo) + " " + flag +
@@ -2463,6 +2585,15 @@ export async function setPullRequestAutoMerge(
   env: GhEnvInput | null = null,
   cwdPath?: string,
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("pullRequests.runAction", {
+      repository: repo,
+      number,
+      action: enabled ? "enable-auto-merge" : "disable-auto-merge",
+      cwd: cwdPath,
+    });
+    if (viaRpc !== null) return viaRpc;
+  }
   const out = await ghRun(
     autoMergeCommand(repo, number, enabled),
     env,
@@ -2481,6 +2612,16 @@ export async function mergePullRequest(
   cwdPath?: string,
   method: "merge" | "squash" | "rebase" = "merge",
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("pullRequests.runAction", {
+      repository: repo,
+      number,
+      action: "merge",
+      mergeMethod: method,
+      cwd: cwdPath,
+    });
+    if (viaRpc !== null) return viaRpc;
+  }
   const flag = method === "squash" ? "--squash" : method === "rebase" ? "--rebase" : "--merge";
   const out = await ghRun(
     "pr merge " + String(number) + " --repo " + shellQuote(repo) + " " + flag,
@@ -2492,6 +2633,15 @@ export async function mergePullRequest(
 export async function setIssueState(
   repo: string, number: number, open: boolean, env: GhEnvInput | null = null, cwdPath?: string,
 ): Promise<boolean> {
+  if (!env) {
+    const viaRpc = await rpcWrite("issues.setState", {
+      repository: repo,
+      number,
+      state: open ? "open" : "closed",
+      cwd: cwdPath,
+    });
+    if (viaRpc !== null) return viaRpc;
+  }
   const out = await ghRun(
     "issue " + (open ? "reopen" : "close") + " " + String(number) + " --repo " + shellQuote(repo),
     env, cwdPath, 45000,
@@ -3434,7 +3584,9 @@ export function summarizeProviderStatus(
 // (PATH + instance env), JSONL commands out, events in. Tool execution
 // is not approval-gated in this transport (deviation recorded in PLAN).
 interface PiSession {
-  child: ReturnType<typeof spawn>;
+  child: ReturnType<typeof spawn> | null;
+  serverKey: string | null;
+  streamHandle: { close(): void } | null;
   pending: Map<
     string,
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
@@ -3465,8 +3617,12 @@ const PI_THINKING_ORDER = [
 let piRpcSeq = 0;
 
 function piSend(session: PiSession, record: JsonRecord): void {
+  if (session.serverKey) {
+    void writeProviderLine(session.serverKey, JSON.stringify(record));
+    return;
+  }
   try {
-    session.child.write(JSON.stringify(record) + "\n");
+    session.child?.write(JSON.stringify(record) + "\n");
   } catch {}
 }
 
@@ -3576,6 +3732,21 @@ function piRequest(
   });
 }
 
+async function resolveAbsoluteBin(bin: string, home: string | null): Promise<string | null> {
+  const candidates: string[] = [];
+  if (bin.includes("/")) {
+    candidates.push(bin.startsWith("~/") && home ? `${home}/${bin.slice(2)}` : bin);
+  } else {
+    candidates.push(...providerBinaryCandidates(bin, home ?? ""));
+  }
+  for (const candidate of candidates) {
+    try {
+      const st = await stat(candidate);
+      if (st.isFile()) return candidate;
+    } catch {}
+  }
+  return null;
+}
 async function ensurePiSession(
   threadKey: string,
   opts: StreamOptions,
@@ -3605,26 +3776,17 @@ async function ensurePiSession(
   const previewEnvPrefix = previewClient
     ? `export T1CODE_BROWSER_URL=${q(previewClient.baseUrl)}; export T1CODE_BROWSER_TOKEN=${q(previewClient.token)}; export T1CODE_BROWSER_THREAD_ID=${q(threadKey)}; `
     : "";
-  const piScript = `${envPrefix}${previewEnvPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}${previewExtensionPath ? ` --extension ${q(previewExtensionPath)}` : ""}`;
-  const child = opts.env
-    ? spawn(SSH_BINARY, sshRemoteCommandArgs(opts.env, piScript, cwdRaw || undefined), {
-        stdin: "pipe",
-        lines: true,
-      })
-    : spawn("/bin/zsh", ["-ilc", piScript], {
-        stdin: "pipe",
-        lines: true,
-        ...(cwd ? { cwd } : {}),
-      });
   const session: PiSession = {
-    child,
+    child: null,
+    serverKey: null,
+    streamHandle: null,
     pending: new Map(),
     listeners: [],
     models: null,
     dead: false,
   };
   piSessions.set(threadKey, session);
-  child.on("stdout", (line: string) => {
+  const handleLine = (line: string) => {
     const ev = parsePiRpcLine(line);
     if (!ev) return;
     if (ev.type === "response" && typeof ev.id === "string") {
@@ -3644,15 +3806,68 @@ async function ensurePiSession(
         fn(ev);
       } catch {}
     }
-  });
-  child.on("exit", (r: { code?: number | null }) => {
+  };
+  const failSession = (err: Error) => {
+    if (session.dead) return;
     session.dead = true;
     piSessions.delete(threadKey);
-    const err = new Error(`pi exited (code ${r.code ?? "?"})`);
+    session.streamHandle?.close();
+    session.streamHandle = null;
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
-  });
-  try {
+  };
+  // Server transport first (local only): the binary must resolve to an
+  // absolute path and launch args must tokenize exactly.
+  if (!opts.env && environmentServerReady()) {
+    const absBin = await resolveAbsoluteBin(bin, home).catch(() => null);
+    const launchTokens = launchArgs ? splitShellWords(launchArgs) : [];
+    if (absBin && launchTokens !== null) {
+      const serverKey = "pi:" + threadKey;
+      const envEntries: [string, string][] = [
+        ...(opts.piEnv ?? [])
+          .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+          .map((e) => [e.name, e.value] as [string, string]),
+        ...(previewClient
+          ? ([
+              ["T1CODE_BROWSER_URL", previewClient.baseUrl],
+              ["T1CODE_BROWSER_TOKEN", previewClient.token],
+              ["T1CODE_BROWSER_THREAD_ID", threadKey],
+            ] as [string, string][])
+          : []),
+      ];
+      const argv = [
+        absBin,
+        "--mode",
+        "rpc",
+        ...launchTokens,
+        ...(previewExtensionPath ? ["--extension", previewExtensionPath] : []),
+      ];
+      if (await openProviderTransport(serverKey, argv, cwd, envEntries)) {
+        session.serverKey = serverKey;
+        session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
+          failSession(new Error("pi exited (code ?)")),
+        );
+      }
+    }
+  }
+  if (!session.serverKey) {
+    const piScript = `${envPrefix}${previewEnvPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}${previewExtensionPath ? ` --extension ${q(previewExtensionPath)}` : ""}`;
+    const child = opts.env
+      ? spawn(SSH_BINARY, sshRemoteCommandArgs(opts.env, piScript, cwdRaw || undefined), {
+          stdin: "pipe",
+          lines: true,
+        })
+      : spawn("/bin/zsh", ["-ilc", piScript], {
+          stdin: "pipe",
+          lines: true,
+          ...(cwd ? { cwd } : {}),
+        });
+    session.child = child;
+    child.on("stdout", handleLine);
+    child.on("exit", (r: { code?: number | null }) => {
+      failSession(new Error(`pi exited (code ${r.code ?? "?"})`));
+    });
+  }  try {
     const data = asRecord(
       await piRequest(session, { type: "get_available_models" }),
     );
@@ -4193,7 +4408,8 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
     const previewContent = previewClient
       ? await previewOpenCodeConfigContent(previewClient)
       : null;
-    const configContent = providerConfigContent(previewContent);
+    const viaServerReady = environmentServerReady();
+    const configContent = viaServerReady ? null : providerConfigContent(previewContent);
     const previewExport = configContent
       ? `export OPENCODE_CONFIG_CONTENT=${q(configContent)}; `
       : "";
@@ -4234,6 +4450,8 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
         key: "opencode",
         argv: ["/bin/zsh", "-c", serveScript],
         readinessMs: 40000,
+        mcpServers: providerMcpServers,
+        previewContent,
       });
       if (viaServer?.baseUrl) {
         serveBaseUrl = viaServer.baseUrl;
@@ -4307,7 +4525,7 @@ export function errorText(e: unknown): string {
 // effect-codex-app-server (protocol.ts NDJSON framing, _generated schema),
 // ClaudeAdapterV2 + Agent SDK spawn args (--permission-prompt-tool=stdio
 // control protocol). Live-verified against agy 1.5.27 / omp 19.4.9 /
-// claude 2.1.337 with throwaway probes (see docs/PLAN.md).
+// claude 2.1.337 with throwaway probes.
 // ---------------------------------------------------------------------------
 
 function expandWorkspaceCwd(workspace?: string): string | undefined {
@@ -4607,7 +4825,9 @@ interface AcpActiveTurn {
 }
 
 interface AcpSession {
-  child: ReturnType<typeof spawn>;
+  child: ReturnType<typeof spawn> | null;
+  serverKey: string | null;
+  streamHandle: { close(): void } | null;
   pending: Map<string | number, AcpPendingRequest>;
   sessionId: string | null;
   dead: boolean;
@@ -4626,8 +4846,12 @@ const acpSessions = new Map<string, AcpSession>();
 let acpRpcSeq = 0;
 
 function acpSend(session: AcpSession, record: JsonRecord): void {
+  if (session.serverKey) {
+    void writeProviderLine(session.serverKey, JSON.stringify(record));
+    return;
+  }
   try {
-    session.child.write(JSON.stringify(record) + "\n");
+    session.child?.write(JSON.stringify(record) + "\n");
   } catch {}
 }
 
@@ -4775,13 +4999,16 @@ async function ensureAcpSession(
     return existing;
   }
   if (existing && !existing.dead) {
+    existing.streamHandle?.close();
+    if (existing.serverKey) void closeProviderTransport(existing.serverKey);
     try {
-      existing.child.kill();
+      existing.child?.kill();
     } catch {}
   }
-  const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace, opts.env);
   const session: AcpSession = {
-    child,
+    child: null,
+    serverKey: null,
+    streamHandle: null,
     pending: new Map(),
     sessionId: null,
     dead: false,
@@ -4796,7 +5023,7 @@ async function ensureAcpSession(
     onUpdate: null,
   };
   acpSessions.set(threadKey, session);
-  child.on("stdout", (line: string) => {
+  const handleLine = (line: string) => {
     let msg: JsonRecord | null = null;
     try {
       msg = asRecord(JSON.parse(line.trim()));
@@ -4835,15 +5062,43 @@ async function ensureAcpSession(
         p.resolve(msg.result);
       }
     }
-  });
-  child.on("exit", (r: { code?: number | null }) => {
+  };
+  const failSession = (err: Error) => {
+    if (session.dead) return;
     session.dead = true;
     if (acpSessions.get(threadKey) === session) acpSessions.delete(threadKey);
-    const err = new Error(`ACP agent exited (code ${r.code ?? "?"})`);
+    session.streamHandle?.close();
+    session.streamHandle = null;
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
-  });
-  const cwd = expandWorkspaceCwd(opts.workspace) ?? "";
+  };
+  if (!opts.env && environmentServerReady()) {
+    const absBin = await resolveAbsoluteBin(spec.bin, safeHomedir()).catch(() => null);
+    const launchTokens = (inst?.launchArgs ?? "").trim()
+      ? splitShellWords((inst?.launchArgs ?? "").trim())
+      : [];
+    if (absBin && launchTokens !== null) {
+      const serverKey = "acp:" + threadKey;
+      const envEntries: [string, string][] = (inst?.env ?? [])
+        .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+        .map((e) => [e.name, e.value] as [string, string]);
+      const serverCwd = expandWorkspaceCwd(opts.workspace);
+      if (await openProviderTransport(serverKey, [absBin, ...spec.args, ...launchTokens], serverCwd, envEntries)) {
+        session.serverKey = serverKey;
+        session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
+          failSession(new Error("ACP agent exited (code ?)")),
+        );
+      }
+    }
+  }
+  if (!session.serverKey) {
+    const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace, opts.env);
+    session.child = child;
+    child.on("stdout", handleLine);
+    child.on("exit", (r: { code?: number | null }) => {
+      failSession(new Error(`ACP agent exited (code ${r.code ?? "?"})`));
+    });
+  }  const cwd = expandWorkspaceCwd(opts.workspace) ?? "";
   const initResult = asRecord(
     await acpRequest(session, "initialize", {
       protocolVersion: 2,
@@ -5101,8 +5356,10 @@ export async function acpAuthenticateOnce(opts: {
   } finally {
     const s = acpSessions.get(threadKey);
     if (s) {
+      s.streamHandle?.close();
+      if (s.serverKey) void closeProviderTransport(s.serverKey);
       try {
-        s.child.kill();
+        s.child?.kill();
       } catch {}
       acpSessions.delete(threadKey);
     }
@@ -5232,7 +5489,9 @@ export const CODEX_STATIC_MODELS = [
 ];
 
 interface CodexSession {
-  child: ReturnType<typeof spawn>;
+  child: ReturnType<typeof spawn> | null;
+  serverKey: string | null;
+  streamHandle: { close(): void } | null;
   pending: Map<string | number, AcpPendingRequest>;
   threadId: string | null;
   activeTurnId: string | null;
@@ -5246,8 +5505,12 @@ const codexSessions = new Map<string, CodexSession>();
 let codexRpcSeq = 0;
 
 function codexSend(session: CodexSession, record: JsonRecord): void {
+  if (session.serverKey) {
+    void writeProviderLine(session.serverKey, JSON.stringify(record));
+    return;
+  }
   try {
-    session.child.write(JSON.stringify(record) + "\n");
+    session.child?.write(JSON.stringify(record) + "\n");
   } catch {}
 }
 
@@ -5428,13 +5691,16 @@ async function ensureCodexSession(
     return existing;
   }
   if (existing && !existing.dead) {
+    existing.streamHandle?.close();
+    if (existing.serverKey) void closeProviderTransport(existing.serverKey);
     try {
-      existing.child.kill();
+      existing.child?.kill();
     } catch {}
   }
-  const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace, opts.env);
   const session: CodexSession = {
-    child,
+    child: null,
+    serverKey: null,
+    streamHandle: null,
     pending: new Map(),
     threadId: null,
     activeTurnId: null,
@@ -5444,7 +5710,7 @@ async function ensureCodexSession(
     onNotification: null,
   };
   codexSessions.set(threadKey, session);
-  child.on("stdout", (line: string) => {
+  const handleLine = (line: string) => {
     let msg: JsonRecord | null = null;
     try {
       msg = asRecord(JSON.parse(line.trim()));
@@ -5480,15 +5746,43 @@ async function ensureCodexSession(
         p.resolve(msg.result);
       }
     }
-  });
-  child.on("exit", (r: { code?: number | null }) => {
+  };
+  const failSession = (err: Error) => {
+    if (session.dead) return;
     session.dead = true;
     if (codexSessions.get(threadKey) === session) codexSessions.delete(threadKey);
-    const err = new Error(`codex app-server exited (code ${r.code ?? "?"})`);
+    session.streamHandle?.close();
+    session.streamHandle = null;
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
-  });
-  await codexRequest(
+  };
+  if (!opts.env && environmentServerReady()) {
+    const absBin = await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
+    const launchTokens = (inst?.launchArgs ?? "").trim()
+      ? splitShellWords((inst?.launchArgs ?? "").trim())
+      : [];
+    if (absBin && launchTokens !== null) {
+      const serverKey = "codex:" + threadKey;
+      const envEntries: [string, string][] = (inst?.env ?? [])
+        .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+        .map((e) => [e.name, e.value] as [string, string]);
+      const cwd = expandWorkspaceCwd(opts.workspace);
+      if (await openProviderTransport(serverKey, [absBin, "app-server", ...launchTokens], cwd, envEntries)) {
+        session.serverKey = serverKey;
+        session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
+          failSession(new Error("codex app-server exited (code ?)")),
+        );
+      }
+    }
+  }
+  if (!session.serverKey) {
+    const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace, opts.env);
+    session.child = child;
+    child.on("stdout", handleLine);
+    child.on("exit", (r: { code?: number | null }) => {
+      failSession(new Error(`codex app-server exited (code ${r.code ?? "?"})`));
+    });
+  }  await codexRequest(
     session,
     "initialize",
     {
@@ -5603,6 +5897,7 @@ async function codexPromptStreaming(
   const segments = new Map<string, string>();
   let thought = "";
   const joinedText = () => [...segments.values()].join("\n");
+  const tierOption = opts.model?.options?.serviceTier;
   session.activeTurn = { handlers, mode, threadKey };
   const result = await new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -5700,6 +5995,9 @@ async function codexPromptStreaming(
       sandboxPolicy: policy.sandboxPolicy,
       ...(model && model !== "default" ? { model } : {}),
       ...(effort && effort !== "default" ? { effort } : {}),
+      ...(typeof tierOption === "string" && tierOption !== "default"
+        ? { serviceTier: tierOption }
+        : {}),
     }, timeoutMs).then((res) => { const t = asRecord(asRecord(res)?.turn); if (typeof t?.id === "string") session.activeTurnId = t.id; }).catch((e) => {
       // turn/completed may still land; only fail if nothing streamed.
       if (!settled) finish(e instanceof Error ? e : new Error(String(e)));
@@ -5721,6 +6019,7 @@ function stopCodexSession(threadKey: string): boolean {
 }
 
 /** Best-effort live Codex catalog via a short-lived app-server model/list. */
+let codexCatalogSeq = 0;
 let codexCatalogCache: { id: string; label: string; efforts?: string[] }[] | null = null;
 async function fetchCodexModels(
   inst: ProviderInstanceOptions | null,
@@ -5728,18 +6027,24 @@ async function fetchCodexModels(
 ): Promise<{ id: string; label: string; efforts?: string[] }[]> {
   if (codexCatalogCache) return codexCatalogCache;
   const bin = (inst?.executable ?? "").trim() || "codex";
-  const child = spawnStdioShell(bin, ["app-server"], inst, workspace);
   const pending = new Map<string, AcpPendingRequest>();
+  let child: ReturnType<typeof spawn> | null = null;
+  let serverKey: string | null = null;
+  let streamHandle: { close(): void } | null = null;
+  const failAll = (err: Error) => {
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+  };
   const send = (rec: JsonRecord) => {
+    if (serverKey) {
+      void writeProviderLine(serverKey, JSON.stringify(rec));
+      return;
+    }
     try {
-      child.write(JSON.stringify(rec) + "\n");
+      child?.write(JSON.stringify(rec) + "\n");
     } catch {}
   };
-  child.on("exit", () => {
-    for (const p of pending.values()) p.reject(new Error("codex app-server exited"));
-    pending.clear();
-  });
-  child.on("stdout", (line: string) => {
+  const handleLine = (line: string) => {
     let msg: JsonRecord | null = null;
     try {
       msg = asRecord(JSON.parse(line.trim()));
@@ -5752,8 +6057,30 @@ async function fetchCodexModels(
     pending.delete(msg.id);
     if (msg.error) p.reject(new Error("codex model/list failed"));
     else p.resolve(msg.result);
-  });
-  const req = (id: string, method: string, params: JsonRecord) =>
+  };
+  if (environmentServerReady()) {
+    const absBin = await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
+    const launchTokens = (inst?.launchArgs ?? "").trim()
+      ? splitShellWords((inst?.launchArgs ?? "").trim())
+      : [];
+    if (absBin && launchTokens !== null) {
+      const key = "codex-catalog:" + String(++codexCatalogSeq);
+      const envEntries: [string, string][] = (inst?.env ?? [])
+        .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+        .map((e) => [e.name, e.value] as [string, string]);
+      if (await openProviderTransport(key, [absBin, "app-server", ...launchTokens], expandWorkspaceCwd(workspace), envEntries)) {
+        serverKey = key;
+        streamHandle = subscribeProviderLines(key, 0, handleLine, () =>
+          failAll(new Error("codex app-server exited")),
+        );
+      }
+    }
+  }
+  if (!serverKey) {
+    child = spawnStdioShell(bin, ["app-server"], inst, workspace);
+    child.on("exit", () => failAll(new Error("codex app-server exited")));
+    child.on("stdout", handleLine);
+  }  const req = (id: string, method: string, params: JsonRecord) =>
     new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`codex ${method} timed out`)), 20000);
       pending.set(id, {
@@ -5781,8 +6108,10 @@ async function fetchCodexModels(
   } catch {
     return [];
   } finally {
+    streamHandle?.close();
+    if (serverKey) void closeProviderTransport(serverKey);
     try {
-      child.kill();
+      child?.kill();
     } catch {}
   }
 }
@@ -5792,7 +6121,7 @@ async function fetchCodexModels(
 // --verbose --include-partial-messages --permission-prompt-tool=stdio` child
 // per thread (Agent SDK spawn shape). Approvals arrive as control_request
 // can_use_tool and are answered with control_response. Verified live
-// against claude 2.1.337 (stdio probe; see docs/PLAN.md).
+// against claude 2.1.337 (stdio probe).
 
 export function claudePermissionModeFor(mode: PermissionMode): string {
   // Simplified from ClaudeAdapterV2 permissionModeForClaudeRuntimePolicy:
@@ -5833,7 +6162,9 @@ export function claudeControlResponse(
 }
 
 interface ClaudeSession {
-  child: ReturnType<typeof spawn>;
+  child: ReturnType<typeof spawn> | null;
+  serverKey: string | null;
+  streamHandle: { close(): void } | null;
   sessionId: string | null;
   dead: boolean;
   spawnKey: string;
@@ -5846,8 +6177,12 @@ const claudeThreadSessions = new Map<string, string>();
 let claudeCtrlSeq = 0;
 
 function claudeSend(session: ClaudeSession, record: JsonRecord): void {
+  if (session.serverKey) {
+    void writeProviderLine(session.serverKey, JSON.stringify(record));
+    return;
+  }
   try {
-    session.child.write(JSON.stringify(record) + "\n");
+    session.child?.write(JSON.stringify(record) + "\n");
   } catch {}
 }
 
@@ -5876,8 +6211,10 @@ async function ensureClaudeSession(
   const existing = claudeSessions.get(threadKey);
   if (existing && !existing.dead && existing.spawnKey === spawnKey) return existing;
   if (existing && !existing.dead) {
+    existing.streamHandle?.close();
+    if (existing.serverKey) void closeProviderTransport(existing.serverKey);
     try {
-      existing.child.kill();
+      existing.child?.kill();
     } catch {}
   }
   const args = [
@@ -5896,9 +6233,10 @@ async function ensureClaudeSession(
     ...(previewMcpConfigPath ? ["--mcp-config", previewMcpConfigPath] : []),
     ...(mode === "full" ? ["--allow-dangerously-skip-permissions"] : []),
   ];
-  const child = spawnStdioShell(bin, args, inst, opts.workspace, opts.env);
   const session: ClaudeSession = {
-    child,
+    child: null,
+    serverKey: null,
+    streamHandle: null,
     sessionId: resumeId,
     dead: false,
     spawnKey,
@@ -5906,7 +6244,7 @@ async function ensureClaudeSession(
     onEvent: null,
   };
   claudeSessions.set(threadKey, session);
-  child.on("stdout", (line: string) => {
+  const handleLine = (line: string) => {
     let ev: JsonRecord | null = null;
     try {
       ev = asRecord(JSON.parse(line.trim()));
@@ -5927,16 +6265,46 @@ async function ensureClaudeSession(
         session.onEvent(ev);
       } catch {}
     }
-  });
-  child.on("exit", (r: { code?: number | null }) => {
+  };
+  const failSession = (code: number | null) => {
+    if (session.dead) return;
     session.dead = true;
     if (claudeSessions.get(threadKey) === session) claudeSessions.delete(threadKey);
+    session.streamHandle?.close();
+    session.streamHandle = null;
     if (session.onEvent) {
       try {
-        session.onEvent({ type: "__exit", code: r.code ?? null });
+        session.onEvent({ type: "__exit", code });
       } catch {}
     }
-  });
+  };
+  if (!opts.env && environmentServerReady()) {
+    const absBin = await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
+    const launchTokens = (inst?.launchArgs ?? "").trim()
+      ? splitShellWords((inst?.launchArgs ?? "").trim())
+      : [];
+    if (absBin && launchTokens !== null) {
+      const serverKey = "claude:" + threadKey;
+      const envEntries: [string, string][] = (inst?.env ?? [])
+        .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+        .map((e) => [e.name, e.value] as [string, string]);
+      const cwd = expandWorkspaceCwd(opts.workspace);
+      if (await openProviderTransport(serverKey, [absBin, ...args, ...launchTokens], cwd, envEntries)) {
+        session.serverKey = serverKey;
+        session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
+          failSession(null),
+        );
+      }
+    }
+  }
+  if (!session.serverKey) {
+    const child = spawnStdioShell(bin, args, inst, opts.workspace, opts.env);
+    session.child = child;
+    child.on("stdout", handleLine);
+    child.on("exit", (r: { code?: number | null }) => {
+      failSession(r.code ?? null);
+    });
+  }
   return session;
 }
 
@@ -6081,7 +6449,9 @@ async function claudePromptStreaming(
         }
         if (Date.now() - stopSentAt > 8000) {
           try {
-            session.child.kill();
+            session.streamHandle?.close();
+            if (session.serverKey) void closeProviderTransport(session.serverKey);
+            session.child?.kill();
           } catch {}
           session.dead = true;
           finish(null, joinedText());
@@ -6221,8 +6591,8 @@ function stopClaudeSession(threadKey: string): boolean {
 // Ports: GitActionsControl.logic resolveQuickAction/getMenuActionDisabledReason
 // (subset), serverRuntimeStartup.autoPullProjects semantics, and
 // TextGenerationPresets instruction strings (verbatim). PR creation goes
-// through the gh CLI (original uses per-host server drivers; deviation
-// recorded in docs/PLAN.md).
+// through the gh CLI (original uses per-host server drivers; NSH
+// keeps the single local gh path).
 
 export type GitActionId =
   | "commit"
@@ -6568,6 +6938,20 @@ export async function createGhPr(
 ): Promise<string> {
   const cwd = expandWorkspaceCwd(cwdRaw);
   if (!cwd) throw new Error("No project directory");
+  if (environmentServerReady()) {
+    const viaRpc = await rpcCall("pullRequests.create", { cwd, title, body });
+    if (viaRpc.ok) {
+      const url = (viaRpc.value as { url?: unknown } | null)?.url;
+      if (typeof url === "string" && url) return url;
+    } else if (viaRpc.error?.startsWith("{")) {
+      let detail = "gh pr create failed";
+      try {
+        const parsed = JSON.parse(viaRpc.error) as { detail?: unknown };
+        if (typeof parsed.detail === "string" && parsed.detail) detail = parsed.detail;
+      } catch {}
+      throw new Error(detail);
+    }
+  }
   const bodyPath = `${isolatedDataDir()}/pr-body.md`;
   try {
     await writeFile(bodyPath, body);
@@ -6674,13 +7058,33 @@ export function disposeStdioThread(threadKey: string): void {
       child?.kill();
     } catch {}
   };
-  kill(piSessions.get(threadKey)?.child);
+  const piSession = piSessions.get(threadKey);
+  if (piSession?.serverKey) {
+    piSession.streamHandle?.close();
+    void closeProviderTransport(piSession.serverKey);
+  }
+  kill(piSession?.child ?? undefined);
   piSessions.delete(threadKey);
-  kill(acpSessions.get(threadKey)?.child);
+  const acpSession = acpSessions.get(threadKey);
+  if (acpSession?.serverKey) {
+    acpSession.streamHandle?.close();
+    void closeProviderTransport(acpSession.serverKey);
+  }
+  kill(acpSession?.child ?? undefined);
   acpSessions.delete(threadKey);
-  kill(codexSessions.get(threadKey)?.child);
+  const codexSession = codexSessions.get(threadKey);
+  if (codexSession?.serverKey) {
+    codexSession.streamHandle?.close();
+    void closeProviderTransport(codexSession.serverKey);
+  }
+  kill(codexSession?.child ?? undefined);
   codexSessions.delete(threadKey);
-  kill(claudeSessions.get(threadKey)?.child);
+  const claudeSession = claudeSessions.get(threadKey);
+  if (claudeSession?.serverKey) {
+    claudeSession.streamHandle?.close();
+    void closeProviderTransport(claudeSession.serverKey);
+  }
+  kill(claudeSession?.child ?? undefined);
   claudeSessions.delete(threadKey);
   claudeThreadSessions.delete(threadKey);
 }

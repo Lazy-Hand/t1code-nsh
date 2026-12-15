@@ -7180,6 +7180,41 @@ test("usage aggregation prices buckets and formats like the original", async () 
   const overrides = U.parsePriceOverrides(JSON.stringify({ m1: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } }));
   expect(overrides.m1).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
   expect(U.parsePriceOverrides("garbage")).toEqual({});
+  // Server-priced buckets (environment server with rates supplied) keep
+  // their components and stay "known" even with an empty local table.
+  const pricedScan = {
+    startMs: 0,
+    nowMs: 86400000,
+    hourly: true,
+    providers: {
+      opencode: {
+        sessions: 1,
+        buckets: [
+          {
+            bucketMs: 3600000,
+            model: "gpt-x",
+            input: 1000,
+            cachedInput: 100000,
+            cacheWrite: 0,
+            output: 500,
+            records: 5,
+            costInput: 0.003,
+            costCacheRead: 0.03,
+            costCacheWrite: 0,
+            costOutput: 0.0075,
+            costUsd: 0.0405,
+            cacheSavingsUsd: 0.27,
+          },
+        ],
+      },
+    },
+  } as never;
+  const pricedAgg = U.aggregateUsage(pricedScan, {}, {}, new Set());
+  const pricedTotal = pricedAgg.providers[0];
+  expect(Math.abs((pricedTotal?.costUsd ?? -1) - 0.0405) < 1e-9).toBe(true);
+  expect(Math.abs((pricedTotal?.cacheSavingsUsd ?? -1) - 0.27) < 1e-9).toBe(true);
+  expect(pricedTotal?.costKnown).toBe(true);
+  expect(pricedAgg.unpricedShare).toBe(0);
 });
 
 test("usage merge: environment scans concatenate buckets and sum sessions", async () => {
@@ -8954,22 +8989,39 @@ test("terminal output: zsh PROMPT_SP end-of-line marks are stripped", async () =
   expect(T.stripPromptEolMark(mark + "no erase")).toBe("no erase");
 });
 
-test("environment server: runtime file, URLs and RPC helpers", async () => {
+test("environment server: runtime file, URLs and socket helpers", async () => {
   const S = await import("./src/server");
   const runtime = {
+    version: 1,
     pid: 7,
+    ownerId: "o-1",
+    host: "mbp",
+    port: 45678,
+    token: "0123456789abcdef0123456789abcdef",
+    serverVersion: "0.1.0",
+    protocol: 1,
+    started_at_ms: 1700,
+    startedAt: "2026-12-15T00:00:00.000Z",
+    origin: "http://127.0.0.1:45678",
+  };
+  expect(S.parseRuntimeInfo(JSON.stringify(runtime))).toEqual({
+    schemaVersion: 1,
+    pid: 7,
+    ownerId: "o-1",
+    host: "mbp",
     port: 45678,
     token: "0123456789abcdef0123456789abcdef",
     version: "0.1.0",
     protocol: 1,
     started_at_ms: 1700,
-  };
-  expect(S.parseRuntimeInfo(JSON.stringify(runtime))).toEqual(runtime);
+    startedAt: "2026-12-15T00:00:00.000Z",
+    origin: "http://127.0.0.1:45678",
+  });
   expect(S.parseRuntimeInfo(null)).toBe(null);
   expect(S.parseRuntimeInfo("junk")).toBe(null);
   expect(S.parseRuntimeInfo(JSON.stringify({ ...runtime, port: 0 }))).toBe(null);
   expect(S.parseRuntimeInfo(JSON.stringify({ ...runtime, token: "short" }))).toBe(null);
-  expect(S.serverRuntimePath("/d")).toBe("/d/run/server.json");
+  expect(S.serverRuntimePath("/d")).toBe("/d/run/server-runtime.json");
   expect(S.serverBinaryPath("/d")).toBe("/d/server/t1code-nsh-server");
   const candidates = S.serverBinaryCandidates("/h", "/d");
   expect(candidates[0]).toBe("/d/server/t1code-nsh-server");
@@ -8980,12 +9032,13 @@ test("environment server: runtime file, URLs and RPC helpers", async () => {
   ).toBe(true);
   expect(S.serverUrl(45678, "/api/health")).toBe("http://127.0.0.1:45678/api/health");
   expect(S.authHeader("t")).toEqual({ Authorization: "Bearer t" });
-  expect(JSON.parse(S.rpcBody("echo", { a: 1 }))).toEqual({
-    method: "echo",
-    params: { a: 1 },
-  });
-  expect(JSON.parse(S.rpcBody("x"))).toEqual({ method: "x", params: null });
+  expect(S.serverSocketUrl(45678, "/api/terminal/stream")).toBe(
+    "ws://127.0.0.1:45678/api/terminal/stream",
+  );
   expect(S.SERVER_PROTOCOL).toBe(1);
+  expect(S.desktopReadinessProof("secret-token", "test-challenge")).toBe(
+    "1b52563145df816e714148f23cde9e320335382b18baffa06adf1b5ce814b8a6",
+  );
 });
 
 test("environment server provider: MCP config and request shapes", async () => {
@@ -9122,67 +9175,125 @@ test("environment server exec: request body and result parsing", async () => {
   ).toEqual({ code: null, stdout: "", stderr: "", timedOut: true });
   expect(E.parseExecResult({ ok: false, error: "unauthorized" })).toBeNull();
   expect(E.parseExecResult(null)).toBeNull();
+  expect(E.splitShellWords("gh api user --jq .login")).toEqual([
+    "gh",
+    "api",
+    "user",
+    "--jq",
+    ".login",
+  ]);
+  expect(E.splitShellWords("pr diff 12 --repo 'o/r'")).toEqual([
+    "pr",
+    "diff",
+    "12",
+    "--repo",
+    "o/r",
+  ]);
+  expect(E.splitShellWords("git -C '/tmp/my repo' remote get-url origin")).toEqual([
+    "git",
+    "-C",
+    "/tmp/my repo",
+    "remote",
+    "get-url",
+    "origin",
+  ]);
+  expect(E.splitShellWords("gh api graphql -f query='a\"b'")).toEqual([
+    "gh",
+    "api",
+    "graphql",
+    "-f",
+    "query=a\"b",
+  ]);
+  expect(E.splitShellWords("git -C 'o'\\''neil' remote")).toEqual([
+    "git",
+    "-C",
+    "o'neil",
+    "remote",
+  ]);
+  expect(E.splitShellWords("gh pr list | head -5")).toBeNull();
+  expect(E.splitShellWords("echo 'unterminated")).toBeNull();
+  expect(E.splitShellWords("")).toBeNull();
 });
 
 test("environment server terminal: request shapes and output parsing", async () => {
   const T = await import("./src/serverTerminal");
   const S = await import("./src/server");
   expect(S.environmentServerReady()).toBe(false);
-  expect(
-    JSON.parse(
-      T.terminalCreateBody({ key: "drawer:t1:term-1", cols: 80, rows: 24 }),
-    ),
-  ).toEqual({ key: "drawer:t1:term-1", argv: [], cols: 80, rows: 24 });
-  expect(
-    JSON.parse(
-      T.terminalCreateBody({
-        key: "k",
-        argv: ["/bin/zsh", "-i"],
-        cwd: "/tmp",
-        cols: 100,
-        rows: 30,
-      }),
-    ),
-  ).toEqual({ key: "k", argv: ["/bin/zsh", "-i"], cwd: "/tmp", cols: 100, rows: 30 });
-  expect(JSON.parse(T.terminalInputBody("k", "ls\n"))).toEqual({ key: "k", data: "ls\n" });
-  expect(JSON.parse(T.terminalResizeBody("k", 120, 40))).toEqual({
-    key: "k",
-    cols: 120,
-    rows: 40,
+  // Session-key id mapping (drawer keys name thread + terminal).
+  expect(T.idsForKey("drawer:t1:term-1")).toEqual({ threadId: "t1", terminalId: "term-1" });
+  expect(T.idsForKey("panel:/tmp|local")).toEqual({
+    threadId: "panel:/tmp|local",
+    terminalId: "panel:/tmp|local",
   });
-  expect(JSON.parse(T.terminalKillBody("k"))).toEqual({ key: "k" });
-  expect(T.terminalOutputPath("drawer:t1:term-1", 42)).toBe(
-    "/api/terminal/output?key=drawer%3At1%3Aterm-1&after=42",
-  );
-  expect(T.terminalOutputPath("k", -3)).toBe("/api/terminal/output?key=k&after=0");
+  // Typed RPC stream events (contracts TerminalAttachStreamEvent).
   expect(
-    T.parseTerminalOutput({
-      ok: true,
-      result: { seq: 7, data: "hi", exited: true, exitCode: 0 },
+    T.parseTerminalStreamEvent({
+      type: "snapshot",
+      snapshot: {
+        sequence: 5,
+        history: "ls\r\n",
+        exitCode: null,
+        historySequenceState: 3,
+        sessionGeneration: "2",
+      },
     }),
-  ).toEqual({ seq: 7, data: "hi", exited: true, exitCode: 0 });
-  expect(T.parseTerminalOutput({ ok: true, result: { seq: 1, data: "x" } })).toEqual({
-    seq: 1,
-    data: "x",
+  ).toEqual({
+    seq: 5,
+    data: "ls\r\n",
     exited: false,
     exitCode: null,
+    snapshot: true,
+    historySequenceState: 3,
+    generation: "2",
   });
-  expect(T.parseTerminalOutput({ ok: false })).toBe(null);
-  expect(T.parseTerminalOutput(null)).toBe(null);
-  expect(T.parseTerminalOutput({ ok: true, result: { seq: "1", data: "x" } })).toBe(null);
-  // The stream shares the cursor with polling; its frames carry no envelope.
-  expect(T.terminalStreamPath("drawer:t1:term-1", 42)).toBe(
-    "/api/terminal/stream?key=drawer%3At1%3Aterm-1&after=42",
-  );
-  expect(T.terminalStreamPath("k", -3)).toBe("/api/terminal/stream?key=k&after=0");
   expect(
-    T.parseTerminalStreamFrame(
-      JSON.stringify({ seq: 9, data: "ls", exited: false, exitCode: null }),
-    ),
-  ).toEqual({ seq: 9, data: "ls", exited: false, exitCode: null });
-  expect(T.parseTerminalStreamFrame(JSON.stringify({ seq: 1 }))).toBe(null);
-  expect(T.parseTerminalStreamFrame("not json")).toBe(null);
-  expect(T.parseTerminalStreamFrame("")).toBe(null);
+    T.parseTerminalStreamEvent({
+      type: "output",
+      threadId: "t1",
+      terminalId: "term-1",
+      sequence: 9,
+      data: "hi",
+    }),
+  ).toEqual({ seq: 9, data: "hi", exited: false, exitCode: null });
+  expect(
+    T.parseTerminalStreamEvent({
+      type: "exited",
+      threadId: "t1",
+      terminalId: "term-1",
+      exitCode: 3,
+    }),
+  ).toEqual({ seq: 0, data: "", exited: true, exitCode: 3 });
+  expect(
+    T.parseTerminalStreamEvent({ type: "closed", threadId: "t1", terminalId: "term-1" }),
+  ).toEqual({ seq: 0, data: "", exited: false, exitCode: null, closed: true });
+  expect(
+    T.parseTerminalStreamEvent({
+      type: "cleared",
+      threadId: "t1",
+      terminalId: "term-1",
+      sequence: 4,
+    }),
+  ).toEqual({ seq: 4, data: "", exited: false, exitCode: null, cleared: true });
+  expect(
+    T.parseTerminalStreamEvent({ type: "activity", threadId: "t1", terminalId: "term-1" }),
+  ).toBeNull();
+  expect(T.parseTerminalStreamEvent(null)).toBeNull();
+  // Snapshot continuation skipping (contracts terminal.test vectors).
+  const clippedState = T.terminalSequenceStateAfter(0, "\u001b[3");
+  expect(clippedState).toBe(3);
+  expect(T.skipTerminalSnapshotContinuation(clippedState, "\r\n1mREADY")).toEqual({
+    state: 0,
+    data: "\r\nREADY",
+  });
+  expect(T.skipTerminalSnapshotContinuation(clippedState, "\r\n1\u001b[mREADY")).toEqual({
+    state: 0,
+    data: "\r\n\u001b[mREADY",
+  });
+  expect(T.chunkTerminalWrite("y".repeat(65536 * 2 + 5)).map((c) => c.length)).toEqual([
+    65536, 65536, 5,
+  ]);
+  // No server headless: open resolves null so the pane uses the broker.
+  expect(await T.createTerminalSession({ key: "drawer:t1:term-1", cols: 80, rows: 24 })).toBeNull();
   expect(S.serverSocketUrl(14096, "/api/terminal/stream?key=k&after=0")).toBe(
     "ws://127.0.0.1:14096/api/terminal/stream?key=k&after=0",
   );

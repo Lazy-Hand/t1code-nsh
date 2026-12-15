@@ -4,6 +4,7 @@
  * the app still speaks its HTTP protocol.
  */
 import { environmentFetch } from "./server";
+import { rpcCall, rpcStream } from "./rpcClient";
 
 export interface ProviderStartInfo {
   key: string;
@@ -18,6 +19,10 @@ export interface StartProviderInput {
   cwd?: string | null;
   env?: [string, string][];
   readinessMs?: number;
+  /** NSH MCP settings; the server builds OPENCODE_CONFIG_CONTENT from them. */
+  mcpServers?: Record<string, unknown>;
+  /** Browser preview config JSON merged under the preview client's own MCP entries. */
+  previewContent?: string | null;
 }
 
 /** Pure: the start endpoint body. */
@@ -28,6 +33,8 @@ export function providerStartBody(input: StartProviderInput): string {
     ...(input.cwd ? { cwd: input.cwd } : {}),
     env: input.env ?? [],
     readinessMs: input.readinessMs ?? 40000,
+    ...(input.mcpServers !== undefined ? { mcpServers: input.mcpServers } : {}),
+    ...(input.previewContent !== undefined ? { previewContent: input.previewContent } : {}),
   });
 }
 
@@ -89,4 +96,56 @@ export async function stopProviderOnServer(key: string): Promise<boolean> {
     body: providerStopBody(key),
   });
   return Boolean(response && response.ok);
+}
+
+/** Stdio driver transports over RPC: the server spawns and supervises
+ * the process; the client keeps the wire protocol. */
+export async function openProviderTransport(
+  key: string,
+  argv: string[],
+  cwd?: string,
+  env?: [string, string][],
+): Promise<boolean> {
+  const result = await rpcCall("provider.open", {
+    key,
+    argv,
+    ...(cwd ? { cwd } : {}),
+    ...(env?.length ? { env } : {}),
+  });
+  return result.ok;
+}
+
+export async function writeProviderLine(key: string, line: string): Promise<boolean> {
+  const result = await rpcCall("provider.write", { key, line });
+  return result.ok;
+}
+
+export function subscribeProviderLines(
+  key: string,
+  after: number,
+  onLine: (line: string) => void,
+  onDone?: () => void,
+): { close(): void } | null {
+  return rpcStream(
+    "provider.lines",
+    { key, afterSequence: after },
+    (value) => {
+      if (typeof value === "object" && value !== null) {
+        const line = (value as { line?: unknown }).line;
+        if (typeof line === "string") onLine(line);
+      }
+    },
+    onDone,
+  );
+}
+
+export async function closeProviderTransport(key: string): Promise<boolean> {
+  const result = await rpcCall("provider.close", { key });
+  return result.ok;
+}
+
+export async function providerTransportStatus(key: string): Promise<boolean> {
+  const result = await rpcCall("provider.status", { key });
+  if (!result.ok) return false;
+  return (result.value as { running?: unknown } | null)?.running === true;
 }

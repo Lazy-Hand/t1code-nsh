@@ -1950,7 +1950,7 @@ function App() {
     { when: "always" },
   );
   // Remaining default keybindings (original DEFAULT_KEYBINDINGS subset
-  // wired to existing NSH surfaces; see docs/PLAN.md M30 for the rest).
+  // wired to existing NSH surfaces).
   const cycleThreadByKey = (delta: number) => {
     const list = threads().filter((t) => !t.archived);
     if (!list.length) return;
@@ -4627,7 +4627,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
    * InCurrentProject): a one-project sidebar scope, or at most one open
    * project, creates directly; otherwise the project picker opens first.
    * The folder-sidebar/shift-click picker forcing is not ported (NSH press
-   * events carry no shift state) — see PLAN.md.
+   * events carry no shift state).
    */
   const requestNewThread = (scopeProjectId?: string) => {
     if (scopeProjectId) {

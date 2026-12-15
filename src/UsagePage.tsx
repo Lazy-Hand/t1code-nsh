@@ -489,28 +489,41 @@ export function UsagePage(props: {
     loading.set(true);
     loadError.set("");
     try {
-      const [nextEnvScans, nextRates, nextOverrides] = await Promise.all([
-        scanUsageEnvironments(prefs().windowDays, props.environments ?? []),
+      const nextOverrides = await loadPriceOverrides();
+      const [memoryScans, nextRates] = await Promise.all([
+        scanUsageEnvironments(prefs().windowDays, props.environments ?? [], nextOverrides, {
+          fromMemory: true,
+        }),
         loadLiteLlmRates(forceRates),
-        loadPriceOverrides(),
       ]);
-      envScans.set(nextEnvScans);
-      scan.set(mergeRawUsageScans(nextEnvScans.map((entry) => entry.scan)));
-      rates.set(nextRates);
-      overrides.set(nextOverrides);
-      if (!nextEnvScans.some((entry) => entry.id === selectedEnv())) {
-        selectedEnv.set("all");
-      }
-      const local = nextEnvScans.find((entry) => entry.id === "local");
-      const missing = nextEnvScans.filter((entry) => entry.scan === null).length;
-      if (!local || local.scan === null) {
-        loadError.set(t("Could not read local usage history."));
-      } else if (missing > 0) {
-        loadError.set(
-          t("Could not read usage on %{count} environment(s).", {
-            count: String(missing),
-          }),
+      const applyScans = (scans: UsageEnvironmentScan[]) => {
+        envScans.set(scans);
+        scan.set(mergeRawUsageScans(scans.map((entry) => entry.scan)));
+        rates.set(nextRates);
+        overrides.set(nextOverrides);
+        if (!scans.some((entry) => entry.id === selectedEnv())) {
+          selectedEnv.set("all");
+        }
+        const local = scans.find((entry) => entry.id === "local");
+        const missing = scans.filter((entry) => entry.scan === null).length;
+        if (!local || local.scan === null) {
+          loadError.set(t("Could not read local usage history."));
+        } else if (missing > 0) {
+          loadError.set(
+            t("Could not read usage on %{count} environment(s).", {
+              count: String(missing),
+            }),
+          );
+        }
+      };
+      applyScans(memoryScans);
+      if (memoryScans.find((entry) => entry.id === "local")?.scan?.refreshing) {
+        const freshScans = await scanUsageEnvironments(
+          prefs().windowDays,
+          props.environments ?? [],
+          nextOverrides,
         );
+        applyScans(freshScans);
       }
     } catch {
       loadError.set(t("Could not read local usage history."));

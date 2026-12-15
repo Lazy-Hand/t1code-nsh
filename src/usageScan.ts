@@ -32,6 +32,14 @@ export interface RawUsageBucket {
   cacheWrite: number;
   output: number;
   records?: number;
+  // Server-priced components (the environment server prices when rates
+  // are supplied); absent on broker/remote scans, which price here.
+  costUsd?: number;
+  costInput?: number;
+  costCacheRead?: number;
+  costCacheWrite?: number;
+  costOutput?: number;
+  cacheSavingsUsd?: number;
 }
 
 export interface RawUsageProvider {
@@ -44,6 +52,15 @@ export interface RawUsageScan {
   nowMs: number;
   hourly: boolean;
   providers: Record<string, RawUsageProvider>;
+  /** Server pricing provenance (source UsageService pricing status). */
+  pricing?: {
+    status: string;
+    source: string;
+    fetchedAt: string | null;
+    knownModels: number;
+  };
+  /** True when served from the server summary cache (a fresh scan follows). */
+  refreshing?: boolean;
 }
 
 export const USAGE_BROKER_PY = `import glob, json, os, sqlite3, sys, time
@@ -420,10 +437,14 @@ export interface UsageEnvironmentScan {
 export async function scanUsageEnvironments(
   days: number,
   environments: readonly EnvironmentRecord[],
+  overrides?: PriceOverrides,
+  opts?: { fromMemory?: boolean },
 ): Promise<UsageEnvironmentScan[]> {
   const remotes = environments.filter((env) => env.kind === "ssh" && env.enabled);
   const [local, ...remote] = await Promise.all([
-    runUsageScanViaServer(days).then((scan) => scan ?? runUsageScan(days)),
+    runUsageScanViaServer(days, overrides, opts?.fromMemory).then(
+      (scan) => scan ?? runUsageScan(days),
+    ),
     ...remotes.map((env) => runRemoteUsageScan(env, days)),
   ]);
   return [
@@ -440,6 +461,8 @@ export async function scanUsageEnvironments(
  * null when no server runs, so the python broker stays the fallback. */
 export async function runUsageScanViaServer(
   days: number,
+  overrides?: PriceOverrides,
+  fromMemory?: boolean,
 ): Promise<RawUsageScan | null> {
   if (!environmentServerReady()) return null;
   const home = homedir() ?? "";
@@ -447,7 +470,15 @@ export async function runUsageScanViaServer(
   const response = await environmentFetch("/api/usage/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ days, home, dirs }),
+    // The server prices with its own LiteLLM table and resolves its own
+    // credentials (source: UsageService); only overrides ride along.
+    body: JSON.stringify({
+      days,
+      home,
+      dirs,
+      overrides: overrides ?? {},
+      ...(fromMemory ? { fromMemory: true } : {}),
+    }),
   });
   if (!response || !response.ok) return null;
   try {
@@ -470,6 +501,10 @@ export interface UsageScanDirs {
   claudeDir?: string;
   opencodeData?: string;
   piDir?: string;
+  museHome?: string;
+  grokHome?: string;
+  antigravityData?: string;
+  cursorApiKey?: string;
 }
 
 export async function resolveUsageDirs(): Promise<UsageScanDirs> {
@@ -479,7 +514,7 @@ export async function resolveUsageDirs(): Promise<UsageScanDirs> {
       "/bin/zsh",
       [
         "-lc",
-        "printf 'CODEX_HOME=%s\n' \"$CODEX_HOME\"; printf 'CLAUDE_CONFIG_DIR=%s\n' \"$CLAUDE_CONFIG_DIR\"; printf 'OPENCODE_DATA_DIR=%s\n' \"$OPENCODE_DATA_DIR\"; printf 'XDG_DATA_HOME=%s\n' \"$XDG_DATA_HOME\"; true",
+        "printf 'CODEX_HOME=%s\n' \"$CODEX_HOME\"; printf 'CLAUDE_CONFIG_DIR=%s\n' \"$CLAUDE_CONFIG_DIR\"; printf 'OPENCODE_DATA_DIR=%s\n' \"$OPENCODE_DATA_DIR\"; printf 'XDG_DATA_HOME=%s\n' \"$XDG_DATA_HOME\"; printf 'MUSE_HOME=%s\n' \"$MUSE_HOME\"; printf 'GROK_HOME=%s\n' \"$GROK_HOME\"; printf 'CURSOR_API_KEY=%s\n' \"$CURSOR_API_KEY\"; printf 'ANTIGRAVITY_DATA_DIR=%s\n' \"$ANTIGRAVITY_DATA_DIR\"; true",
       ],
       { lines: true },
     );
@@ -493,6 +528,10 @@ export async function resolveUsageDirs(): Promise<UsageScanDirs> {
       lines.find((l) => l.startsWith(k + "="))?.slice(k.length + 1).trim() || undefined;
     out.codexHome = get("CODEX_HOME");
     out.claudeDir = get("CLAUDE_CONFIG_DIR");
+    out.museHome = get("MUSE_HOME");
+    out.grokHome = get("GROK_HOME");
+    out.antigravityData = get("ANTIGRAVITY_DATA_DIR");
+    out.cursorApiKey = get("CURSOR_API_KEY");
     const ocDir = get("OPENCODE_DATA_DIR");
     if (ocDir) out.opencodeData = ocDir;
     else {
@@ -741,6 +780,17 @@ function addBucket(totals: UsageTokenTotals, b: RawUsageBucket, rates: ModelRate
   totals.cacheWrite += b.cacheWrite;
   totals.output += b.output;
   totals.processed += b.input + b.cachedInput + b.cacheWrite + b.output;
+  if (typeof b.costUsd === "number") {
+    // Priced by the environment server (source: UsageService prices
+    // server-side); the components ride on the bucket.
+    totals.costInput += b.costInput ?? 0;
+    totals.costCacheRead += b.costCacheRead ?? 0;
+    totals.costCacheWrite += b.costCacheWrite ?? 0;
+    totals.costOutput += b.costOutput ?? 0;
+    totals.costUsd += b.costUsd;
+    totals.cacheSavingsUsd += b.cacheSavingsUsd ?? 0;
+    return;
+  }
   if (rates) {
     totals.costInput += (b.input * rates.input) / 1e6;
     totals.costCacheRead += (b.cachedInput * rates.cacheRead) / 1e6;
@@ -789,7 +839,7 @@ export function aggregateUsage(
       }
       addBucket(mTotal, b, modelRates);
       mTotal.records += b.records ?? 0;
-      if (!modelRates) {
+      if (!modelRates && b.costUsd === undefined) {
         mTotal.unpricedTokens += b.input + b.cachedInput + b.cacheWrite + b.output;
       }
       let point = bucketMap.get(b.bucketMs);

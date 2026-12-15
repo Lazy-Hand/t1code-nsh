@@ -1,12 +1,12 @@
 /**
  * The local environment server (the source's apps/server boundary): a separate
- * process the app supervises, discovered through <dataDir>/run/server.json and
+ * process the app supervises, discovered through <dataDir>/run/server-runtime.json and
  * reached over loopback HTTP with a bearer token.
  *
  * The binary is spawned through the login shell so its path (the app data dir,
  * copied from the repo build in development) needs no process capability entry;
  * the server ends itself when the app stops heartbeating, so a killed app leaves
- * no orphan. See server/ for the Rust implementation and docs/PLAN.md.
+ * no orphan. See server/ for the Rust implementation.
  */
 import { mkdir, readFile, stat, writeFile } from "fs/promises";
 import { homedir } from "os";
@@ -28,6 +28,11 @@ export interface EnvironmentRuntime {
   version: string;
   protocol: number;
   started_at_ms: number;
+  schemaVersion?: number;
+  ownerId?: string;
+  host?: string;
+  startedAt?: string;
+  origin?: string;
 }
 
 export interface EnvironmentHealth {
@@ -54,7 +59,7 @@ export const environmentServer = signal<EnvironmentServerStatus>({ phase: "stopp
 
 /** Pure: where the server writes its port and token. */
 export function serverRuntimePath(dataDir: string): string {
-  return dataDir + "/run/server.json";
+  return dataDir + "/run/server-runtime.json";
 }
 
 /** Pure: where the app keeps its copy of the server binary. */
@@ -87,12 +92,22 @@ export function parseRuntimeInfo(text: string | null): EnvironmentRuntime | null
     }
     if (typeof token !== "string" || token.length < 16) return null;
     return {
+      schemaVersion: typeof data.version === "number" ? data.version : undefined,
       pid: typeof data.pid === "number" ? data.pid : 0,
+      ownerId: typeof data.ownerId === "string" ? data.ownerId : undefined,
+      host: typeof data.host === "string" ? data.host : undefined,
       port,
       token,
-      version: typeof data.version === "string" ? data.version : "",
+      version:
+        typeof data.serverVersion === "string"
+          ? data.serverVersion
+          : typeof data.version === "string"
+            ? data.version
+            : "",
       protocol: typeof data.protocol === "number" ? data.protocol : 0,
       started_at_ms: typeof data.started_at_ms === "number" ? data.started_at_ms : 0,
+      startedAt: typeof data.startedAt === "string" ? data.startedAt : undefined,
+      origin: typeof data.origin === "string" ? data.origin : "",
     };
   } catch {
     return null;
@@ -109,6 +124,69 @@ export function authHeader(token: string): Record<string, string> {
   return { Authorization: "Bearer " + token };
 }
 
+/** Desktop readiness proof values (source: shared desktopReadinessProof). */
+export const DESKTOP_READINESS_PROOF_PATH = "/.well-known/t3/desktop-readiness";
+export const DESKTOP_READINESS_CHALLENGE_PARAM = "challenge";
+export const DESKTOP_READINESS_CHALLENGE_MAX_LENGTH = 128;
+
+/**
+ * Pure: HMAC-SHA256(secret, "t3-desktop-readiness:" + challenge) in hex,
+ * or null when the host crypto has no createHmac (verification then
+ * skips; it must never block startup on a missing primitive).
+ */
+export function desktopReadinessProof(secret: string, challenge: string): string | null {
+  try {
+    const c = crypto as unknown as {
+      createHmac?: (
+        alg: string,
+        key: string,
+      ) => { update: (d: string) => void; digest: (e: string) => string };
+    };
+    if (typeof c.createHmac !== "function") return null;
+    const mac = c.createHmac("sha256", secret);
+    mac.update("t3-desktop-readiness:" + challenge);
+    return mac.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the server to prove it is the launch we started (source:
+ * desktopReadinessProof): the runtime token is the HMAC secret, so a
+ * foreign listener on the port cannot answer. Inconclusive crypto skips. */
+export async function verifyDesktopReadiness(port: number, token: string): Promise<boolean> {
+  let challenge = "";
+  try {
+    const bytes = crypto.randomBytes(16) as unknown as { toString(enc: string): string };
+    challenge = bytes.toString("hex");
+  } catch {
+    challenge = "";
+  }
+  if (!challenge) {
+    challenge = String(Date.now()) + "-" + String(Math.floor(Math.random() * 1000000000));
+  }
+  if (challenge.length > DESKTOP_READINESS_CHALLENGE_MAX_LENGTH) return true;
+  const expected = desktopReadinessProof(token, challenge);
+  if (!expected) return true;
+  try {
+    const response = await fetch(
+      serverUrl(
+        port,
+        DESKTOP_READINESS_PROOF_PATH +
+          "?" +
+          DESKTOP_READINESS_CHALLENGE_PARAM +
+          "=" +
+          encodeURIComponent(challenge),
+      ),
+    );
+    if (!response.ok) return false;
+    const proof = (await response.text()).trim();
+    return proof === expected;
+  } catch {
+    return false;
+  }
+}
+
 /** Pure: a loopback WebSocket URL on the server's port. */
 export function serverSocketUrl(port: number, path: string): string {
   return "ws://127.0.0.1:" + String(port) + path;
@@ -120,11 +198,6 @@ export function environmentSocket(path: string): { url: string; token: string } 
   const info = runtime;
   if (!info) return null;
   return { url: serverSocketUrl(info.port, path), token: info.token };
-}
-
-/** Pure: the RPC envelope body. */
-export function rpcBody(method: string, params?: unknown): string {
-  return JSON.stringify({ method, params: params === undefined ? null : params });
 }
 
 let serverChild: ReturnType<typeof spawn> | null = null;
@@ -220,27 +293,6 @@ export async function environmentFetch(
       headers: { ...authHeader(info.token), ...(init?.headers ?? {}) },
       ...(init?.body === undefined ? {} : { body: init.body }),
     });
-  } catch {
-    return null;
-  }
-}
-
-/** One RPC call; null when the server is not running or refused it. */
-export async function callEnvironmentServer<T = unknown>(
-  method: string,
-  params?: unknown,
-): Promise<T | null> {
-  const info = runtime;
-  if (!info) return null;
-  try {
-    const response = await fetch(serverUrl(info.port, "/api/rpc"), {
-      method: "POST",
-      headers: { ...authHeader(info.token), "Content-Type": "application/json" },
-      body: rpcBody(method, params),
-    });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as { ok?: boolean; result?: T };
-    return payload.ok ? ((payload.result ?? null) as T | null) : null;
   } catch {
     return null;
   }
@@ -353,6 +405,19 @@ export async function startEnvironmentServer(): Promise<EnvironmentServerStatus>
     const status: EnvironmentServerStatus = {
       phase: "unavailable",
       error: lastServerOutput || "the environment server did not answer health",
+    };
+    environmentServer.set(status);
+    return status;
+  }
+  if (!(await verifyDesktopReadiness(info.port, info.token))) {
+    try {
+      serverChild?.kill();
+    } catch {}
+    serverChild = null;
+    runtime = null;
+    const status: EnvironmentServerStatus = {
+      phase: "unavailable",
+      error: "the environment server failed its readiness proof",
     };
     environmentServer.set(status);
     return status;

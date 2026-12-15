@@ -2,9 +2,14 @@
 //! (apps/server) is a separate process the desktop shell supervises; this crate
 //! is the same boundary for the NSH rewrite.
 //!
-//! Protocol slice 1: readiness (unauthenticated), health, and an RPC envelope
-//! authenticated with the token in the runtime file. Later slices add the
-//! terminal, provider, pull-request and usage modules behind the same envelope.
+//! Module boundaries mirror the source's apps/server for the slices this
+//! sidecar owns: environment readiness plus launcher supervision
+//! (launcherWatch, serverOwnership), terminal sessions, provider processes,
+//! usage-history scans, and command execution. The source's typed WS RPC
+//! surface is not recreated; the NSH client speaks these loopback HTTP
+//! routes instead, authenticated with the token in the runtime file.
+//! The readiness-proof route mirrors the source's desktopReadinessProof
+//! (HMAC-SHA256 over a challenge, keyed by the runtime token).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -19,10 +24,15 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
+use sha2::Sha256;
 
 #[cfg(unix)]
 pub mod provider;
+pub mod pull_request;
+#[cfg(unix)]
+pub mod rpc;
 #[cfg(unix)]
 pub mod terminal;
 pub mod usage;
@@ -33,6 +43,55 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// How long the server may go without an authenticated request before it ends
 /// itself (the client heartbeats every few seconds).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Distinct exit code when another server already owns the data dir
+/// (contracts desktopBootstrap.ts SERVER_EXIT_CODE_STATE_DIR_OWNED), so a
+/// supervisor stops restarting an already-owned server.
+pub const SERVER_EXIT_CODE_STATE_DIR_OWNED: i32 = 78;
+
+/// Launcher-loss poll and shutdown grace, verbatim from the source's
+/// launcherWatch defaults (2s poll, 5s grace before a forced exit).
+pub const LAUNCHER_POLL_INTERVAL: Duration = Duration::from_secs(2);
+pub const LAUNCHER_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// Desktop readiness proof, verbatim from the source's shared
+/// desktopReadinessProof: where a backend launched without a control
+/// channel proves which launch it belongs to.
+pub const DESKTOP_READINESS_PROOF_PATH: &str = "/.well-known/t3/desktop-readiness";
+pub const DESKTOP_READINESS_CHALLENGE_PARAM: &str = "challenge";
+pub const DESKTOP_READINESS_CHALLENGE_MAX_LENGTH: usize = 128;
+
+/// HMAC-SHA256(secret, "t3-desktop-readiness:<challenge>") hex — the
+/// source's desktopReadinessProof derivation.
+pub fn desktop_readiness_proof(secret: &str, challenge: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("an HMAC key of any size");
+    mac.update(format!("t3-desktop-readiness:{challenge}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// True when the launcher pid captured at startup no longer matches the
+/// current parent pid (launcherWatch: any parent change signals launcher
+/// loss; pid <= 1 means an init-launched backend, which is skipped).
+pub fn launcher_lost(launcher_pid: u32, parent_pid: u32) -> bool {
+    launcher_pid > 1 && parent_pid != launcher_pid
+}
+
+/// The current parent pid (0 where the platform does not report one).
+#[cfg(unix)]
+pub fn current_ppid() -> u32 {
+    let pid = unsafe { libc::getppid() };
+    if pid > 0 { pid as u32 } else { 0 }
+}
+
+#[cfg(not(unix))]
+pub fn current_ppid() -> u32 {
+    0
+}
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -51,19 +110,37 @@ impl ServerConfig {
     }
 
     pub fn runtime_path(&self) -> PathBuf {
-        self.data_dir.join("run").join("server.json")
+        self.data_dir.join("run").join("server-runtime.json")
     }
 }
 
-/// The file the client reads to find the port and the token.
+fn default_schema_version() -> u32 {
+    1
+}
+
+/// The persisted runtime state (source: serverRuntimeState's
+/// PersistedServerRuntimeState fields, plus the NSH client's token and
+/// protocol extension fields). The client reads it to find the port.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeInfo {
+    #[serde(rename = "version", default = "default_schema_version")]
+    pub schema_version: u32,
     pub pid: u32,
+    #[serde(rename = "ownerId", default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub host: String,
     pub port: u16,
     pub token: String,
+    #[serde(rename = "serverVersion", default)]
     pub version: String,
     pub protocol: u32,
     pub started_at_ms: u64,
+    #[serde(rename = "startedAt", default)]
+    pub started_at: String,
+    /// Loopback origin of this launch.
+    #[serde(default)]
+    pub origin: String,
 }
 
 /// What readiness (/.well-known/t3/environment) answers, as the source's
@@ -133,7 +210,7 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn hostname() -> String {
+pub fn hostname() -> String {
     std::env::var("HOSTNAME")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -172,6 +249,29 @@ async fn readiness(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.environment.clone())
 }
 
+#[derive(Debug, Deserialize)]
+struct ReadinessProofQuery {
+    #[serde(default)]
+    challenge: Option<String>,
+}
+
+/// Answers only a well-formed challenge (source: layerDesktopReadinessProofRoute):
+/// no challenge, or one over 128 chars, is a 404 with an empty body.
+async fn readiness_proof(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<ReadinessProofQuery>,
+) -> impl IntoResponse {
+    let challenge = query.challenge.unwrap_or_default();
+    if challenge.is_empty() || challenge.len() > DESKTOP_READINESS_CHALLENGE_MAX_LENGTH {
+        return (StatusCode::NOT_FOUND, String::new()).into_response();
+    }
+    (
+        StatusCode::OK,
+        desktop_readiness_proof(&state.token, &challenge),
+    )
+        .into_response()
+}
+
 async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
     if !authorized(&state, &headers) {
         return (
@@ -192,48 +292,6 @@ async fn health(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl 
     )
 }
 
-#[derive(Debug, Deserialize)]
-struct RpcRequest {
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-fn rpc_result(state: &AppState, method: &str, params: &Value) -> Result<Value, String> {
-    match method {
-        "environment.info" => Ok(json!({
-            "environment": state.environment,
-            "startedAtMs": state.started_at_ms,
-        })),
-        "echo" => Ok(params.clone()),
-        other => Err(format!("unknown method: {other}")),
-    }
-}
-
-async fn rpc(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<RpcRequest>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    match rpc_result(&state, &request.method, &request.params) {
-        Ok(result) => (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "result": result })),
-        ),
-        Err(error) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": error })),
-        ),
-    }
-}
-
 async fn shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> impl IntoResponse {
     if !authorized(&state, &headers) {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false })));
@@ -241,274 +299,6 @@ async fn shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> imp
     state.touch();
     state.shutdown.notify_one();
     (StatusCode::OK, Json(json!({ "ok": true })))
-}
-
-#[cfg(unix)]
-#[derive(Debug, Deserialize)]
-struct TerminalCreateRequest {
-    key: String,
-    #[serde(default)]
-    argv: Vec<String>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default)]
-    cols: Option<u16>,
-    #[serde(default)]
-    rows: Option<u16>,
-}
-
-#[cfg(unix)]
-#[derive(Debug, Deserialize)]
-struct TerminalInputRequest {
-    key: String,
-    data: String,
-}
-
-#[cfg(unix)]
-#[derive(Debug, Deserialize)]
-struct TerminalResizeRequest {
-    key: String,
-    cols: u16,
-    rows: u16,
-}
-
-#[cfg(unix)]
-#[derive(Debug, Deserialize)]
-struct TerminalKeyRequest {
-    key: String,
-}
-
-#[cfg(unix)]
-#[derive(Debug, Deserialize)]
-struct TerminalOutputQuery {
-    key: String,
-    #[serde(default)]
-    after: u64,
-}
-
-#[cfg(unix)]
-fn default_shell_argv() -> Vec<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-    vec![shell, "-i".to_string()]
-}
-
-#[cfg(unix)]
-async fn terminal_create(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<TerminalCreateRequest>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    let argv = if request.argv.is_empty() {
-        default_shell_argv()
-    } else {
-        request.argv
-    };
-    match state.terminals.ensure(
-        &request.key,
-        argv,
-        request.cwd.map(PathBuf::from),
-        request.cols.unwrap_or(80),
-        request.rows.unwrap_or(24),
-    ) {
-        Ok(session) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": true,
-                "result": { "id": session.id, "pid": session.pid, "key": session.key },
-            })),
-        ),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": error.to_string() })),
-        ),
-    }
-}
-
-#[cfg(unix)]
-async fn terminal_input(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<TerminalInputRequest>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    let Some(session) = state.terminals.get(&request.key) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "no session" })),
-        );
-    };
-    match session.write_input(&request.data) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": error.to_string() })),
-        ),
-    }
-}
-
-#[cfg(unix)]
-async fn terminal_resize(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<TerminalResizeRequest>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    let Some(session) = state.terminals.get(&request.key) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "no session" })),
-        );
-    };
-    match session.resize(request.cols, request.rows) {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": error.to_string() })),
-        ),
-    }
-}
-
-#[cfg(unix)]
-async fn terminal_kill(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(request): Json<TerminalKeyRequest>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    let killed = state.terminals.kill(&request.key);
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "killed": killed })),
-    )
-}
-
-#[cfg(unix)]
-async fn terminal_output(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<TerminalOutputQuery>,
-) -> impl IntoResponse {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        );
-    }
-    state.touch();
-    let Some(session) = state.terminals.get(&query.key) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "no session" })),
-        );
-    };
-    let snapshot = session.output_after(query.after);
-    (
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "result": {
-                "seq": snapshot.seq,
-                "data": snapshot.data,
-                "exited": snapshot.exited,
-                "exitCode": snapshot.exit_code,
-            },
-        })),
-    )
-}
-
-/// Streams a session's output over a WebSocket: the source streams terminal
-/// deltas to its clients, and polling stays as the fallback. Each frame is one
-/// snapshot past the client's mark; the socket ends with the session.
-#[cfg(unix)]
-async fn terminal_stream(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<TerminalOutputQuery>,
-    upgrade: axum::extract::WebSocketUpgrade,
-) -> axum::response::Response {
-    if !authorized(&state, &headers) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "unauthorized" })),
-        )
-            .into_response();
-    }
-    state.touch();
-    let Some(session) = state.terminals.get(&query.key) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "no session" })),
-        )
-            .into_response();
-    };
-    let after = query.after;
-    upgrade
-        .on_upgrade(move |socket| stream_terminal(session, socket, after))
-        .into_response()
-}
-
-#[cfg(unix)]
-async fn stream_terminal(
-    session: Arc<terminal::TerminalSession>,
-    mut socket: axum::extract::ws::WebSocket,
-    mut after: u64,
-) {
-    use axum::extract::ws::Message;
-    loop {
-        // Register first: a chunk that lands between the read and the wait
-        // still wakes it (notify_one keeps a permit).
-        let notified = session.notify().notified();
-        let snapshot = session.output_after(after);
-        after = snapshot.seq;
-        let frame = json!({
-            "seq": snapshot.seq,
-            "data": snapshot.data,
-            "exited": snapshot.exited,
-            "exitCode": snapshot.exit_code,
-        })
-        .to_string();
-        if socket.send(Message::Text(frame)).await.is_err() {
-            return;
-        }
-        if snapshot.exited {
-            let _ = socket.close().await;
-            return;
-        }
-        tokio::select! {
-            _ = notified => {}
-            // A ping also finds a client that went away without a close frame.
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                if socket.send(Message::Ping(Vec::new())).await.is_err() {
-                    return;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -523,6 +313,10 @@ struct ProviderStartRequest {
     env: Vec<(String, String)>,
     #[serde(default)]
     readiness_ms: Option<u64>,
+    #[serde(default, rename = "mcpServers")]
+    mcp_servers: Option<serde_json::Map<String, Value>>,
+    #[serde(default, rename = "previewContent")]
+    preview_content: Option<String>,
 }
 
 #[cfg(unix)]
@@ -553,12 +347,22 @@ async fn provider_start(
     let readiness =
         std::time::Duration::from_millis(request.readiness_ms.unwrap_or(40_000).min(180_000));
     let key = request.key.clone();
+    let mut env = request.env;
+    if request.mcp_servers.is_some() || request.preview_content.is_some() {
+        if let Some(content) = provider::opencode_config_content(
+            request.preview_content.as_deref(),
+            request.mcp_servers.as_ref(),
+        ) {
+            env.retain(|(name, _)| name != "OPENCODE_CONFIG_CONTENT");
+            env.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
+        }
+    }
     let started = tokio::task::spawn_blocking(move || {
         state.providers.start(
             &key,
             request.argv,
             request.cwd.map(PathBuf::from),
-            request.env,
+            env,
             readiness,
         )
     })
@@ -648,6 +452,12 @@ struct UsageDirsRequest {
     claude_dir: Option<String>,
     #[serde(default, rename = "opencodeData")]
     opencode_data: Option<String>,
+    #[serde(default, rename = "museHome")]
+    muse_home: Option<String>,
+    #[serde(default, rename = "grokHome")]
+    grok_home: Option<String>,
+    #[serde(default, rename = "antigravityData")]
+    antigravity_data: Option<String>,
     #[serde(default, rename = "piDir")]
     pi_dir: Option<String>,
 }
@@ -659,6 +469,9 @@ impl From<UsageDirsRequest> for usage::UsageDirs {
             claude_dir: request.claude_dir,
             opencode_data: request.opencode_data,
             pi_dir: request.pi_dir,
+            muse_home: request.muse_home,
+            grok_home: request.grok_home,
+            antigravity_data: request.antigravity_data,
         }
     }
 }
@@ -670,6 +483,18 @@ struct UsageScanRequest {
     home: Option<String>,
     #[serde(default)]
     dirs: UsageDirsRequest,
+    /// Per-million-token rates by model (the client already fetched and
+    /// cached the LiteLLM table); when present, buckets come back priced.
+    #[serde(default)]
+    rates: std::collections::BTreeMap<String, usage::ModelRates>,
+    #[serde(default)]
+    overrides: std::collections::BTreeMap<String, usage::ModelRates>,
+    #[serde(default, rename = "cursorApiKey")]
+    cursor_api_key: String,
+    #[serde(default, rename = "fromMemory")]
+    from_memory: bool,
+    #[serde(default, rename = "maxStaleMs")]
+    max_stale_ms: Option<i64>,
 }
 
 async fn usage_scan(
@@ -693,6 +518,13 @@ async fn usage_scan(
         days: request.days,
         home,
         dirs: request.dirs.into(),
+        cache_dir: Some(state.config.data_dir.join("run")),
+        rates: request.rates,
+        overrides: request.overrides,
+        cursor_api_key: request.cursor_api_key.clone(),
+        from_memory: request.from_memory,
+        max_stale_ms: request.max_stale_ms,
+        ..Default::default()
     };
     match tokio::task::spawn_blocking(move || usage::scan(&scan_request)).await {
         Ok(result) => (
@@ -808,17 +640,13 @@ async fn exec(
 pub fn app(state: Arc<AppState>) -> Router {
     let router = Router::new()
         .route("/.well-known/t3/environment", get(readiness))
+        .route(DESKTOP_READINESS_PROOF_PATH, get(readiness_proof))
         .route("/api/health", get(health))
-        .route("/api/rpc", post(rpc))
-        .route("/api/shutdown", post(shutdown));
+        .route("/api/shutdown", post(shutdown))
+        .route("/api/pull-requests/diff", post(pull_request::diff_handler));
     #[cfg(unix)]
     let router = router
-        .route("/api/terminal/create", post(terminal_create))
-        .route("/api/terminal/input", post(terminal_input))
-        .route("/api/terminal/resize", post(terminal_resize))
-        .route("/api/terminal/kill", post(terminal_kill))
-        .route("/api/terminal/output", get(terminal_output))
-        .route("/api/terminal/stream", get(terminal_stream))
+        .route("/ws", get(rpc::ws_handler))
         .route("/api/provider/start", post(provider_start))
         .route("/api/provider/status", get(provider_status))
         .route("/api/provider/stop", post(provider_stop));
@@ -828,6 +656,130 @@ pub fn app(state: Arc<AppState>) -> Router {
     router.with_state(state)
 }
 
+/// The ownership lock file (source: serverOwnership — an exclusive
+/// transaction on server-owner.sqlite, held for the server's lifetime;
+/// the OS releases it when the process exits, even on SIGKILL).
+pub fn owner_lock_path(config: &ServerConfig) -> PathBuf {
+    config.data_dir.join("run").join("server-owner.sqlite")
+}
+
+/// The held ownership lock. Dropping it ends the transaction and closes
+/// the database, releasing the lock.
+#[derive(Debug)]
+pub struct OwnerLock {
+    path: PathBuf,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(unix)]
+    #[allow(dead_code)]
+    conn: rusqlite::Connection,
+    #[cfg(not(unix))]
+    _private: (),
+}
+
+impl OwnerLock {
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
+    /// The (dev, ino) identity captured at acquire (unix; (0, 0) elsewhere).
+    pub fn identity(&self) -> (u64, u64) {
+        #[cfg(unix)]
+        {
+            self.identity
+        }
+        #[cfg(not(unix))]
+        {
+            (0, 0)
+        }
+    }
+
+    /// Whether the lock file is still the inode taken at acquire — a
+    /// replaced file means another server may share this data dir.
+    pub fn identity_intact(&self) -> bool {
+        #[cfg(unix)]
+        {
+            identity_of_path(&self.path) == Some(self.identity)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+}
+
+#[cfg(unix)]
+fn identity_of_path(path: &PathBuf) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn already_owned_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "the data dir is already owned by a running server",
+    )
+}
+
+/// Takes the ownership lock for the data dir (source openOwnershipLock):
+/// create the file if needed, BEGIN EXCLUSIVE with a short busy timeout
+/// (an idle launcher probes the lock), then recheck the file identity.
+#[cfg(unix)]
+pub fn acquire_owner_lock(config: &ServerConfig) -> std::io::Result<OwnerLock> {
+    let path = owner_lock_path(config);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let before = match identity_of_path(&path) {
+        Some(identity) => identity,
+        None => {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(&path)?;
+            identity_of_path(&path)
+                .ok_or_else(|| std::io::Error::other("cannot stat the ownership lock"))?
+        }
+    };
+    let conn = rusqlite::Connection::open(&path)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    conn.busy_timeout(Duration::from_millis(250))
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    match conn.execute_batch("BEGIN EXCLUSIVE;") {
+        Ok(()) => {}
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if matches!(
+                err.code,
+                rusqlite::ffi::ErrorCode::DatabaseBusy
+                    | rusqlite::ffi::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            return Err(already_owned_error());
+        }
+        Err(error) => return Err(std::io::Error::other(error.to_string())),
+    }
+    if identity_of_path(&path) != Some(before) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "the ownership lock was replaced during acquire",
+        ));
+    }
+    Ok(OwnerLock {
+        path,
+        identity: before,
+        conn,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn acquire_owner_lock(config: &ServerConfig) -> std::io::Result<OwnerLock> {
+    Ok(OwnerLock {
+        path: owner_lock_path(config),
+        _private: (),
+    })
+}
+
 /// Writes the runtime file the client discovers the server by.
 pub fn write_runtime_file(config: &ServerConfig, runtime: &RuntimeInfo) -> std::io::Result<()> {
     let path = config.runtime_path();
@@ -835,12 +787,16 @@ pub fn write_runtime_file(config: &ServerConfig, runtime: &RuntimeInfo) -> std::
         std::fs::create_dir_all(parent)?;
     }
     let text = serde_json::to_string_pretty(runtime).unwrap_or_default();
-    std::fs::write(&path, text)?;
+    // Atomic write (source: writeFileStringAtomically): a reader never
+    // sees a half-written runtime file; permissions land before the rename.
+    let tmp_path = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&tmp_path, &text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
     }
+    std::fs::rename(&tmp_path, &path)?;
     Ok(())
 }
 
@@ -900,19 +856,8 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
+    use serde_json::Value;
     use tower::ServiceExt;
-
-    #[cfg(unix)]
-    async fn start_test_server() -> (Arc<AppState>, u16) {
-        let state = test_state();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let router = app(Arc::clone(&state));
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
-        });
-        (state, port)
-    }
 
     fn test_state() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!("nsh-server-test-{}", std::process::id()));
@@ -942,6 +887,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn readiness_proof_answers_only_a_well_formed_challenge() {
+        let missing = app(test_state())
+            .oneshot(
+                Request::get(DESKTOP_READINESS_PROOF_PATH)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // HMAC-SHA256("secret-token", "t3-desktop-readiness:test-challenge")
+        // in hex, computed independently of this crate.
+        let ok = app(test_state())
+            .oneshot(
+                Request::get(format!(
+                    "{DESKTOP_READINESS_PROOF_PATH}?challenge=test-challenge"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let bytes = ok.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            String::from_utf8_lossy(&bytes),
+            "1b52563145df816e714148f23cde9e320335382b18baffa06adf1b5ce814b8a6"
+        );
+
+        let long = "x".repeat(129);
+        let too_long = app(test_state())
+            .oneshot(
+                Request::get(format!(
+                    "{DESKTOP_READINESS_PROOF_PATH}?challenge={long}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(too_long.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn health_requires_the_bearer_token() {
         let state = test_state();
         let router = app(state.clone());
@@ -967,142 +957,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rpc_echoes_and_rejects_unknown_methods() {
-        let state = test_state();
-        let router = app(state);
-        let echo = router
-            .clone()
-            .oneshot(
-                Request::post("/api/rpc")
-                    .header(header::AUTHORIZATION, "Bearer secret-token")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({ "method": "echo", "params": { "text": "hi" } }).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(echo.status(), StatusCode::OK);
-        assert_eq!(body_json(echo).await["result"]["text"], "hi");
-
-        let unknown = router
-            .oneshot(
-                Request::post("/api/rpc")
-                    .header(header::AUTHORIZATION, "Bearer secret-token")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({ "method": "nope" }).to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_json(unknown).await["ok"], false);
-    }
-
-    #[tokio::test]
-    async fn rpc_rejects_a_missing_token() {
+    async fn removed_rpc_route_answers_404() {
+        // The stub RPC envelope had no client caller; the typed routes
+        // below are the whole surface now.
         let response = app(test_state())
             .oneshot(
                 Request::post("/api/rpc")
+                    .header(header::AUTHORIZATION, "Bearer secret-token")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({ "method": "echo" }).to_string()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn launcher_loss_detects_a_parent_change() {
+        assert!(!launcher_lost(100, 100));
+        assert!(launcher_lost(100, 1));
+        assert!(launcher_lost(100, 101));
+        // Init-launched backends (pid <= 1) are skipped, as in the source.
+        assert!(!launcher_lost(1, 1));
+        assert!(!launcher_lost(0, 5));
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn terminal_routes_create_input_and_stream_output() {
-        let state = test_state();
-        let router = app(state);
-        let auth = |request: axum::http::request::Builder| {
-            request.header(header::AUTHORIZATION, "Bearer secret-token")
-        };
-        let create = router
-            .clone()
-            .oneshot(
-                auth(Request::post("/api/terminal/create"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({ "key": "drawer:t1:term-1", "argv": ["/bin/cat"], "cols": 80, "rows": 24 })
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(create.status(), StatusCode::OK);
-        let created = body_json(create).await;
-        assert_eq!(created["ok"], true);
-        assert_eq!(created["result"]["key"], "drawer:t1:term-1");
-
-        let input = router
-            .clone()
-            .oneshot(
-                auth(Request::post("/api/terminal/input"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({ "key": "drawer:t1:term-1", "data": "route hello\n" }).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(input.status(), StatusCode::OK);
-
-        let mut seen = String::new();
-        for _ in 0..100 {
-            let output = router
-                .clone()
-                .oneshot(
-                    auth(Request::get(
-                        "/api/terminal/output?key=drawer:t1:term-1&after=0",
-                    ))
-                    .body(Body::empty())
-                    .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(output.status(), StatusCode::OK);
-            let body = body_json(output).await;
-            seen = body["result"]["data"].as_str().unwrap_or("").to_string();
-            if seen.contains("route hello") {
+    #[test]
+    fn owner_lock_excludes_a_second_server() {
+        let dir = std::env::temp_dir().join(format!(
+            "nsh-server-lock-test-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let config = ServerConfig::new(dir.clone(), 0);
+        let first = acquire_owner_lock(&config).unwrap();
+        let second = acquire_owner_lock(&config);
+        assert_eq!(
+            second.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        drop(first);
+        // The kernel releases the flock asynchronously on some setups;
+        // poll briefly instead of requiring it in the same instant.
+        let mut released = false;
+        for _ in 0..50 {
+            if acquire_owner_lock(&config).is_ok() {
+                released = true;
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(seen.contains("route hello"), "output was {seen:?}");
-
-        let resize = router
-            .clone()
-            .oneshot(
-                auth(Request::post("/api/terminal/resize"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({ "key": "drawer:t1:term-1", "cols": 120, "rows": 40 }).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resize.status(), StatusCode::OK);
-
-        let kill = router
-            .oneshot(
-                auth(Request::post("/api/terminal/kill"))
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(json!({ "key": "drawer:t1:term-1" }).to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(kill.status(), StatusCode::OK);
-        assert_eq!(body_json(kill).await["killed"], true);
+        assert!(released);
+        std::fs::remove_dir_all(&dir).ok();
     }
+
 
     #[tokio::test]
     async fn exec_runs_commands_with_env_cwd_and_a_timeout() {
@@ -1156,85 +1066,7 @@ mod tests {
         assert_eq!(timed_out["result"]["timedOut"], true);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn terminal_stream_sends_output_over_a_websocket() {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-        let (state, port) = start_test_server().await;
-
-        let session = state
-            .terminals
-            .ensure("stream-key", vec!["/bin/sh".to_string()], None, 80, 24)
-            .expect("a session");
-        session
-            .write_input("printf 'hello-from-stream\\n'\n")
-            .unwrap();
-
-        let mut request = format!(
-            "ws://127.0.0.1:{port}/api/terminal/stream?key=stream-key&after=0"
-        )
-        .into_client_request()
-        .unwrap();
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            "Bearer secret-token".parse().unwrap(),
-        );
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-
-        // The first frame carries what the shell wrote before the socket
-        // opened; later ones carry it once it arrives.
-        use futures_util::StreamExt;
-        let mut frames = String::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !frames.contains("hello-from-stream") {
-            let next = tokio::time::timeout_at(deadline, socket.next())
-                .await
-                .expect("a frame before the deadline");
-            match next {
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                    frames.push_str(&text);
-                }
-                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => break,
-                Some(Ok(_)) => {}
-                Some(Err(error)) => panic!("the socket failed: {error}"),
-            }
-        }
-        assert!(frames.contains("hello-from-stream"), "frames: {frames}");
-        state.terminals.kill_all();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn terminal_stream_refuses_a_wrong_token() {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-
-        let (state, port) = start_test_server().await;
-        state
-            .terminals
-            .ensure("stream-key", vec!["/bin/sh".to_string()], None, 80, 24)
-            .expect("a session");
-
-        let mut request = format!(
-            "ws://127.0.0.1:{port}/api/terminal/stream?key=stream-key&after=0"
-        )
-        .into_client_request()
-        .unwrap();
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            "Bearer wrong-token".parse().unwrap(),
-        );
-        let error = tokio_tungstenite::connect_async(request)
-            .await
-            .expect_err("the handshake must be refused");
-        match error {
-            tokio_tungstenite::tungstenite::Error::Http(response) => {
-                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-        state.terminals.kill_all();
-    }
 
     #[cfg(unix)]
     #[tokio::test]

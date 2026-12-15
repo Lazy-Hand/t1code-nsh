@@ -32,6 +32,8 @@ import {
   fetchIssueDetail,
   fetchPullRequestDetail,
   fetchPullRequestDiff,
+  fetchPullRequestDiffSlice,
+  type PullRequestDiffSlice,
   listIssuesPage,
   listPullRequestsPage,
   mergePullRequest,
@@ -910,7 +912,8 @@ export function PullRequestsPage(props: {
   const detail = signal<PullRequestDetail | null>(null);
   const detailLoading = signal(false);
   const detailTab = signal<PrDetailTab>("summary");
-  const diffText = signal<string | null>(null);
+  const diffSlice = signal<PullRequestDiffSlice | null>(null);
+  const diffLoadingMore = signal(false);
   const commentDraft = signal("");
   const actionBusy = signal(false);
   const actionNote = signal("");
@@ -1008,16 +1011,51 @@ export function PullRequestsPage(props: {
     selected.set(item);
     detailVisible.set(true);
     detailTab.set("summary");
-    diffText.set(null);
+    diffSlice.set(null);
     actionNote.set("");
     reloadDetail(item);
   };
 
   const openCodeTab = (item: PullRequestListItem) => {
     detailTab.set("code");
-    if (diffText() === null) {
-      void fetchPullRequestDiff(item.repository, item.number, envFor(item.projectId), props.projects.find((p) => p.id === item.projectId)?.path).then((d) => diffText.set(d));
+    if (diffSlice() === null) {
+      void fetchPullRequestDiffSlice(
+        item.repository,
+        item.number,
+        envFor(item.projectId),
+        props.projects.find((p) => p.id === item.projectId)?.path,
+      ).then((s) => {
+        if (selected()?.number === item.number) diffSlice.set(s);
+      });
     }
+  };
+
+  /** Appends the next diff page (contracts cursor paging). */
+  const loadMoreDiff = () => {
+    const item = selected();
+    const slice = diffSlice();
+    if (!item || !slice?.nextCursor || diffLoadingMore()) return;
+    diffLoadingMore.set(true);
+    void fetchPullRequestDiffSlice(
+      item.repository,
+      item.number,
+      envFor(item.projectId),
+      props.projects.find((p) => p.id === item.projectId)?.path,
+      { cursor: slice.nextCursor },
+    ).then((next) => {
+      diffLoadingMore.set(false);
+      if (!next || selected()?.number !== item.number) return;
+      diffSlice.set({
+        patch: slice.patch + next.patch,
+        truncated: next.truncated,
+        nextCursor: next.nextCursor,
+        omittedFileStats: [
+          ...(slice.omittedFileStats ?? []),
+          ...(next.omittedFileStats ?? []),
+        ],
+        withheldFilesReadable: next.withheldFilesReadable ?? slice.withheldFilesReadable,
+      });
+    });
   };
 
   /** Second press on "Enable auto-merge" confirms (original inline confirm). */
@@ -1578,12 +1616,40 @@ export function PullRequestsPage(props: {
           </View>
         </View>
         {tab === "code" ? (
-          diffText() === null ? (
+          diffSlice() === null ? (
             <View class="flex-1 items-center justify-center">
               <Text class="text-sm text-muted-foreground">{t("Loading...")}</Text>
             </View>
-          ) : diffText() ? (
-            <DiffView patch={diffText()} layout="unified" class="flex-1" />
+          ) : diffSlice()?.patch ? (
+            <View class="flex-col flex-1 min-h-0">
+              <DiffView patch={diffSlice()!.patch} layout="unified" class="flex-1" />
+              {diffSlice()?.nextCursor ? (
+                <View class="flex-row items-center gap-2 px-3 py-2 border-t border-border/60 shrink-0">
+                  <Button
+                    class="h-8 px-3 items-center justify-center rounded-md border border-border hover:bg-accent"
+                    disabled={diffLoadingMore()}
+                    onPress={loadMoreDiff}
+                  >
+                    <Text class="text-sm">{diffLoadingMore() ? t("Loading...") : t("Load more")}</Text>
+                  </Button>
+                  {diffSlice()?.omittedFileStats?.length ? (
+                    <Text class="text-xs text-muted-foreground">
+                      {t("%{count} file(s) omitted from this diff", {
+                        count: String(diffSlice()!.omittedFileStats!.length),
+                      })}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : diffSlice()?.omittedFileStats?.length ? (
+                <View class="px-3 py-2 border-t border-border/60 shrink-0">
+                  <Text class="text-xs text-muted-foreground">
+                    {t("%{count} file(s) omitted from this diff", {
+                      count: String(diffSlice()!.omittedFileStats!.length),
+                    })}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
           ) : (
             <View class="flex-1 items-center justify-center">
               <Text class="text-sm text-muted-foreground">{t("Nothing has happened here yet.")}</Text>

@@ -163,7 +163,7 @@ function renderStatusRight(thread: Thread) {
 // (dev blueprint / nightly sky in SidebarStageBackdrop.tsx) resolved by
 // channel, and the release channel — the original desktop app included —
 // resolves to no backdrop at all. NSH is a desktop shell, so the header
-// stays uncolored (dev/nightly backdrop art is not ported; see PLAN.md).
+// stays uncolored (dev/nightly backdrop art is not ported).
 
 const machineNameText = (): string =>
   machineName() ?? homedir().split("/").filter(Boolean).pop() ?? "This machine";
@@ -515,7 +515,7 @@ export function Sidebar(props: {
   // exist in the original's boring-sidebar mode (boringSidebarEnabled,
   // default false — contracts settings.ts), which NSH does not implement;
   // groupingMode only scopes logical projects there, and NSH threads
-  // carry a single project. Deviation recorded in docs/PLAN.md.
+  // carry a single project.
   void props.groupingMode;
   const editingId = signal<string | null>(null);
   const renameDraft = signal("");
@@ -922,7 +922,7 @@ export function Sidebar(props: {
     // ThreadHoverCardTrigger): title + project/environment/branch/
     // worktree/model rows, PR footer when present. Host-pressure,
     // branch-mismatch, terminal-count and provider-history rows have
-    // no NSH data source (see PLAN.md deviations).
+    // no NSH data source.
     const hoverBrand = brandIconName(thread.model?.split("/")[0] ?? "opencode");
     const worktreeLeaf = (thread.workspacePath ?? "")
       .trim()

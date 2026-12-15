@@ -9,8 +9,8 @@ This repo is a rewrite of `/Users/lazyhand/workspace/t1-code`. Before
 implementing any UI or feature, read the original source for that exact
 thing first — the component, its CSS variables, and the constants in
 `packages/contracts` / `apps/web/src` (ranges, defaults, labels,
-option values). Cite the source files you used (in `docs/PLAN.md` status
-notes or your summary) and use the original's values verbatim; do not
+option values). Cite the source files you used (in your summary)
+and use the original's values verbatim; do not
 invent approximations from memory or from screenshots alone. If NSH
 cannot support something the original does, implement the closest
 equivalent and record the deviation + source reference explicitly —
@@ -41,7 +41,7 @@ explicitly instead of implying coverage.
 - `src/data.ts` — demo seed projects/threads/messages/patch (also the
   fallback when real reads are unavailable). `src/Sidebar.tsx`,
   `src/ThreadView.tsx`, `src/RightPanel.tsx` (Diff / Terminal / Files tabs)
-  render it. Plan: `docs/PLAN.md` (M0–M4 implemented; see status notes there).
+  render it.
 - `src/SettingsView.tsx` + `src/theme.ts` — settings as a full-window
   modal (gear in sidebar footer opens it; dim backdrop closes on click):
   grouped category sidebar with search, Appearance page functional

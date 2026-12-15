@@ -12,7 +12,7 @@ import {
 } from "./branchPicker";
 import { parseRemoteRefs, type VcsRefLike } from "./baseRefChoices";
 
-// Real workspace reads (Milestone 2 of docs/PLAN.md), with demo fallback.
+// Real workspace reads, with demo fallback.
 // fs reads and the git child's cwd need capabilities.fs roots for the
 // project directory in nsh.json; when denied (e.g. headless test runner),
 // callers fall back to the demo listings and surface the reason.

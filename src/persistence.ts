@@ -4,7 +4,7 @@ import type { ProjectIconColor, ProjectIconOverride, Thread } from "./data";
 import { PROJECT_ICON_COLORS } from "./data";
 import { clampReadAloudSpeed } from "./readAloud";
 
-// Thread persistence (Milestone 4 of docs/PLAN.md) via NSH Storage.
+// Thread persistence via NSH Storage.
 // Missing or corrupted data falls back to the demo seed in App.tsx.
 
 export const STORAGE_KEY = "t1code-nsh.threads.v1";
@@ -617,7 +617,7 @@ export async function saveGeneralSettings(s: GeneralSettings): Promise<void> {
 
 // T3-managed MCP servers (original contracts McpServerConfig): stored
 // in NSH settings and shown on the Tools page; agents runtime injection
-// is not wired yet (see docs/PLAN.md deviation). Variables whose value
+// is not wired yet. Variables whose value
 // lives in the secret store come back redacted (valueRedacted).
 export interface McpVariableConfig {
   name: string;
@@ -1938,7 +1938,7 @@ export async function saveBrowserSettings(s: BrowserSettings): Promise<void> {
 // exist for opencode/pi (HTTP/RPC), claudeAgent (stream-json), codex
 // (app-server) and the ACP family (fx, kiro, antigravity, acpRegistry,
 // custom local-command). cursor/grok/muse kinds parse and register but
-// have no NSH transport yet (deviation recorded in docs/PLAN.md).
+// have no NSH transport yet.
 // The legacy NSH slug "claude" migrates to "claudeAgent" on parse.
 export type ProviderDriverKind =
   | "opencode"
@@ -2867,7 +2867,7 @@ export async function saveDeviceHosts(state: DeviceHostsState): Promise<void> {
 // --- Environments (original Connections: saved backends) ------------------
 // Phase 1 registry: SSH machines NSH can later run agents on. The built-in
 // local environment is implicit (id "local", never stored — same
-// reservation as device hosts). See docs/PLAN.md Environments plan.
+// reservation as device hosts).
 
 export interface EnvironmentRecord {
   id: string;
