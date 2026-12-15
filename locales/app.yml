@@ -7280,3 +7280,30 @@ _version: 2
 "What should we build in %{project}?":
   en: "What should we build in %{project}?"
   zh: "要在 %{project} 中构建什么？"
+"Copy version":
+  en: "Copy version"
+  zh: "复制版本"
+"Copy version %{version}":
+  en: "Copy version %{version}"
+  zh: "复制版本 %{version}"
+"Could not copy version":
+  en: "Could not copy version"
+  zh: "无法复制版本"
+"Dismiss":
+  en: "Dismiss"
+  zh: "忽略"
+"Compacts automatically at about %{tokens} tokens.":
+  en: "Compacts automatically at about %{tokens} tokens."
+  zh: "约在 %{tokens} token 时自动压缩。"
+"Context compacts automatically when needed.":
+  en: "Context compacts automatically when needed."
+  zh: "上下文会在需要时自动压缩。"
+"Enjoying T3 Code?":
+  en: "Enjoying T3 Code?"
+  zh: "喜欢 T3 Code 吗？"
+"Give us a star on GitHub to let us know!":
+  en: "Give us a star on GitHub to let us know!"
+  zh: "在 GitHub 上给我们一颗星，让我们知道！"
+"Star on GitHub":
+  en: "Star on GitHub"
+  zh: "在 GitHub 上加星"

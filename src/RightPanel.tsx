@@ -147,6 +147,8 @@ export function formatDiffCount(count: number): string {
 export interface DetailsContextUsage {
   usedTokens: number;
   maxTokens: number | null;
+  /** Auto-compact threshold in tokens (original snapshot): the bar tick. */
+  autoCompactTokens?: number | null;
   inputTokens: number | null;
   cachedInputTokens: number | null;
   outputTokens: number | null;
@@ -156,6 +158,8 @@ function DetailsBarRow(props: {
   label: string;
   fillPct: number | null;
   fillColor?: string;
+  /** Marker position 0..100 on the bar (original UsageRow tick). */
+  tickPct?: number | null;
   value: string;
   ariaLabel?: string;
   tooltip?: string;
@@ -169,17 +173,31 @@ function DetailsBarRow(props: {
     >
       <Text class="w-14 shrink-0 truncate text-xs text-muted-foreground">{props.label}</Text>
       {props.fillPct !== null ? (
-        <View class="flex-1 flex-row h-[3px] rounded-full bg-muted-foreground/30 overflow-hidden">
-          {props.fillPct > 0 ? (
+        <View class="flex-1 relative">
+          <View class="flex-row h-[3px] rounded-full bg-muted-foreground/30 overflow-hidden">
+            {props.fillPct > 0 ? (
+              <View
+                class="h-full rounded-full bg-muted-foreground"
+                style={{
+                  flex: props.fillPct,
+                  ...(props.fillColor ? { backgroundColor: props.fillColor } : {}),
+                }}
+              />
+            ) : null}
+            {props.fillPct < 100 ? <View style={{ flex: 100 - props.fillPct }} /> : null}
+          </View>
+          {props.tickPct != null ? (
             <View
-              class="h-full rounded-full bg-muted-foreground"
+              class="bg-foreground/60"
               style={{
-                flex: props.fillPct,
-                ...(props.fillColor ? { backgroundColor: props.fillColor } : {}),
+                position: "absolute",
+                top: -3,
+                height: 9,
+                width: 1,
+                left: `${props.tickPct}%`,
               }}
             />
           ) : null}
-          {props.fillPct < 100 ? <View style={{ flex: 100 - props.fillPct }} /> : null}
         </View>
       ) : (
         <View class="flex-1" />
@@ -397,6 +415,13 @@ export function DetailsCard(props: {
     if (used >= 80) return "#d97706";
     return undefined;
   };
+  /** Auto-compact tick position (original ThreadDetailsContext tick). */
+  const ctxTickPct = () => {
+    const c = ctxUsage();
+    if (!c?.autoCompactTokens || !c.maxTokens || c.maxTokens <= 0) return null;
+    const t = c.autoCompactTokens;
+    return t > 0 && t < c.maxTokens ? (t / c.maxTokens) * 100 : null;
+  };
   const ctxValue = () => {
     const c = ctxUsage();
     if (!c) return "";
@@ -424,22 +449,10 @@ export function DetailsCard(props: {
         }),
       );
     }
-    if (c.inputTokens !== null) {
+    if (c.autoCompactTokens && c.autoCompactTokens > 0) {
       lines.push(
-        c.cachedInputTokens !== null && c.cachedInputTokens > 0
-          ? t("Input: %{tokens} tokens, %{cached} cached", {
-              tokens: formatContextWindowTokens(c.inputTokens),
-              cached: formatContextWindowTokens(c.cachedInputTokens),
-            })
-          : t("Input: %{tokens} tokens", {
-              tokens: formatContextWindowTokens(c.inputTokens),
-            }),
-      );
-    }
-    if (c.outputTokens !== null) {
-      lines.push(
-        t("Output: %{tokens} tokens", {
-          tokens: formatContextWindowTokens(c.outputTokens),
+        t("Compacts automatically at about %{tokens} tokens.", {
+          tokens: c.autoCompactTokens.toLocaleString("en-US"),
         }),
       );
     }
@@ -843,6 +856,7 @@ export function DetailsCard(props: {
                   label={t("Context")}
                   fillPct={ctxUsedPct()}
                   fillColor={ctxToneColor()}
+                  tickPct={ctxTickPct()}
                   value={ctxValue()}
                   ariaLabel={ctxAria()}
                   tooltip={ctxTooltip()}

@@ -5035,6 +5035,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                         usedTokens:
                           usage.input + usage.cacheRead + usage.cacheWrite + usage.output,
                         maxTokens: model?.contextWindow ?? null,
+                        autoCompactTokens: model?.autoCompactThreshold ?? null,
                         inputTokens: usage.input,
                         cachedInputTokens: usage.cacheRead,
                         outputTokens: usage.output,

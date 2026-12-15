@@ -5358,9 +5358,24 @@ const renderAbout = () => {
         <View class="border border-border rounded-lg px-4">
           <SettingRow
             first
-            label={version ? t("Version") + " " + version : t("Version")}
+            label={t("Version")}
             description={t("Current version of the application.")}
-          />
+          >
+            {version ? (
+              <Button
+                class="h-7 px-1.5 items-center justify-center rounded-md hover:bg-accent"
+                accessibilityLabel={t("Copy version %{version}", { version })}
+                tooltip={t("Copy version")}
+                onPress={() => {
+                  void Clipboard.writeText(version)
+                    .then(() => flashSettingsToast(t("Copied")))
+                    .catch(() => flashSettingsToast(t("Could not copy version")));
+                }}
+              >
+                <Text class="text-xs font-medium text-muted-foreground">{version}</Text>
+              </Button>
+            ) : null}
+          </SettingRow>
         </View>
       </View>
       <View class="gap-3">

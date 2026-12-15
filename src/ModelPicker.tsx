@@ -366,23 +366,21 @@ export function ModelPicker(props: {
     const legacy = visibleRows().filter((r) => r.model.isLegacy);
     if (!legacy.length || query().trim()) return null;
     const expanded = legacyExpanded();
+    // Original (0.1.6 #28076): the toggle trails the list as a plain
+    // Show more / Show less row; expanding reveals legacy models above it.
     return (
       <View>
+        {expanded ? legacy.map(renderModelRow) : null}
         <Button
-          class="w-full flex-row items-center gap-2 rounded-md px-2 h-8 hover:bg-accent"
-          accessibilityLabel={t("Legacy")}
+          class="w-full flex-row items-center gap-2 rounded-md px-2 h-8 hover:bg-accent group"
+          accessibilityLabel={expanded ? t("Show less") : t("Show more")}
           aria-expanded={expanded}
           onPress={() => legacyExpanded.set(!expanded)}
         >
-          <Text class="flex-1 text-left text-sm text-foreground">{t("Legacy")}</Text>
-          <Text class="text-xs text-muted-foreground">
-            {legacy.length === 1
-              ? t("%{count} model", { count: "1" })
-              : t("%{count} models", { count: String(legacy.length) })}
+          <Text class="flex-1 text-left text-sm text-muted-foreground group-hover:text-foreground">
+            {expanded ? t("Show less") : t("Show more")}
           </Text>
-          <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />
         </Button>
-        {expanded ? legacy.map(renderModelRow) : null}
       </View>
     );
   };

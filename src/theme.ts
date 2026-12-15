@@ -991,7 +991,10 @@ export function resolveFonts(s: AppearanceSettings): ResolvedFonts {
     prompt,
     code,
     terminal,
-    promptSize: s.separateFonts ? s.promptSize : 14,
+    // Not separate: the prompt box follows the interface size (original
+    // applyAppearanceFontVariables uses the scaled text-sm, 0.875rem).
+    // NSH has no root scale, so 0.875 * interfaceSize (14 at the default 16).
+    promptSize: s.separateFonts ? s.promptSize : Math.round(s.interfaceSize * 0.875),
     codeSize: s.codeSize,
     terminalSize: s.separateFonts ? s.terminalSize : s.codeSize,
   };

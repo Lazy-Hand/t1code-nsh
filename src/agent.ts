@@ -9337,6 +9337,9 @@ export interface CatalogModelItem {
   label: string;
   efforts?: string[];
   contextWindow?: number;
+  /** Auto-compact threshold in tokens when the catalog carries one
+   * (original snapshot autoCompactThreshold); drives the details tick. */
+  autoCompactThreshold?: number;
   descriptors?: CustomModelDescriptor[];
   isDefault?: boolean;
   badge?: string;
@@ -9459,6 +9462,9 @@ export function parseProviderCatalog(payload: unknown): ModelCatalog {
           : {}),
         ...(typeof limitCtx === "number" && limitCtx > 0
           ? { contextWindow: limitCtx }
+          : {}),
+        ...(typeof m?.autoCompactThreshold === "number" && m.autoCompactThreshold > 0
+          ? { autoCompactThreshold: m.autoCompactThreshold }
           : {}),
         ...catalogFlags(m),
       });
