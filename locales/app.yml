@@ -2771,6 +2771,33 @@ _version: 2
 "Current checkout":
   en: "Current checkout"
   zh: "当前工作副本"
+"Choose a project":
+  en: "Choose a project"
+  zh: "选择项目"
+"Import projects and their threads":
+  en: "Import projects and their threads"
+  zh: "导入项目及其会话"
+"Your projects":
+  en: "Your projects"
+  zh: "你的项目"
+"Default actions":
+  en: "Default actions"
+  zh: "默认操作"
+"Inherited by every project on this environment unless overridden.":
+  en: "Inherited by every project on this environment unless overridden."
+  zh: "此环境中的每个项目都会继承，除非另行覆盖。"
+"Runs in this checkout or its worktree, with an optional shortcut.":
+  en: "Runs in this checkout or its worktree, with an optional shortcut."
+  zh: "在此工作副本或其工作树中运行，可设置快捷键。"
+"Runs in each project's checkout or its worktree, with an optional shortcut.":
+  en: "Runs in each project's checkout or its worktree, with an optional shortcut."
+  zh: "在每个项目的工作副本或其工作树中运行，可设置快捷键。"
+"Add folder":
+  en: "Add folder"
+  zh: "添加文件夹"
+"Worktree layout commands are not available in NSH yet — there is no server project record to store them on. Added folders become sibling projects rather than tracked folders of this project.":
+  en: "Worktree layout commands are not available in NSH yet — there is no server project record to store them on. Added folders become sibling projects rather than tracked folders of this project."
+  zh: "工作树布局命令在 NSH 中尚不可用——没有服务器项目记录可存储。添加的文件夹会成为同级项目，而不是此项目的跟踪文件夹。"
 "Could not generate a title.":
   en: "Could not generate a title."
   zh: "无法生成标题。"

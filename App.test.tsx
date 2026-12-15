@@ -8221,7 +8221,9 @@ test("settings project actions form adds, displays badges, and persists", async 
       raw.includes('"previewUrl":"http://localhost:3000"')
     );
   });
-  await app.press("label:Back to all projects");
+  // Back via the scope bar (the page follows the global scope now).
+  await app.press("label:Project: t1code-nsh");
+  await app.press("label:All projects");
   await app.waitUntil(() =>
     app.texts().includes("Choose a project to manage its name, icon, checkouts and actions."),
   );

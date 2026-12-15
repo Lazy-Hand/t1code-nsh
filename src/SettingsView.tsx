@@ -11458,6 +11458,15 @@ const renderWorktrees = () => {
 // Projects / Source control / Worktrees pages (single-device collapse of the
 // original scoped panels; sources cited in persistence.ts).
 const projId = signal("");
+// The page follows the settings-shell scope bar (one picker, like the
+// original SettingsScopeSentence): selecting a project above — or a list
+// row below, which writes the same scope — drives this page's detail.
+effect(() => {
+  if (section() !== "projects") return;
+  if (projId() !== props.settingsScopeProject) {
+    projId.set(props.settingsScopeProject);
+  }
+});
 const iconPickerOpen = signal(false);
 const iconPickerMode = signal<"lucide" | "monogram">("lucide");
 const iconPickerName = signal("terminal");
@@ -11521,6 +11530,15 @@ const pd = (): ProjectDefaults =>
   props.projectSettings[scopeKey()] ?? defaultProjectDefaults();
 const setPd = (patch: Partial<ProjectDefaults>) =>
   props.onProjectChange(scopeKey(), patch);
+const modelEfforts = () => {
+  const m = pd().model;
+  if (!m) return null;
+  const provider = props.catalog?.providers.find((p) => p.id === m.providerID);
+  const entry = provider?.models.find((x) => x.id === m.modelID);
+  return entry?.efforts?.length ? entry.efforts : null;
+};
+const effortLabelOf = (e?: string) =>
+  !e || e === "default" ? t("Default") : e.charAt(0).toUpperCase() + e.slice(1);
 const resetActionForm = () => {
   actionFormOpen.set(false);
   actionEditId.set(null);
@@ -11751,6 +11769,14 @@ const renderProjects = () => {
       : undefined;
     return env?.label ?? t("Local");
   };
+  const importEnvLabel = () => {
+    const env =
+      props.settingsScopeEnv && props.settingsScopeEnv !== "all"
+        ? props.environments.find((e) => e.id === props.settingsScopeEnv)
+        : (props.environments.find((e) => e.id === LOCAL_ENVIRONMENT_ID) ??
+          props.environments[0]);
+    return env?.label ?? t("Local");
+  };
   const renderProjectBadge = (
     project: { name: string; icon?: ProjectIconOverride | null },
     size: "sm" | "md" | "lg",
@@ -11840,15 +11866,11 @@ const renderProjects = () => {
   };
   const renderActionsCard = () => (
     <View class="gap-3">
-      <Text class="text-base font-semibold text-foreground">{t("Actions")}</Text>
-      <View class="border border-border rounded-lg px-4">
-        <SettingRow
-          first
-          label={t("Actions")}
-          description={t("Commands that run in this project's checkout or its worktree, with optional shortcuts.")}
-        >
-          <View class="flex-row items-center gap-2 justify-end">
-            {projId() && importableScripts().length > 0 ? (
+      <View class="flex-row items-center gap-2">
+        <Text class="flex-1 text-base font-semibold text-foreground">
+          {projId() ? t("Actions") : t("Default actions")}
+        </Text>
+        {projId() && importableScripts().length > 0 ? (
               <Menu
                 trigger={
                   <View
@@ -11893,24 +11915,18 @@ const renderProjects = () => {
                   </Text>
                 </MenuItem>
               </Menu>
-            ) : null}
-            <Button
-              class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
-              accessibilityLabel={t("Add action")}
-              onPress={openNewActionForm}
-            >
-              <Icon name="plus" size={14} />
-              <Text class="text-sm text-foreground">{t("Add action")}</Text>
-            </Button>
-          </View>
-        </SettingRow>
-        {pd().actions.length === 0 ? (
-          <View class="py-3 border-t border-border/60">
-            <Text class="text-xs text-muted-foreground">{t("No actions configured.")}</Text>
-          </View>
         ) : null}
-        {pd().actions.map((a) => (
-          <View class="flex-row items-center gap-2.5 py-2.5 border-t border-border/60">
+      </View>
+      {!projId() ? (
+        <Text class="text-sm text-muted-foreground">
+          {t("Inherited by every project on this environment unless overridden.")}
+        </Text>
+      ) : null}
+      <View class="border border-border rounded-lg px-4">
+        {pd().actions.map((a, idx) => (
+          <View
+            class={`flex-row items-center gap-2.5 py-2.5 ${idx > 0 ? "border-t border-border/60" : ""}`}
+          >
             <Icon name={PROJECT_ACTION_ICON_NAMES[a.icon ?? "play"]} size={14} />
             <View class="flex-1 gap-0.5">
               <View class="flex-row flex-wrap items-center gap-1.5">
@@ -11966,78 +11982,71 @@ const renderProjects = () => {
             </Button>
           </View>
         ))}
+        {pd().actions.length === 0 ? (
+          <View class="py-3">
+            <Text class="text-sm text-muted-foreground">{t("No actions configured.")}</Text>
+          </View>
+        ) : null}
+        <SettingRow
+          label={t("Add action")}
+          description={
+            projId()
+              ? t("Runs in this checkout or its worktree, with an optional shortcut.")
+              : t("Runs in each project's checkout or its worktree, with an optional shortcut.")
+          }
+        >
+          <Button
+            class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+            accessibilityLabel={t("Add action")}
+            onPress={openNewActionForm}
+          >
+            <Icon name="plus" size={14} />
+            <Text class="text-sm text-foreground">{t("Add")}</Text>
+          </Button>
+        </SettingRow>
       </View>
     </View>
   );
   return (
     <View class="gap-6">
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-sm text-muted-foreground">{t("Applying settings for")}</Text>
-        <Menu
-          trigger={
-            <View
-              class="h-8 px-2.5 flex-row items-center gap-2 rounded-md border border-border bg-background hover:bg-accent"
-              accessibilityLabel={selectedProject() ? selectedProject()!.name : t("All projects")}
-            >
-              {selectedProject() ? (
-                renderProjectBadge(selectedProject()!, "sm")
-              ) : (
-                <Icon name="folder-tree" size={14} />
-              )}
-              <Text class="text-sm font-medium text-foreground">
-                {selectedProject() ? selectedProject()!.name : t("All projects")}
-              </Text>
-              <Icon name="chevron-down" size={13} />
-            </View>
-          }
-          popupClass="min-w-60 rounded-lg bg-popover border border-border p-1 shadow-lg"
-        >
-          <MenuItem
-            class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
-            onSelect={() => {
-              projId.set("");
-              resetActionForm();
-            }}
-          >
-            <Icon name="folder-tree" size={14} />
-            <Text class="flex-1 text-sm text-foreground">{t("All projects")}</Text>
-            {!projId() ? <Icon name="check" size={13} /> : null}
-          </MenuItem>
-          {props.projects.map((p) => (
-            <MenuItem
-              class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
-              onSelect={() => {
-                projId.set(p.id);
-                resetActionForm();
-              }}
-            >
-              {renderProjectBadge(p, "sm")}
-              <View class="flex-1">
-                <Text class="text-sm text-foreground">{p.name}</Text>
-                {p.path ? (
-                  <Text class="text-[11px] text-muted-foreground">{p.path}</Text>
-                ) : null}
-              </View>
-              {projId() === p.id ? <Icon name="check" size={13} /> : null}
-            </MenuItem>
-          ))}
-        </Menu>
-        <Button
-          class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
-          accessibilityLabel={t("Add project")}
-          onPress={() => openAddProjectDialog()}
-        >
-          <Icon name="plus" size={14} />
-          <Text class="text-sm text-foreground">{t("Add project")}</Text>
-        </Button>
-      </View>
       {selectedProject() === null ? (
         <View class="gap-6">
-          {renderActionsCard()}
-          <View class="gap-3">
-            <Text class="text-sm text-muted-foreground">
+          <View class="items-center gap-3 py-6">
+            <View class="size-11 items-center justify-center rounded-lg border border-border bg-background">
+              <Icon name="folder-open" size={20} />
+            </View>
+            <Text class="text-base font-semibold text-foreground">
+              {t("Choose a project")}
+            </Text>
+            <Text class="text-sm text-muted-foreground text-center">
               {t("Choose a project to manage its name, icon, checkouts and actions.")}
             </Text>
+            <Button
+              class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+              accessibilityLabel={t("Add project")}
+              onPress={() => openAddProjectDialog()}
+            >
+              <Icon name="folder-plus" size={14} />
+              <Text class="text-sm text-foreground">{t("Add project")}</Text>
+            </Button>
+          </View>
+          <View class="border border-border rounded-lg px-4">
+            <SettingRow
+              first
+              label={t("Import projects and their threads")}
+              description={importEnvLabel()}
+            >
+              <Button
+                class="h-8 px-2.5 items-center justify-center rounded-md border border-border hover:bg-accent"
+                accessibilityLabel={t("Open")}
+                onPress={() => openAddProjectDialog()}
+              >
+                <Text class="text-sm text-foreground">{t("Open")}</Text>
+              </Button>
+            </SettingRow>
+          </View>
+          <View class="gap-3">
+            <Text class="text-base font-semibold text-foreground">{t("Your projects")}</Text>
             <View class="border border-border rounded-lg overflow-hidden">
               {props.projects.map((p, idx) => (
                 <Button
@@ -12049,20 +12058,24 @@ const renderProjects = () => {
                   onPress={() => {
                     projId.set(p.id);
                     resetActionForm();
+                    props.onSettingsScopeChange(props.settingsScopeEnv, p.id);
                   }}
                 >
                   {renderProjectBadge(p, "md")}
-                  <View class="flex-1 items-start gap-0.5">
-                    <Text class="text-sm font-medium text-foreground">{p.name}</Text>
-                    {p.path ? (
-                      <Text class="text-xs text-muted-foreground">{p.path}</Text>
-                    ) : null}
-                  </View>
+                  <Text class="text-sm font-medium text-foreground">{p.name}</Text>
+                  {p.path ? (
+                    <Text class="flex-1 text-sm text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {p.path}
+                    </Text>
+                  ) : (
+                    <View class="flex-1" />
+                  )}
                   <Icon name="chevron-right" size={15} />
                 </Button>
               ))}
             </View>
           </View>
+          {renderActionsCard()}
         </View>
       ) : (
         <View class="gap-6">
@@ -12172,29 +12185,62 @@ const renderProjects = () => {
                 }
                 resetLabel={t("Reset default model to default")}
               >
-                <ModelSelect
-                  catalog={props.catalog}
-                  value={pd().model}
-                  noneLabel={t("App default")}
-                  accessibilityLabel={t("Model")}
-                  onChange={(sel) => setPd({ model: sel })}
-                />
+                <View class="flex-row items-center gap-2 justify-end">
+                  <ModelSelect
+                    catalog={props.catalog}
+                    value={pd().model}
+                    noneLabel={props.threadDefaults.model?.label ?? t("App default")}
+                    accessibilityLabel={t("Model")}
+                    onChange={(sel) => setPd({ model: sel })}
+                  />
+                  {modelEfforts() ? (
+                    <Menu
+                      trigger={
+                        <View
+                          class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border bg-background hover:bg-accent"
+                          accessibilityLabel={t("Effort") + ": " + effortLabelOf(pd().model?.effort)}
+                        >
+                          <Text class="text-sm text-foreground">
+                            {effortLabelOf(pd().model?.effort)}
+                          </Text>
+                          <Icon name="chevron-down" size={13} />
+                        </View>
+                      }
+                      popupClass="min-w-40 rounded-lg bg-popover border border-border p-1 shadow-lg"
+                    >
+                      {modelEfforts()!.map((e) => (
+                        <MenuItem
+                          class="flex-row items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                          accessibilityLabel={effortLabelOf(e)}
+                          onSelect={() => {
+                            const m = pd().model;
+                            if (m) setPd({ model: { ...m, effort: e } });
+                          }}
+                        >
+                          <Text class="flex-1">{effortLabelOf(e)}</Text>
+                          {(pd().model?.effort ?? "default") === e ? (
+                            <Icon name="check" size={13} />
+                          ) : null}
+                        </MenuItem>
+                      ))}
+                    </Menu>
+                  ) : null}
+                </View>
               </SettingRow>
               <SettingRow
                 label={t("Workspace")}
                 description={t("Where new threads in this project start.")}
               >
                 <MiniSelect
-                  value={pd().envMode ?? "__inherit"}
+                  value={pd().envMode ?? props.threadDefaults.envMode ?? "local"}
                   options={[
-                    { value: "__inherit", label: t("Inherit") },
                     { value: "local", label: t("Current checkout") },
                     { value: "worktree", label: t("New worktree") },
                   ]}
                   accessibilityLabel={t("Default workspace")}
                   onChange={(v) =>
                     setPd({
-                      envMode: v === "worktree" || v === "local" ? v : null,
+                      envMode: v === "worktree" ? "worktree" : "local",
                     })
                   }
                 />
@@ -12202,6 +12248,28 @@ const renderProjects = () => {
             </View>
           </View>
           {renderActionsCard()}
+          <View class="gap-3">
+            <Text class="text-base font-semibold text-foreground">{t("Repositories")}</Text>
+            <View class="border border-border rounded-lg px-4">
+              <SettingRow
+                first
+                label={checkoutEnvLabel()}
+                description={selectedProject()!.path ?? ""}
+              >
+                <Button
+                  class="h-8 px-2.5 flex-row items-center gap-1.5 rounded-md border border-border hover:bg-accent"
+                  accessibilityLabel={t("Add folder")}
+                  onPress={() => {
+                    openAddProjectDialog();
+                    projNameDraft.set(selectedProject()!.name);
+                  }}
+                >
+                  <Icon name="plus" size={14} />
+                  <Text class="text-sm text-foreground">{t("Add folder")}</Text>
+                </Button>
+              </SettingRow>
+            </View>
+          </View>
           <View class="gap-3">
             <Text class="text-base font-semibold text-foreground">{t("Checkouts")}</Text>
             <View class="border border-border rounded-lg px-4">
@@ -12241,7 +12309,7 @@ const renderProjects = () => {
 
           <Text class="text-xs text-muted-foreground">
             {t(
-              "Tracked folders and worktree layout commands are not available in NSH yet — there is no server project record to store them on.",
+              "Worktree layout commands are not available in NSH yet — there is no server project record to store them on. Added folders become sibling projects rather than tracked folders of this project.",
             )}
           </Text>
         </View>
@@ -12405,28 +12473,9 @@ const renderProjects = () => {
       <View class="h-12 w-full flex-row items-center gap-3 border-b border-border pl-5 pr-2">
             <Text class="text-sm text-muted-foreground">{t("Settings")}</Text>
             <Text class="text-sm text-muted-foreground">/</Text>
-            {section() === "projects" && projId() ? (
-              <View class="flex-1 flex-row items-center gap-2">
-                <Button
-                  class="px-1 py-0.5 rounded hover:bg-accent"
-                  accessibilityLabel={t("Back to all projects")}
-                  onPress={() => {
-                    projId.set("");
-                    resetActionForm();
-                  }}
-                >
-                  <Text class="text-sm text-muted-foreground">{activeLabel()}</Text>
-                </Button>
-                <Text class="text-sm text-muted-foreground">/</Text>
-                <Text class="text-sm font-medium text-foreground">
-                  {props.projects.find((p) => p.id === projId())?.name ?? projId()}
-                </Text>
-              </View>
-            ) : (
-              <Text class="flex-1 text-sm font-medium text-foreground">
-                {activeLabel()}
-              </Text>
-            )}
+            <Text class="flex-1 text-sm font-medium text-foreground">
+              {activeLabel()}
+            </Text>
             {section() === "general" ? (
               <Button
                 class="flex-row items-center gap-1.5 rounded-md px-2 py-1 hover:bg-accent"

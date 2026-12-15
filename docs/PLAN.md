@@ -5226,3 +5226,29 @@ sidecar 分发与更新（2026-12-14）：
   50 字 "..."、附件/兜底种子、context 格式化）；thread management 集成用例
   （发送即以种子为标题、fork/undo 不受影响）通过。
   过程注记：truncateTitle 扩展符正则缺 u 标志曾导致误截断，已修复并有断言覆盖。
+
+项目设置页对齐（2026-12-15）：
+  用户对照原版截图（选中项目页 + 未选中列表页）指出 NSH 对不上。原版参考：
+  apps/web/src/components/settings/SettingsScopeSentence.tsx（全局作用域句条单一选择器）、
+  apps/web/src/components/settings/ProjectsSettings.tsx（未选中：PageEmptyState hero +
+  ImportProjectsSection + Your projects + ProjectActionsSettings 殿后）、
+  ProjectSettingsPanel.tsx（Alert → Project 卡 → ProjectDefaultsSettings →
+  ProjectActionsSettings → ProjectRepositoriesSettings → WorktreeLayout →
+  Checkouts → Danger）、ProjectDefaultsSettings.tsx（Model 的 ProviderModelPicker +
+  TraitsPicker、Workspace 两选项有效值）、ProjectActionsSettings.tsx（Default actions
+  标题/继承说明、空状态行、底部添加行）、ProjectRepositoriesSettings.tsx（每 checkout
+  行 + 添加文件夹）。
+  NSH 改动：删页面内第二行选择器和面包屑项目段，projId 与全局作用域双向同步
+  （列表行点击同写全局作用域）；未选中态重排为 hero（文件夹图标/标题/描述/添加项目）
+  → 导入卡 → 你的项目（单行名+路径）→ 默认操作殿后；Actions 卡按原版结构
+  （章节头导入菜单、默认作用域标题 Default actions + 继承说明、动作行→空行→添加行
+  殿后，描述按作用域切换）；Workspace 行去掉 Inherit 选项、显示有效值标签；
+  Model 行无选择时显示全局默认模型名；新增 Repositories 段（当前 checkout 行 +
+  添加文件夹）。
+  偏差：Choose file（favicon 文件模式）仍未移植（既有偏差，Picker 无路径回传）；
+  添加文件夹在 NSH 模型下新建同级项目而非跟踪文件夹；Checkouts 分组选择器与
+  移除 checkout 未移植（NSH 无分组模型）；Worktree layout 段缺失（页脚注说明）；
+  导入卡打开为添加项目对话框（无 welcome 导入页）；Model 行仍为下拉选择器形态
+  （effort 按钮仅在已选模型且目录带 efforts 时出现）。
+  验证：nsh check 0；macOS 宿主两态截图与原版逐项核对；settings project actions
+  集成用例按新回退路径（全局作用域条）更新并通过。
