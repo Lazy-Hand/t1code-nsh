@@ -62,6 +62,10 @@ export interface Thread {
   runStartedAt?: number;
   /** Epoch ms the thread was created (original createdAt). */
   createdAt?: number;
+  /** Unsent draft (original DraftThreadState with promotedTo == null): not a
+   * thread record yet — hidden from the sidebar while the composer is empty,
+   * not persisted, and promoted (draft cleared) by the first send. */
+  draft?: boolean;
   /** Epoch ms the thread was archived (original archivedAt). */
   archivedAt?: number;
   /** Archived threads leave the sidebar lists and live on the Archived settings page. */

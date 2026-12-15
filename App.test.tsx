@@ -3335,9 +3335,6 @@ test("new thread env chip switches to worktree and send degrades gracefully", as
   await app.press("New thread");
   await app.waitUntil(() => app.texts().includes("Worktree"));
   await app.press("Worktree");
-  await app.waitUntil(() =>
-    (app.storage()[STORAGE_KEY] ?? "").includes('"envMode":"worktree"'),
-  );
   await app.type("Ask anything. @ files, $ skills, / commands", "hello from worktree");
   await app.press("Send message");
   // Headless has no process spawn: worktree creation fails with a visible
@@ -3347,6 +3344,42 @@ test("new thread env chip switches to worktree and send degrades gracefully", as
       app.texts().some((x) => x.includes("Demo reply")) ||
       app.texts().some((x) => x.includes("OpenCode unavailable")),
     { timeout: 30000 },
+  );
+  // The env mode lands on the persisted record once the send promotes the draft.
+  await app.waitUntil(() =>
+    (app.storage()[STORAGE_KEY] ?? "").includes('"envMode":"worktree"'),
+  );
+});
+
+test("new thread stays a draft until the first message is sent", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.press("New thread");
+  // The draft opens in the main pane without a sidebar record or a
+  // persisted thread (original DraftThreadState before promotion).
+  await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
+  // Only the chat header names it; no sidebar row yet.
+  expect(app.texts().filter((x) => x === "Untitled thread").length).toBe(1);
+  expect((app.storage()[STORAGE_KEY] ?? "").includes("Untitled thread")).toBe(false);
+  // Typed content lists the draft row with its preview (SidebarDraftBlock).
+  await app.type(
+    "Ask anything. @ files, $ skills, / commands",
+    "Draft preview sentence here",
+  );
+  await app.waitUntil(() => app.texts().some((x) => x === "Draft preview sentence here"));
+  expect((app.storage()[STORAGE_KEY] ?? "").includes('"title":"Draft preview sentence here"')).toBe(false);
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+  await app.waitUntil(() =>
+    (JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? []).some(
+      (t: { title: string; draft?: boolean }) =>
+        t.title === "Draft preview sentence here" && !t.draft,
+    ),
   );
 });
 
@@ -6784,14 +6817,27 @@ test("keybindings: new thread, pin and thread cycle wired", async () => {
   const rawThreads = () => JSON.parse(app.storage()[STORAGE_KEY] ?? "{}");
   await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
   await app.keyboard.press("mod+n");
-  await app.waitUntil(() => app.texts().some((x) => x === "Untitled thread"));
+  // A new thread is an unsent draft: no sidebar record until it is sent.
+  await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
+  // Only the chat header names it; no sidebar row yet.
+  expect(app.texts().filter((x) => x === "Untitled thread").length).toBe(1);
+  await app.type("Ask anything. @ files, $ skills, / commands", "Pin this thread please");
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
   await app.keyboard.press("mod+shift+p");
-  await app.keyboard.press("mod+n");
   await app.waitUntil(() =>
     (rawThreads().threads ?? []).some(
-      (t: { title: string; pinned?: boolean }) => t.title === "Untitled thread" && t.pinned === true,
+      (t: { title: string; pinned?: boolean }) =>
+        t.title === "Pin this thread please" && t.pinned === true,
     ),
   );
+  await app.keyboard.press("mod+n");
+  await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
   const selBefore = rawThreads().selectedId as string;
   await app.keyboard.press("mod+shift+]");
   await app.waitUntil(() => rawThreads().selectedId !== selBefore);

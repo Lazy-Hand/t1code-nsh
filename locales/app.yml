@@ -4019,6 +4019,12 @@ _version: 2
 "custom":
   en: "custom"
   zh: "自定义"
+"%{count} attachment":
+  en: "%{count} attachment"
+  zh: "%{count} 个附件"
+"%{count} attachments":
+  en: "%{count} attachments"
+  zh: "%{count} 个附件"
 "%{count} favorite":
   en: "%{count} favorite"
   zh: "%{count} 个收藏"

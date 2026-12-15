@@ -107,8 +107,11 @@ export function currentPersisted(
 ): PersistedState {
   // Strip attachment dataUrls: they can be megabytes each; persisted
   // threads keep name/mime/size and render file rows instead of
-  // image thumbnails after a reload.
-  const stripped = threads.map((t) => ({
+  // image thumbnails after a reload. Drafts are not thread records yet
+  // (original promotedTo == null) and stay unpersisted until promoted.
+  const stripped = threads
+    .filter((t) => !t.draft)
+    .map((t) => ({
     ...t,
     messages: t.messages.map((m) =>
       m.attachments?.length

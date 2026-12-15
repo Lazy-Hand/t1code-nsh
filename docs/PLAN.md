@@ -5101,3 +5101,19 @@ sidecar 分发与更新（2026-12-14）：
   同时修 ensureServerBinary：之前只要 data dir 里有副本就直接返回，重新构建的 sidecar 会被
   旧副本遮住；现在比较候选的 mtime，更新更晚就替换副本（安装升级也会生效）。
   验证：nsh check 0；sh -n install.sh；全量 250 tests。
+
+新建会话先是草稿、发送后才成为线程记录（2026-12-15）：
+  用户反馈：点新建会话立即在侧栏生成记录，与原版不符。原版参考：
+  apps/web/src/hooks/useHandleNewThread.ts（新建只开 DraftThreadState 路由，不建服务端线程）、
+  apps/web/src/composerDraftStore.ts（DraftThreadState.promotedTo，发送时 markDraftThreadPromoting）、
+  apps/web/src/components/sidebar/SidebarDraftBlock.tsx（useSidebarDrafts：草稿仅在 composer 有
+  用户内容时列出，行显示 SquarePen + 第一行预览 + Discard；空草稿不上侧栏）。
+  NSH 修复：Thread 新增 draft 标记（src/data.ts）；newThread/newThreadOnBranch/newThreadInGroup
+  建草稿时置 draft:true 并清掉同项目/同组其它空草稿；侧栏过滤 draft 且无 composer 内容/附件的线程，
+  有内容的草稿行以 draft 预览（首行或 "N attachment(s)"，新增 locales 键）替代标题，经
+  draftPreviews 传入 SidebarRowLines；startTurn 首发时提升（draft:false，meta 对齐
+  markDraftThreadPromoting）；currentPersisted 不落盘草稿；Discard draft 对草稿线程整条移除
+  并回退选择。偏差：原版“仅有终端的草稿也列出”未移植（ThreadView 的 pane 状态不在 App 侧栏
+  过滤器可见范围内）；草稿行仍复用线程行菜单（原版为单独草稿菜单）。
+  验证：nsh check 0；新增 "new thread stays a draft until the first message is sent"；
+  env chip 与 keybindings 用例按新语义调整（发送提升后才落盘）；sidebar 17/draft 3 全过。

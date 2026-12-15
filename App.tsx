@@ -318,6 +318,32 @@ function App() {
   const threads = signal<Thread[]>(initialThreads);
   const drafts = signal<Record<string, string>>({});
   const attachmentsByThread = signal<Record<string, AttachmentInput[]>>({});
+  /** Original draft threads (composerDraftStore DraftThreadState, promotedTo
+   * == null): a new thread is a draft until its first send; it joins the
+   * sidebar only once the composer holds content (SidebarDraftBlock
+   * useSidebarDrafts), and empty drafts are dropped when another new
+   * thread starts for the same project/group. */
+  const draftHasContent = (id: string) =>
+    Boolean(drafts()[id]?.trim()) || (attachmentsByThread()[id]?.length ?? 0) > 0;
+  const draftPreviewFor = (id: string): string => {
+    const firstLine = drafts()[id]?.split("\n")[0]?.trim() ?? "";
+    if (firstLine) return firstLine;
+    const count = attachmentsByThread()[id]?.length ?? 0;
+    return count === 1
+      ? t("%{count} attachment", { count: String(count) })
+      : t("%{count} attachments", { count: String(count) });
+  };
+  const withoutEmptyDrafts = (projectId: string, groupId?: string) =>
+    threads().filter(
+      (t) =>
+        !(
+          t.draft &&
+          t.projectId === projectId &&
+          (groupId === undefined ? !t.group : t.group?.id === groupId) &&
+          t.messages.length === 0 &&
+          !draftHasContent(t.id)
+        ),
+    );
   const stopMarks = new Set<string>();
   const activeStreams = new Set<string>();
   const activeCompact = new Set<string>();
@@ -716,7 +742,7 @@ function App() {
     if (!src) return;
     const id = `t-new-${Date.now()}`;
     threads.set([
-      ...threads(),
+      ...withoutEmptyDrafts(src.projectId),
       {
         id,
         projectId: src.projectId,
@@ -726,6 +752,7 @@ function App() {
         updatedAt: "now",
         model: "opencode (demo)",
         messages: [],
+        draft: true,
       },
     ]);
     selectedId.set(id);
@@ -784,6 +811,24 @@ function App() {
     }
   };
   const discardThreadDraft = (threadId: string) => {
+    // Discarding a draft thread drops the draft itself (original
+    // discardComposerDraft); a real thread only loses its composer text.
+    if (threads().find((x) => x.id === threadId)?.draft) {
+      const remaining = threads().filter((x) => x.id !== threadId);
+      threads.set(remaining);
+      const nextDrafts = { ...drafts() };
+      delete nextDrafts[threadId];
+      drafts.set(nextDrafts);
+      const nextAtts = { ...attachmentsByThread() };
+      delete nextAtts[threadId];
+      attachmentsByThread.set(nextAtts);
+      if (selectedId() === threadId) {
+        const fallback =
+          remaining.find((x) => !x.draft && !x.archived) ?? remaining[0];
+        if (fallback) selectedId.set(fallback.id);
+      }
+      return;
+    }
     drafts.set({ ...drafts(), [threadId]: "" });
   };
   // Back/forward history over locations (original router history): the
@@ -1211,7 +1256,7 @@ function App() {
     const envMode =
       projectSettings()[projectId]?.envMode ?? threadDefaults().envMode;
     threads.set([
-      ...threads(),
+      ...withoutEmptyDrafts(projectId, group.id),
       {
         id,
         projectId,
@@ -1223,6 +1268,7 @@ function App() {
         branch: "main",
         model: "opencode (demo)",
         messages: [],
+        draft: true,
       },
     ]);
     selectedId.set(id);
@@ -2690,6 +2736,14 @@ function App() {
     text: string,
     sendAttachments: AttachmentInput[],
   ) => {
+    // The first send promotes a draft to a thread record (original
+    // markDraftThreadPromoting in composerDraftStore): it joins the
+    // sidebar list and persistence from here on.
+    if (threads().find((x) => x.id === threadId)?.draft) {
+      threads.set(
+        threads().map((x) => (x.id === threadId ? { ...x, draft: false } : x)),
+      );
+    }
     const title = threads().find((x) => x.id === threadId)?.title ?? "";
     agentNote.set(t("OpenCode · connecting…"));
     appendToThread(threadId, "user", text, "running", undefined, {
@@ -4139,7 +4193,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     const envMode =
       projectSettings()[pid]?.envMode ?? threadDefaults().envMode;
     threads.set([
-      ...threads(),
+      ...withoutEmptyDrafts(pid),
       {
         id,
         projectId: pid,
@@ -4150,6 +4204,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         branch: "main",
         model: "opencode (demo)",
         messages: [],
+        draft: true,
       },
     ]);
     selectedId.set(id);
@@ -4184,7 +4239,9 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
           >
             <Sidebar
               projects={allProjects()}
-              threads={threads().filter((t) => !t.archived)}
+              threads={threads().filter(
+                (t) => !t.archived && (!t.draft || draftHasContent(t.id)),
+              )}
               selectedId={selectedId()}
               agentNote={agentNote()}
               onSelect={selectThread}
@@ -4244,6 +4301,11 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 snoozeDialogThread.set(id);
               }}
               draftThreadIds={Object.keys(drafts()).filter((id) => drafts()[id]?.trim())}
+              draftPreviews={Object.fromEntries(
+                threads()
+                  .filter((t) => t.draft)
+                  .map((t) => [t.id, draftPreviewFor(t.id)]),
+              )}
               collapsedGroupIds={collapsedGroups()}
               onToggleGroup={toggleGroupCollapsed}
               onSetThreadGroup={setThreadGroup}

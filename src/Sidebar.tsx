@@ -181,6 +181,9 @@ export function SidebarRowLines(props: {
   scheme: "light" | "dark";
   selected?: boolean;
   hasDraft?: boolean;
+  /** Unsent-draft preview shown instead of the title (original
+   * SidebarDraftRow: the composer's first line, or an attachment count). */
+  draftPreview?: string;
   jumpIndex?: number;
   renderEditor?: () => JSX.Element;
 }) {
@@ -235,7 +238,7 @@ export function SidebarRowLines(props: {
             } ${token.form === "truncate" ? "flex-1 min-w-0" : "flex-1"}`}
             style={token.form === "truncate" ? { numberOfLines: 1 } : undefined}
           >
-            {thread.title}
+            {props.draftPreview ?? thread.title}
           </Text>
         );
       case "environment":
@@ -417,6 +420,7 @@ export function Sidebar(props: {
   onAddProject: () => void;
   onOpenBots: () => void;
   draftThreadIds: string[];
+  draftPreviews?: Record<string, string>;
   onSettleThread: (id: string, settled: boolean) => void;
   onMarkUnread: (id: string, unread: boolean) => void;
   onMoveThreadToProject: (id: string, projectId: string) => void;
@@ -867,6 +871,7 @@ export function Sidebar(props: {
           scheme={activeScheme}
           selected={selected}
           hasDraft={hasDraft}
+          draftPreview={thread.draft ? props.draftPreviews?.[thread.id] : undefined}
           jumpIndex={jumpIndex}
           renderEditor={
             editing
