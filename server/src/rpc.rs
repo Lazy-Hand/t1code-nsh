@@ -759,20 +759,45 @@ fn provider_open(state: &AppState, payload: &Value) -> Result<Value, String> {
                 .collect()
         })
         .unwrap_or_default();
+    let (argv, cwd, env) = if let Some(ssh_value) = payload.get("ssh") {
+        let target = ssh_value
+            .get("target")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "ssh.target is required".to_string())?
+            .to_string();
+        let ssh = crate::provider::SshTarget {
+            target,
+            port: ssh_value.get("port").and_then(Value::as_u64).map(|port| port as u16),
+            identity_file: ssh_value
+                .get("identityFile")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        };
+        let remote_cwd = payload.get("cwd").and_then(Value::as_str).filter(|value| !value.is_empty());
+        (
+            crate::provider::ssh_stdio_argv(&ssh, &argv, remote_cwd, &env),
+            None,
+            Vec::new(),
+        )
+    } else {
+        (argv, cwd, env)
+    };
     let session = state.providers.start_stdio(&key, argv, cwd, env)?;
     Ok(json!({"pid": session.pid, "key": key}))
 }
 
 // ---------------------------------------------------------------------------
-// Codex service-tier ledger extraction (source: CodexUsageHistory
-// resolution inputs, recorded server-side as turns pass through the
-// transport): turn/start lines carry the selected tier; turn/started
-// notifications carry the native turn id. The usage scan resolves
-// unresolved tiers from run/codex-tier-ledger.jsonl.
+// Codex service-tier capture (source: CodexUsageHistory reads the first
+// running selection from the orchestration store): turn/start lines
+// carry the selected tier; turn/started notifications carry the native
+// turn id. The server records the pair in its SQLite tier table
+// (codex_tier) and the usage scan resolves unresolved tiers from it.
 // ---------------------------------------------------------------------------
 
-static TIER_PENDING: std::sync::Mutex<Option<HashMap<String, (String, String, String)>>> =
-    std::sync::Mutex::new(None);
+static TIER_PENDING: std::sync::Mutex<
+    Option<HashMap<String, (String, String, String, Option<String>)>>,
+> = std::sync::Mutex::new(None);
 
 fn tier_speed_for(service_tier: Option<&str>) -> &'static str {
     match service_tier {
@@ -782,7 +807,7 @@ fn tier_speed_for(service_tier: Option<&str>) -> &'static str {
     }
 }
 
-fn tier_pending_from_line(line: &str) -> Option<(String, String, String)> {
+fn tier_pending_from_line(line: &str) -> Option<(String, String, String, Option<String>)> {
     let value: Value = serde_json::from_str(line).ok()?;
     if value.get("method").and_then(Value::as_str) != Some("turn/start") {
         return None;
@@ -799,7 +824,11 @@ fn tier_pending_from_line(line: &str) -> Option<(String, String, String)> {
         .unwrap_or("")
         .to_string();
     let speed = tier_speed_for(params.get("serviceTier").and_then(Value::as_str)).to_string();
-    Some((thread_id, model, speed))
+    let selection_json = params
+        .get("modelSelection")
+        .map(|value| value.to_string())
+        .or_else(|| params.get("serviceTier").map(|_| json!({"serviceTier": params.get("serviceTier"), "model": model}).to_string()));
+    Some((thread_id, model, speed, selection_json))
 }
 
 fn tier_started_turn(line: &str) -> Option<(String, String)> {
@@ -844,38 +873,174 @@ fn record_tier_turn(state: &AppState, key: &str, line: &str) {
             .unwrap_or_else(|poison| poison.into_inner());
         guard.as_mut().and_then(|map| map.remove(key))
     };
-    let (mut session_id, model, tier) = pending.unwrap_or_else(|| {
+    let (mut session_id, model, tier, selection_json) = pending.unwrap_or_else(|| {
         (
             param_thread.clone(),
             String::new(),
             "standard".to_string(),
+            None,
         )
     });
     if session_id.is_empty() {
         session_id = param_thread;
     }
-    let row = json!({
-        "sessionId": session_id,
-        "turnId": turn_id,
-        "model": model,
-        "tier": tier,
+    let run_dir = state.config.data_dir.join("run");
+    crate::codex_tier::record_turn(
+        &run_dir,
+        &session_id,
+        &turn_id,
+        &model,
+        &tier,
+        selection_json.as_deref(),
+    );
+}
+
+
+fn opencode_env_key(payload: &Value) -> String {
+    payload
+        .get("envId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("local")
+        .to_string()
+}
+
+fn opencode_ensure_input(payload: &Value) -> Result<crate::opencode::EnsureInput, String> {
+    let env_key = opencode_env_key(payload);
+    let ssh = match payload.get("env") {
+        Some(env) if env.is_object() => Some(crate::provider::SshTarget {
+            target: env
+                .get("target")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "env.target is required".to_string())?
+                .to_string(),
+            port: env.get("port").and_then(Value::as_u64).map(|port| port as u16),
+            identity_file: env
+                .get("identityFile")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }),
+        _ => None,
+    };
+    let env_obj = payload.get("env");
+    Ok(crate::opencode::EnsureInput {
+        env_key,
+        ssh,
+        tunnel_port: env_obj
+            .and_then(|env| env.get("tunnelPort"))
+            .and_then(Value::as_u64)
+            .map(|port| port as u16),
+        remote_serve_port: env_obj
+            .and_then(|env| env.get("remoteServePort"))
+            .and_then(Value::as_u64)
+            .map(|port| port as u16),
+        executable: payload
+            .get("executable")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string),
+        mcp_servers: payload
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .cloned(),
+        preview_content: payload
+            .get("previewContent")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+async fn run_opencode_stream(
+    state: Arc<AppState>,
+    tx: Sender,
+    streams: Streams,
+    id: Value,
+    payload: Value,
+) {
+    let id_key = id_key(Some(&id));
+    let env_key = opencode_env_key(&payload);
+    let path = payload
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let Some(inst) = state.opencode.get(&env_key) else {
+        send_exit_fail(
+            &tx,
+            &id,
+            json!({"_tag": "ProviderError", "message": "opencode serve is not running"}),
+        );
+        return;
+    };
+    let (ack_tx, mut ack_rx) = mpsc::unbounded_channel::<()>();
+    let handle = Arc::new(StreamHandle {
+        ack_tx,
+        cancelled: AtomicBool::new(false),
     });
-    let path = state
-        .config
-        .data_dir
-        .join("run")
-        .join("codex-tier-ledger.jsonl");
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    streams.lock().await.insert(id_key.clone(), Arc::clone(&handle));
+    // Blocking SSE reader on a side thread; frames bridge back through
+    // a std channel and out as RPC chunks under the ack window.
+    let (frame_tx, frame_rx) = std::sync::mpsc::channel::<String>();
+    let registry = Arc::clone(&state.opencode);
+    let thread_path = path.clone();
+    let stream_session = payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let stream_v2 = payload.get("v2").and_then(Value::as_bool).unwrap_or(false);
+    std::thread::spawn(move || {
+        let _ = registry.stream_sse_frames(&inst, &thread_path, &stream_session, stream_v2, |frame| {
+            frame_tx.send(frame).is_ok()
+        });
+        let _ = frame_tx.send("\u{1}__done__".to_string());
+    });
+    let mut window: VecDeque<usize> = VecDeque::new();
+    let mut stream_error: Option<String> = None;
+    loop {
+        if handle.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        while let Ok(()) = ack_rx.try_recv() {
+            window.pop_front();
+        }
+        let window_full = window.len() >= MAX_PENDING_CHUNKS
+            || window.iter().sum::<usize>() >= MAX_PENDING_BYTES;
+        if window_full {
+            tokio::select! {
+                ack = ack_rx.recv() => {
+                    if ack.is_none() { break; }
+                    window.pop_front();
+                }
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+            continue;
+        }
+        match frame_rx.try_recv() {
+            Ok(frame) => {
+                if frame == "\u{1}__done__" {
+                    break;
+                }
+                let parsed: Value = serde_json::from_str(&frame).unwrap_or(Value::String(frame));
+                let event = json!({"event": parsed});
+                let charge = EVENT_OVERHEAD
+                    + serde_json::to_string(&event).map(|text| text.len()).unwrap_or(0);
+                send_chunk(&tx, &id, vec![event]);
+                window.push_back(charge);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                tokio::select! {
+                    _ = ack_rx.recv() => { window.pop_front(); }
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+        }
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        use std::io::Write;
-        let _ = file.write_all(format!("{row}\n").as_bytes());
-    }
+    let _ = &mut stream_error;
+    streams.lock().await.remove(&id_key);
+    send_exit_success(&tx, &id, Value::Null);
 }
 
 async fn handle_request(
@@ -1016,6 +1181,153 @@ async fn handle_request(
             let key = payload.get("key").and_then(Value::as_str).unwrap_or("");
             state.providers.stop(key);
             send_exit_success(&tx, &id, Value::Null);
+        }
+        "opencode.ensure" => {
+            match opencode_ensure_input(&payload) {
+                Ok(input) => {
+                    let state_for_ensure = Arc::clone(&state);
+                    let joined = tokio::task::spawn_blocking(move || {
+                        state_for_ensure.opencode.ensure(
+                            &state_for_ensure.providers,
+                            &state_for_ensure.config.data_dir.clone(),
+                            &input,
+                        )
+                    })
+                    .await;
+                    match joined {
+                        Ok(Ok(inst)) => send_exit_success(
+                            &tx,
+                            &id,
+                            json!({
+                                "baseUrl": inst.base_url,
+                                "major": inst.major,
+                                "pid": inst.pid,
+                                "viaServer": true,
+                            }),
+                        ),
+                        Ok(Err(message)) => send_exit_fail(
+                            &tx,
+                            &id,
+                            json!({"_tag": "ProviderError", "message": message}),
+                        ),
+                        Err(error) => send_exit_fail(
+                            &tx,
+                            &id,
+                            json!({"_tag": "ProviderError", "message": error.to_string()}),
+                        ),
+                    }
+                }
+                Err(message) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": message}),
+                ),
+            }
+        }
+        "opencode.stop" => {
+            let env_key = opencode_env_key(&payload);
+            state.opencode.stop(&state.providers, &env_key);
+            send_exit_success(&tx, &id, Value::Null);
+        }
+        "opencode.request" => {
+            let env_key = opencode_env_key(&payload);
+            let method = payload
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("GET")
+                .to_string();
+            let path = payload
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let body = payload.get("body").cloned();
+            let accept = payload
+                .get("accept")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let registry = Arc::clone(&state.opencode);
+            let joined = tokio::task::spawn_blocking(move || {
+                let inst = registry
+                    .get(&env_key)
+                    .ok_or_else(|| "opencode serve is not running".to_string())?;
+                registry.request(&inst, &method, &path, body.as_ref(), accept.as_deref())
+            })
+            .await;
+            match joined {
+                Ok(Ok((status, text))) => {
+                    let parsed = serde_json::from_str::<Value>(&text).ok();
+                    let mut value = json!({"status": status, "text": text, "json": parsed});
+                    if payload.get("extractAssistantText").and_then(Value::as_bool) == Some(true) {
+                        let assistant_text = parsed
+                            .as_ref()
+                            .map(crate::opencode::extract_assistant_text)
+                            .unwrap_or_default();
+                        value["assistantText"] = json!(assistant_text);
+                    }
+                    send_exit_success(&tx, &id, value);
+                }
+                Ok(Err(message)) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": message}),
+                ),
+                Err(error) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": error.to_string()}),
+                ),
+            }
+        }
+        "opencode.messages" | "opencode.permissions" | "opencode.sessionIdle" => {
+            let env_key = opencode_env_key(&payload);
+            let session_id = payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let v2 = payload.get("v2").and_then(Value::as_bool).unwrap_or(false);
+            let registry = Arc::clone(&state.opencode);
+            let tag_owned = tag.clone();
+            let joined = tokio::task::spawn_blocking(move || {
+                let inst = registry
+                    .get(&env_key)
+                    .ok_or_else(|| "opencode serve is not running".to_string())?;
+                match tag_owned.as_str() {
+                    "opencode.messages" => registry.normalized_messages(
+                        &inst,
+                        &session_id,
+                        v2,
+                        payload
+                            .get("excludeAssistantId")
+                            .and_then(Value::as_str),
+                        payload.get("sinceMs").and_then(Value::as_i64),
+                    ),
+                    "opencode.permissions" => {
+                        registry.normalized_permissions(&inst, &session_id, v2)
+                    }
+                    _ => registry
+                        .session_idle(&inst, &session_id, v2)
+                        .map(|idle| json!({"idle": idle})),
+                }
+            })
+            .await;
+            match joined {
+                Ok(Ok(value)) => send_exit_success(&tx, &id, value),
+                Ok(Err(message)) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": message}),
+                ),
+                Err(error) => send_exit_fail(
+                    &tx,
+                    &id,
+                    json!({"_tag": "ProviderError", "message": error.to_string()}),
+                ),
+            }
+        }
+        "opencode.stream" => {
+            run_opencode_stream(state, tx, streams, id, payload).await;
         }
         "provider.status" => {
             let key = payload.get("key").and_then(Value::as_str).unwrap_or("");

@@ -30,6 +30,9 @@ use sha2::Sha256;
 
 #[cfg(unix)]
 pub mod provider;
+pub mod codex_tier;
+#[cfg(unix)]
+pub mod opencode;
 pub mod pull_request;
 #[cfg(unix)]
 pub mod rpc;
@@ -167,6 +170,10 @@ pub struct AppState {
     /// Agent CLI processes this server owns (the source's provider drivers).
     #[cfg(unix)]
     pub providers: provider::ProviderRegistry,
+    /// OpenCode serve instances this server owns (discovery, lifecycle,
+    /// HTTP gateway; source OpenCodeRuntime).
+    #[cfg(unix)]
+    pub opencode: Arc<opencode::OpenCodeRegistry>,
 }
 
 impl AppState {
@@ -189,6 +196,8 @@ impl AppState {
             terminals: terminal::TerminalRegistry::new(),
             #[cfg(unix)]
             providers: provider::ProviderRegistry::new(),
+            #[cfg(unix)]
+            opencode: Arc::new(opencode::OpenCodeRegistry::default()),
         })
     }
 
@@ -495,6 +504,115 @@ struct UsageScanRequest {
     from_memory: bool,
     #[serde(default, rename = "maxStaleMs")]
     max_stale_ms: Option<i64>,
+    #[serde(default, rename = "sinceDay")]
+    since_day: Option<String>,
+    #[serde(default, rename = "untilDay")]
+    until_day: Option<String>,
+    #[serde(default, rename = "timeZone")]
+    time_zone: Option<String>,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default, rename = "sinceTime")]
+    since_time: Option<String>,
+    #[serde(default, rename = "untilTime")]
+    until_time: Option<String>,
+    #[serde(default)]
+    provisional: bool,
+    #[serde(default, rename = "awaitRefresh")]
+    await_refresh: bool,
+    #[serde(default, rename = "ifRevision")]
+    if_revision: Option<String>,
+    #[serde(default, rename = "modelFilter")]
+    model_filter: Option<Value>,
+    #[serde(default, rename = "startMs")]
+    start_ms: Option<i64>,
+    #[serde(default, rename = "untilMs")]
+    until_ms: Option<i64>,
+    #[serde(default)]
+    ssh: Option<UsageSshRequest>,
+    #[serde(default)]
+    instances: Option<Vec<UsageInstanceRequest>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct UsageSshRequest {
+    target: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default, rename = "identityFile")]
+    identity_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageInstanceRequest {
+    instance_id: String,
+    driver: String,
+    provider: String,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    usage_access: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageOverridesRequest {
+    #[serde(default)]
+    overrides: std::collections::BTreeMap<String, usage::ModelRates>,
+}
+
+async fn usage_overrides_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    let stored = usage::load_persisted_overrides(
+        Some(&state.config.data_dir.join("run")),
+    );
+    let mut overrides = serde_json::Map::new();
+    for (model, rates) in stored {
+        overrides.insert(
+            model,
+            json!({
+                "input": rates.input,
+                "output": rates.output,
+                "cacheRead": rates.cache_read,
+                "cacheWrite": rates.cache_write,
+            }),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "result": { "overrides": overrides } })),
+    )
+}
+
+async fn usage_overrides_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(request): Json<UsageOverridesRequest>,
+) -> impl IntoResponse {
+    if !authorized(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "unauthorized" })),
+        );
+    }
+    state.touch();
+    usage::save_persisted_overrides(
+        &state.config.data_dir.join("run"),
+        &request.overrides,
+    );
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "result": { "overrides": request.overrides.len() } })),
+    )
 }
 
 async fn usage_scan(
@@ -524,9 +642,45 @@ async fn usage_scan(
         cursor_api_key: request.cursor_api_key.clone(),
         from_memory: request.from_memory,
         max_stale_ms: request.max_stale_ms,
+        since_day: request.since_day.clone(),
+        until_day: request.until_day.clone(),
+        time_zone: request.time_zone.clone(),
+        resolution: request.resolution.clone(),
+        since_time: request.since_time.clone(),
+        until_time: request.until_time.clone(),
+        provisional: request.provisional,
+        await_refresh: request.await_refresh,
+        if_revision: request.if_revision.clone(),
+        model_filter: request.model_filter.clone(),
+        start_ms_override: request.start_ms,
+        until_ms_override: request.until_ms,
+        ssh: request.ssh.as_ref().map(|ssh| usage::RemoteScanTarget {
+            target: ssh.target.clone(),
+            port: ssh.port,
+            identity_file: ssh.identity_file.clone(),
+        }),
+        instances: request.instances.as_ref().map(|list| {
+            list.iter()
+                .map(|inst| usage::UsageInstanceRef {
+                    instance_id: inst.instance_id.clone(),
+                    driver: inst.driver.clone(),
+                    provider: inst.provider.clone(),
+                    enabled: inst.enabled,
+                    usage_access: inst.usage_access.clone(),
+                })
+                .collect()
+        }),
         ..Default::default()
     };
-    match tokio::task::spawn_blocking(move || usage::scan(&scan_request)).await {
+    let remote = scan_request.ssh.is_some();
+    match tokio::task::spawn_blocking(move || {
+        if remote {
+            usage::scan_remote(&scan_request)
+        } else {
+            usage::scan(&scan_request)
+        }
+    })
+    .await {
         Ok(result) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "result": result })),
@@ -652,6 +806,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/provider/stop", post(provider_stop));
     let router = router
         .route("/api/usage/scan", post(usage_scan))
+        .route("/api/usage/overrides", get(usage_overrides_get).post(usage_overrides_post))
         .route("/api/exec", post(exec));
     router.with_state(state)
 }

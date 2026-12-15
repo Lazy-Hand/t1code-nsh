@@ -9,7 +9,7 @@ import { remotePathResolveSnippet, shellQuote } from "./workspace";
 import { parseSayVoices, speakArgs, speechTextFor, type SayVoice } from "./readAloud";
 import { environmentFetch, environmentServerReady } from "./server";
 import { rpcCall } from "./rpcClient";
-import { startProviderOnServer, stopProviderOnServer } from "./providerHost";
+import { ensureOpenCodeOnServer, openCodeMessages, openCodePermissions, openCodeRequest, openCodeSessionIdle, stopOpenCodeOnServer, subscribeOpenCodeStream, type OpenCodeSnapshot } from "./providerHost";
 import { closeProviderTransport, openProviderTransport, subscribeProviderLines, writeProviderLine } from "./providerHost";
 import { execViaServer, splitShellWords } from "./serverExec";
 import type { CustomModelDefinition, CustomModelDescriptor, EnvironmentRecord, McpServerConfig, ScheduledTaskSchedule, SnoozePresetSetting } from "./persistence";
@@ -146,21 +146,6 @@ export function extractSessionId(payload: unknown): string | null {
 }
 
 /** Assistant text from a `POST /session/{id}/message` response's parts. */
-export function parseAssistantText(payload: unknown): string {
-  const root = asRecord(payload);
-  const message = asRecord(root?.data) ?? root;
-  const parts = message?.parts;
-  if (!Array.isArray(parts)) return "";
-  return parts
-    .map((part) => {
-      const p = asRecord(part);
-      return p?.type === "text" && typeof p.text === "string" ? p.text : "";
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-}
-
 export function payloadError(payload: unknown): string | null {
   const root = asRecord(payload);
   const err = asRecord(root?.error ?? asRecord(root?.data)?.error);
@@ -172,16 +157,16 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Address + credentials + protocol major for one opencode serve
- * (local process or one SSH environment's tunneled serve). */
+/** Server-owned serve handle (source OpenCodeRuntime): the server
+ * holds the address/credentials; the client only names the env. */
 export interface ServeTarget {
+  envId: string | null;
   baseUrl: string;
-  password: string;
   major: number | null;
 }
 
 function localServeTarget(): ServeTarget {
-  return { baseUrl: serveBaseUrl, password: servePassword, major: serverMajor };
+  return { envId: null, baseUrl: serveBaseUrl, major: serverMajor };
 }
 
 export function isServerV2For(target: ServeTarget): boolean {
@@ -194,27 +179,21 @@ async function fetchJson(
   target?: ServeTarget,
 ): Promise<unknown> {
   const t = target ?? localServeTarget();
-  const res = await fetch(`${t.baseUrl}${path}`, {
-    ...init,
-    headers: {
-      "content-type": "application/json",
-      ...(t.password
-        ? { authorization: basicAuthHeader(t.password) }
-        : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-  const text = await res.text();
-  let payload: unknown = null;
-  try {
-    payload = text ? JSON.parse(text) : null;
-  } catch {
-    payload = null;
+  if (!environmentServerReady()) {
+    throw new Error("environment server unavailable (opencode requests run through it)");
   }
-  if (!res.ok) {
-    throw new Error(
-      payloadError(payload) ?? `${path} failed: HTTP ${res.status}`,
-    );
+  let body: unknown = undefined;
+  if (typeof init?.body === "string" && init.body) {
+    try {
+      body = JSON.parse(init.body);
+    } catch {
+      body = undefined;
+    }
+  }
+  const res = await openCodeRequest(t.envId, init?.method ?? "GET", path, body);
+  const payload = res.json;
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(payloadError(payload) ?? `${path} failed: HTTP ${res.status}`);
   }
   const err = payloadError(payload);
   if (err) throw new Error(err);
@@ -255,7 +234,6 @@ export function openCodeProviderStatus(): OpenCodeProviderStatus {
 let availability: AgentAvailability | null = null;
 const sessionByThread = new Map<string, string>();
 const lastRulesKeyBySession = new Map<string, string>();
-let servePassword = "";
 
 /** Basic auth header for the opencode server password (opencode:<password>). */
 export function basicAuthHeader(password: string): string {
@@ -273,67 +251,6 @@ function isolatedDataDir(): string {
         : `${safeHomedir()}/.local/share/t1code-nsh`
       : ".");
   return `${base}/opencode-data`;
-}
-
-function generateServePassword(): string {
-  const hex = "0123456789abcdef";
-  let out = Date.now().toString(36);
-  while (out.length < 32) out += hex[Math.floor(Math.random() * 16)];
-  return out;
-}
-// Last discovery attempt summary, surfaced in the unavailable reason so
-// a screenshot alone can show which probe step failed and how.
-let lastDiscoveryDetail = "not run";
-
-/** Probe `opencode --version`, then spawn `serve` + health-poll. Cached. */
-async function discoverOpenCodeBinary(): Promise<string | null> {
-  if (binaryOverride) {
-    const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
-    const ok = await runQuiet(
-      "/bin/zsh",
-      ["-c", `[ -x ${q(binaryOverride)} ] && echo ${q(binaryOverride)}`],
-      4000,
-    );
-    if (ok?.includes(binaryOverride)) {
-      lastDiscoveryDetail = `override: ${binaryOverride}`;
-      return binaryOverride;
-    }
-    lastDiscoveryDetail = `override-missing: ${binaryOverride}`;
-  }
-  // Fast path first: known CLI dirs only test files (no rc sourcing).
-  const home = safeHomedir();
-  const dirs = [
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    ...(home ? [`${home}/.local/bin`, `${home}/.opencode/bin`] : []),
-  ];
-  const script = dirs
-    .map((d) => `[ -x "${d}/opencode" ] && echo "${d}/opencode"`)
-    .join("; ");
-  const fromKnownDirs = await runQuiet("/bin/zsh", ["-c", script], 4000);
-  const knownFound = fromKnownDirs
-    ?.split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith("/") && l.endsWith("/opencode"))
-    .pop();
-  lastDiscoveryDetail = `known-dirs: ${knownFound ?? "none"}`;
-  if (knownFound) return knownFound;
-  // Slow path: ask the login shell (its rc may add custom PATH entries).
-  const fromLoginShell = await runQuiet(
-    "/bin/zsh",
-    ["-ilc", "command -v opencode"],
-    10000,
-  );
-  lastDiscoveryDetail += `; login-shell: ${
-    fromLoginShell ? fromLoginShell.trim().split("\n").pop() || "empty" : "failed"
-  }`;
-  return (
-    fromLoginShell
-      ?.split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("/") && l.endsWith("/opencode"))
-      .pop() ?? null
-  );
 }
 
 async function runQuiet(
@@ -464,7 +381,7 @@ export async function probeMachineName(): Promise<string | null> {
 
 /**
  * Detect a provider CLI: resolve its path (known dirs, then login shell,
- * like discoverOpenCodeBinary), read `--version`, and probe sign-in state
+ * like the server's serve discovery), read `--version`, and probe sign-in state
  * with the driver's own CLI (opencode auth list / claude auth status /
  * pi auth print-api-key). Instance env vars are exported in the login
  * shell script, mirroring the serve spawn wrapper.
@@ -2030,29 +1947,24 @@ export async function ghRun(
   const fullArgs = /^(api|pr|issue)\s/.test(args) ? "gh " + args : args;
   try {
     if (!env) {
-      // The environment server runs the long gh tasks when it is up (the
-      // source's server boundary); the app falls back to its own shell.
-      if (environmentServerReady()) {
-        // The server runs argv directly (the source's process runner):
-        // no shell. Strings the tokenizer cannot reproduce exactly fall
-        // back to the direct shell below.
-        const argv = splitShellWords(fullArgs);
-        if (argv && argv.length > 0) {
-          const viaServer = await execViaServer({ argv, timeoutMs });
-          if (viaServer && !viaServer.timedOut) {
-            return viaServer.code === 0 ? viaServer.stdout : null;
-          }
-        }
-      }
-      return await runQuiet("/bin/zsh", ["-lc", fullArgs], timeoutMs);
+      // The environment server runs gh (the source's server boundary);
+      // no client-side shell fallback.
+      if (!environmentServerReady()) return null;
+      const argv = splitShellWords(fullArgs);
+      if (!argv || argv.length === 0) return null;
+      const viaServer = await execViaServer({ argv, timeoutMs });
+      if (!viaServer || viaServer.timedOut) return null;
+      return viaServer.code === 0 ? viaServer.stdout : null;
     }
     const remoteCmd = (cwdPath ? "cd " + shellQuote(expandHome(cwdPath)) + " && " : "") + fullArgs;
-    const sshArgs: string[] = [];
-    if (env.port) sshArgs.push("-p", String(env.port));
-    if (env.identityFile) sshArgs.push("-i", env.identityFile);
-    sshArgs.push(env.target, remoteCmd);
-    const { stdout } = await run("/usr/bin/ssh", sshArgs, { timeoutMs });
-    return stdout;
+    // The environment server runs the ssh child (source: the server
+    // process owns execution in the environment); no direct spawn.
+    const viaServer = await execViaServer({
+      argv: [SSH_BINARY, ...sshBaseArgs(env), env.target, remoteCmd],
+      timeoutMs,
+    });
+    if (!viaServer || viaServer.timedOut || viaServer.code !== 0) return null;
+    return viaServer.stdout;
   } catch {
     return null;
   }
@@ -3816,10 +3728,13 @@ async function ensurePiSession(
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
   };
-  // Server transport first (local only): the binary must resolve to an
-  // absolute path and launch args must tokenize exactly.
-  if (!opts.env && environmentServerReady()) {
-    const absBin = await resolveAbsoluteBin(bin, home).catch(() => null);
+  // Server-owned transport (local or SSH-over-server): locally the
+  // binary must resolve to an absolute path; remotely the login shell
+  // resolves it. Launch args must tokenize exactly either way.
+  if (environmentServerReady()) {
+    const absBin = opts.env
+      ? bin
+      : await resolveAbsoluteBin(bin, home).catch(() => null);
     const launchTokens = launchArgs ? splitShellWords(launchArgs) : [];
     if (absBin && launchTokens !== null) {
       const serverKey = "pi:" + threadKey;
@@ -3842,7 +3757,15 @@ async function ensurePiSession(
         ...launchTokens,
         ...(previewExtensionPath ? ["--extension", previewExtensionPath] : []),
       ];
-      if (await openProviderTransport(serverKey, argv, cwd, envEntries)) {
+      if (
+        await openProviderTransport(
+          serverKey,
+          argv,
+          opts.env ? cwdRaw || undefined : cwd,
+          envEntries,
+          sshTargetSpec(opts.env),
+        )
+      ) {
         session.serverKey = serverKey;
         session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
           failSession(new Error("pi exited (code ?)")),
@@ -3851,23 +3774,15 @@ async function ensurePiSession(
     }
   }
   if (!session.serverKey) {
-    const piScript = `${envPrefix}${previewEnvPrefix}exec ${q(bin)} --mode rpc${launchArgs ? ` ${launchArgs}` : ""}${previewExtensionPath ? ` --extension ${q(previewExtensionPath)}` : ""}`;
-    const child = opts.env
-      ? spawn(SSH_BINARY, sshRemoteCommandArgs(opts.env, piScript, cwdRaw || undefined), {
-          stdin: "pipe",
-          lines: true,
-        })
-      : spawn("/bin/zsh", ["-ilc", piScript], {
-          stdin: "pipe",
-          lines: true,
-          ...(cwd ? { cwd } : {}),
-        });
-    session.child = child;
-    child.on("stdout", handleLine);
-    child.on("exit", (r: { code?: number | null }) => {
-      failSession(new Error(`pi exited (code ${r.code ?? "?"})`));
-    });
-  }  try {
+    failSession(
+      new Error(
+        environmentServerReady()
+          ? "pi failed to start via environment server"
+          : "environment server unavailable (pi sessions run through it)",
+      ),
+    );
+  }
+  try {
     const data = asRecord(
       await piRequest(session, { type: "get_available_models" }),
     );
@@ -4206,53 +4121,51 @@ function piServiceTierDescriptor(r: JsonRecord): CustomModelDescriptor | undefin
 async function fetchPiModelsViaRpc(
   path: string,
 ): Promise<ProviderEntry["models"] | null> {
+  if (!environmentServerReady()) return null;
+  const key = "pi-catalog:" + String(++piCatalogSeq);
+  if (!(await openProviderTransport(key, [path, "--mode", "rpc"]))) return null;
   return await new Promise((resolve) => {
     let done = false;
-    let child: ReturnType<typeof spawn> | null = null;
+    let rawModels: unknown[] | null = null;
     const finish = (v: ProviderEntry["models"] | null) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try {
-        child?.kill();
-      } catch {}
+      handle?.close();
+      void closeProviderTransport(key);
       resolve(v);
     };
     const timer = setTimeout(() => finish(null), 20000);
-    try {
-      const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
-      child = spawn("/bin/zsh", ["-ilc", `exec ${q(path)} --mode rpc`], {
-        stdin: "pipe",
-        lines: true,
-      });
-      let rawModels: unknown[] | null = null;
-      const build = (defaultLevel: unknown) => {
-        if (!rawModels) {
-          finish(null);
-          return;
-        }
-        const out: ProviderEntry["models"] = [];
-        for (const m of rawModels) {
-          const r = asRecord(m);
-          const provider = typeof r?.provider === "string" ? r.provider : "";
-          const id = typeof r?.id === "string" ? r.id : "";
-          if (!provider || !id) continue;
-          const efforts = supportedPiThinkingLevels(r);
-          const descriptors = [
-            piThinkingDescriptor(efforts, defaultLevel),
-            piServiceTierDescriptor(r ?? {}),
-          ].filter((d): d is CustomModelDescriptor => d !== undefined);
-          out.push({
-            id: provider + "/" + id,
-            label: typeof r?.name === "string" && r.name ? r.name : id,
-            ...(efforts.length ? { efforts } : {}),
-            ...(descriptors.length ? { descriptors } : {}),
-            supportsTextGeneration: false,
-          });
-        }
-        finish(out.length ? out : null);
-      };
-      child.on("stdout", (line: string) => {
+    const build = (defaultLevel: unknown) => {
+      if (!rawModels) {
+        finish(null);
+        return;
+      }
+      const out: ProviderEntry["models"] = [];
+      for (const m of rawModels) {
+        const r = asRecord(m);
+        const provider = typeof r?.provider === "string" ? r.provider : "";
+        const id = typeof r?.id === "string" ? r.id : "";
+        if (!provider || !id) continue;
+        const efforts = supportedPiThinkingLevels(r);
+        const descriptors = [
+          piThinkingDescriptor(efforts, defaultLevel),
+          piServiceTierDescriptor(r ?? {}),
+        ].filter((d): d is CustomModelDescriptor => d !== undefined);
+        out.push({
+          id: provider + "/" + id,
+          label: typeof r?.name === "string" && r.name ? r.name : id,
+          ...(efforts.length ? { efforts } : {}),
+          ...(descriptors.length ? { descriptors } : {}),
+          supportsTextGeneration: false,
+        });
+      }
+      finish(out.length ? out : null);
+    };
+    const handle = subscribeProviderLines(
+      key,
+      0,
+      (line) => {
         const ev = parsePiRpcLine(line);
         if (ev?.type !== "response") return;
         if (ev.id === "cat") {
@@ -4262,26 +4175,33 @@ async function fetchPiModelsViaRpc(
             return;
           }
           rawModels = models;
-          try {
-            child?.write(JSON.stringify({ type: "get_state", id: "st" }) + "\n");
-          } catch {
-            build(undefined);
-          }
+          void writeProviderLine(
+            key,
+            JSON.stringify({ type: "get_state", id: "st" }),
+          ).then((ok) => {
+            if (!ok) build(undefined);
+          });
           return;
         }
         if (ev.id === "st") {
           const data = asRecord(ev.data);
           build(data?.thinkingLevel ?? data?.defaultThinkingLevel);
         }
-      });
-      child.on("exit", () => finish(null));
-      child.write(JSON.stringify({ type: "get_available_models", id: "cat" }) + "\n");
-    } catch {
+      },
+      () => finish(null),
+    );
+    if (!handle) {
       finish(null);
+      return;
     }
+    void writeProviderLine(
+      key,
+      JSON.stringify({ type: "get_available_models", id: "cat" }),
+    ).then((ok) => {
+      if (!ok) finish(null);
+    });
   });
 }
-
 /** Pi catalog entry (merged into the picker): RPC discovery with a
  * `pi --list-models` fallback (no thinking levels from the table). */
 export async function fetchPiCatalogEntry(): Promise<ProviderEntry | null> {
@@ -4351,12 +4271,9 @@ export function ensureOpenCode(env?: EnvironmentRecord): Promise<AgentAvailabili
 }
 
 async function ensureOpenCodeInner(): Promise<AgentAvailability> {
-  // Binary discovery mirrors the original desktop shell-environment
-  // probe: ask the login shell (`command -v`), then check the known
-  // CLI dirs. (The Rust Binaries module does the same in-process and is
-  // unit-tested, but importing t1code-nsh-native from the TS bundle
-  // currently breaks module loading on the macOS dev host — headless
-  // works — so the bundle does not import it; see AGENTS.md.)
+  // The environment server owns discovery, spawn and health checks
+  // (source OpenCodeRuntime); the client never spawns or fetches the
+  // serve itself, and reports unavailable when no server runs.
   if (!serveEnabled) {
     availability = {
       ok: false,
@@ -4364,148 +4281,37 @@ async function ensureOpenCodeInner(): Promise<AgentAvailability> {
     };
     return availability;
   }
-  const binary = (await discoverOpenCodeBinary()) ?? "opencode";
-  try {
-    const versionOut = await run(binary, ["--version"], { timeoutMs: 5000 });
-    serverMajor = parseServerMajor(versionOut.stdout + versionOut.stderr);
-  } catch (e) {
-    // A custom executable path may not be in process.execute grants;
-    // probe through the granted login shell instead.
-    const alt = await runQuiet(
-      "/bin/zsh",
-      ["-c", `"${binary.replace(/"/g, '\"')}" --version`],
-      8000,
-    );
-    if (alt) {
-      serverMajor = parseServerMajor(alt);
-    } else {
-      availability = {
-        ok: false,
-        reason: `opencode binary unavailable (${errorText(e)}; discovery: ${lastDiscoveryDetail})`,
-      };
-      return availability;
-    }
-  }
-  try {
-    servePassword = generateServePassword();
-    servePortLocked = false;
-    serveBaseUrl = OPENCODE_BASE_URL;
-    const isoData = isolatedDataDir();
-    const home = safeHomedir();
-    const q = (s: string) => `"${s.replace(/"/g, '\"')}"`;
-    const pidFile = `${isoData}/opencode.pid`;
-    const killStale = `[ -f ${q(pidFile)} ] && kill $(cat ${q(pidFile)}) 2>/dev/null && /bin/sleep 1; `;
-    // OpenCode v2 stores provider auth & connections in ~/.local/share/opencode/opencode.db
-    // (there is no auth.json); overriding XDG_DATA_HOME to an empty isolated dir blinds v2
-    // to connected providers and drops the catalog to only free built-in models. Only isolate
-    // XDG_DATA_HOME for legacy 1.x binaries that cannot read a v2 DB.
-    const v2 = isServerV2();
-    const copyAuth =
-      !v2 && home
-        ? `[ -f ${q(`${home}/.local/share/opencode/auth.json`)} ] && [ ! -f ${q(`${isoData}/opencode/auth.json`)} ] && cp ${q(`${home}/.local/share/opencode/auth.json`)} ${q(`${isoData}/opencode/auth.json`)}; `
-        : "";
-    const previewClient = browserSidecarClient();
-    const previewContent = previewClient
-      ? await previewOpenCodeConfigContent(previewClient)
-      : null;
-    const viaServerReady = environmentServerReady();
-    const configContent = viaServerReady ? null : providerConfigContent(previewContent);
-    const previewExport = configContent
-      ? `export OPENCODE_CONFIG_CONTENT=${q(configContent)}; `
-      : "";
-    const envExport =
-      previewExport +
-      (v2
-        ? `export OPENCODE_SERVER_PASSWORD=${q(servePassword)}`
-        : `export XDG_DATA_HOME=${q(isoData)} OPENCODE_SERVER_PASSWORD=${q(servePassword)}`);
-    const serveScript =
-      `mkdir -p ${q(`${isoData}/opencode`)}; ${killStale}${copyAuth}` +
-      `echo $$ > ${q(pidFile)}; ` +
-      `${envExport}; exec ${q(binary)} serve --hostname 127.0.0.1 --port 0 --print-logs`;
-    // Capture serve output so a startup crash (e.g. an incompatible
-    // opencode data DB) surfaces its own message instead of a bare
-    // connect failure, and fail fast when the child exits.
-    const serveOutput: string[] = [];
-    let exitInfo: string | null = null;
-    const note = (line: string) => {
-      serveOutput.push(line);
-      if (serveOutput.length > 12) serveOutput.shift();
-      // Only the listening line sets the port, and only once: later log
-      // lines may mention other local ports and must not retarget us.
-      if (!servePortLocked && /listening/i.test(line)) {
-        const m = /127\.0\.0\.1:(\d+)/.exec(line);
-        if (m) {
-          serveBaseUrl = `http://127.0.0.1:${m[1]}`;
-          servePortLocked = true;
-        }
-      }
-    };
-    // The environment server owns the provider process when it runs (source:
-    // the server spawns the provider drivers); the app spawns it otherwise
-    // (headless, or a desktop without the server built).
-    serverStartedViaSidecar = false;
-    serverProviderPid = null;
-    if (environmentServerReady()) {
-      const viaServer = await startProviderOnServer({
-        key: "opencode",
-        argv: ["/bin/zsh", "-c", serveScript],
-        readinessMs: 40000,
-        mcpServers: providerMcpServers,
-        previewContent,
-      });
-      if (viaServer?.baseUrl) {
-        serveBaseUrl = viaServer.baseUrl;
-        servePortLocked = true;
-        serverStartedViaSidecar = true;
-        serverProviderPid = viaServer.pid || null;
-      }
-    }
-    if (!serverStartedViaSidecar) {
-      serverChild = spawn("/bin/zsh", ["-c", serveScript], { lines: true });
-      serverChild.on("stdout", note);
-      serverChild.on("stderr", note);
-      serverChild.on("exit", (r) => {
-        exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
-      });
-    }
-    let lastError = "health check timed out";
-    const healthPath = isServerV2() ? "/api/provider" : "/global/health";
-    // 30s budget before the port is known: a cold first boot (fresh
-    // isolated DB: migrations + catalog warm-up) can take well over
-    // the old 10s window. Once the listening line locks the port,
-    // give the endpoint a few seconds, then fail fast.
-    let failuresAfterLock = 0;
-    for (let i = 0; i < 120; i++) {
-      if (exitInfo) break;
-      try {
-        const payload = await fetchJson(healthPath);
-        if (isServerV2() && !Array.isArray(asRecord(payload)?.data)) {
-          throw new Error("v2 health payload unexpected");
-        }
-        availability = { ok: true };
-        return availability;
-      } catch (e) {
-        lastError = errorText(e);
-        if (servePortLocked) {
-          failuresAfterLock++;
-          if (failuresAfterLock >= 12) break;
-        }
-        await delay(250);
-      }
-    }
-    const tail = serveOutput.join(" ").replace(/\s+/g, " ").trim().slice(-300);
-    throw new Error(
-      exitInfo
-        ? `${exitInfo}${tail ? `: ${tail}` : ""}`
-        : `${lastError} at ${serveBaseUrl}${tail ? `; serve output: ${tail}` : ""}`,
-    );
-  } catch (e) {
+  if (!environmentServerReady()) {
     availability = {
       ok: false,
-      reason: `opencode serve unavailable (${errorText(e)})`,
+      reason: "environment server unavailable (opencode serve runs through it)",
     };
     return availability;
   }
+  const previewClient = browserSidecarClient();
+  const previewContent = previewClient
+    ? await previewOpenCodeConfigContent(previewClient)
+    : null;
+  const { info, error } = await ensureOpenCodeOnServer({
+    executable: binaryOverride,
+    mcpServers: providerMcpServers,
+    previewContent,
+  });
+  if (!info) {
+    availability = {
+      ok: false,
+      reason: `opencode serve unavailable (${error ?? "environment server did not start it"})`,
+    };
+    return availability;
+  }
+  serveBaseUrl = info.baseUrl;
+  servePortLocked = true;
+  serverMajor = info.major;
+  serverStartedViaSidecar = true;
+  serverProviderPid = info.pid || null;
+  serverChild = null;
+  availability = { ok: true };
+  return availability;
 }
 
 export function errorText(e: unknown): string {
@@ -4545,32 +4351,15 @@ function shellEnvPrefix(env?: { name: string; value: string }[]): string {
     .join("");
 }
 
-function spawnStdioShell(
-  bin: string,
-  args: string[],
-  inst: ProviderInstanceOptions | null | undefined,
-  workspace?: string,
-  env?: EnvironmentRecord,
-): ReturnType<typeof spawn> {
-  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
-  const parts = [q(bin), ...args];
-  const extra = (inst?.launchArgs ?? "").trim();
-  if (extra) parts.push(extra);
-  const script = `${shellEnvPrefix(inst?.env)}exec ${parts.join(" ")}`;
-  if (env) {
-    // Remote stdio driver: same login-shell script over ssh stdin/stdout
-    // pipes; cwd stays a remote path (tilde resolved remotely).
-    return spawn(SSH_BINARY, sshRemoteCommandArgs(env, script, workspace), {
-      stdin: "pipe",
-      lines: true,
-    });
-  }
-  const cwd = expandWorkspaceCwd(workspace);
-  return spawn("/bin/zsh", ["-ilc", script], {
-    stdin: "pipe",
-    lines: true,
-    ...(cwd ? { cwd } : {}),
-  });
+/** Server-side SSH target for a remote driver session (the server
+ * owns the ssh child; see provider.rs ssh_stdio_argv). */
+function sshTargetSpec(env?: EnvironmentRecord) {
+  if (!env) return undefined;
+  return {
+    target: env.target,
+    ...(env.port ? { port: env.port } : {}),
+    ...(env.identityFile ? { identityFile: env.identityFile } : {}),
+  };
 }
 
 function instanceOf(opts: StreamOptions): ProviderInstanceOptions | null {
@@ -5072,8 +4861,10 @@ async function ensureAcpSession(
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
   };
-  if (!opts.env && environmentServerReady()) {
-    const absBin = await resolveAbsoluteBin(spec.bin, safeHomedir()).catch(() => null);
+  if (environmentServerReady()) {
+    const absBin = opts.env
+      ? spec.bin
+      : await resolveAbsoluteBin(spec.bin, safeHomedir()).catch(() => null);
     const launchTokens = (inst?.launchArgs ?? "").trim()
       ? splitShellWords((inst?.launchArgs ?? "").trim())
       : [];
@@ -5083,7 +4874,15 @@ async function ensureAcpSession(
         .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
         .map((e) => [e.name, e.value] as [string, string]);
       const serverCwd = expandWorkspaceCwd(opts.workspace);
-      if (await openProviderTransport(serverKey, [absBin, ...spec.args, ...launchTokens], serverCwd, envEntries)) {
+      if (
+        await openProviderTransport(
+          serverKey,
+          [absBin, ...spec.args, ...launchTokens],
+          opts.env ? opts.workspace : serverCwd,
+          envEntries,
+          sshTargetSpec(opts.env),
+        )
+      ) {
         session.serverKey = serverKey;
         session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
           failSession(new Error("ACP agent exited (code ?)")),
@@ -5092,13 +4891,15 @@ async function ensureAcpSession(
     }
   }
   if (!session.serverKey) {
-    const child = spawnStdioShell(spec.bin, spec.args, inst, opts.workspace, opts.env);
-    session.child = child;
-    child.on("stdout", handleLine);
-    child.on("exit", (r: { code?: number | null }) => {
-      failSession(new Error(`ACP agent exited (code ${r.code ?? "?"})`));
-    });
-  }  const cwd = expandWorkspaceCwd(opts.workspace) ?? "";
+    failSession(
+      new Error(
+        environmentServerReady()
+          ? "ACP agent failed to start via environment server"
+          : "environment server unavailable (ACP sessions run through it)",
+      ),
+    );
+  }
+  const cwd = expandWorkspaceCwd(opts.workspace) ?? "";
   const initResult = asRecord(
     await acpRequest(session, "initialize", {
       protocolVersion: 2,
@@ -5756,8 +5557,10 @@ async function ensureCodexSession(
     for (const p of session.pending.values()) p.reject(err);
     session.pending.clear();
   };
-  if (!opts.env && environmentServerReady()) {
-    const absBin = await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
+  if (environmentServerReady()) {
+    const absBin = opts.env
+      ? bin
+      : await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
     const launchTokens = (inst?.launchArgs ?? "").trim()
       ? splitShellWords((inst?.launchArgs ?? "").trim())
       : [];
@@ -5767,7 +5570,15 @@ async function ensureCodexSession(
         .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
         .map((e) => [e.name, e.value] as [string, string]);
       const cwd = expandWorkspaceCwd(opts.workspace);
-      if (await openProviderTransport(serverKey, [absBin, "app-server", ...launchTokens], cwd, envEntries)) {
+      if (
+        await openProviderTransport(
+          serverKey,
+          [absBin, "app-server", ...launchTokens],
+          opts.env ? opts.workspace : cwd,
+          envEntries,
+          sshTargetSpec(opts.env),
+        )
+      ) {
         session.serverKey = serverKey;
         session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
           failSession(new Error("codex app-server exited (code ?)")),
@@ -5776,13 +5587,15 @@ async function ensureCodexSession(
     }
   }
   if (!session.serverKey) {
-    const child = spawnStdioShell(bin, ["app-server"], inst, opts.workspace, opts.env);
-    session.child = child;
-    child.on("stdout", handleLine);
-    child.on("exit", (r: { code?: number | null }) => {
-      failSession(new Error(`codex app-server exited (code ${r.code ?? "?"})`));
-    });
-  }  await codexRequest(
+    failSession(
+      new Error(
+        environmentServerReady()
+          ? "codex app-server failed to start via environment server"
+          : "environment server unavailable (codex sessions run through it)",
+      ),
+    );
+  }
+  await codexRequest(
     session,
     "initialize",
     {
@@ -6019,6 +5832,7 @@ function stopCodexSession(threadKey: string): boolean {
 }
 
 /** Best-effort live Codex catalog via a short-lived app-server model/list. */
+let piCatalogSeq = 0;
 let codexCatalogSeq = 0;
 let codexCatalogCache: { id: string; label: string; efforts?: string[] }[] | null = null;
 async function fetchCodexModels(
@@ -6028,7 +5842,6 @@ async function fetchCodexModels(
   if (codexCatalogCache) return codexCatalogCache;
   const bin = (inst?.executable ?? "").trim() || "codex";
   const pending = new Map<string, AcpPendingRequest>();
-  let child: ReturnType<typeof spawn> | null = null;
   let serverKey: string | null = null;
   let streamHandle: { close(): void } | null = null;
   const failAll = (err: Error) => {
@@ -6036,13 +5849,7 @@ async function fetchCodexModels(
     pending.clear();
   };
   const send = (rec: JsonRecord) => {
-    if (serverKey) {
-      void writeProviderLine(serverKey, JSON.stringify(rec));
-      return;
-    }
-    try {
-      child?.write(JSON.stringify(rec) + "\n");
-    } catch {}
+    if (serverKey) void writeProviderLine(serverKey, JSON.stringify(rec));
   };
   const handleLine = (line: string) => {
     let msg: JsonRecord | null = null;
@@ -6077,10 +5884,9 @@ async function fetchCodexModels(
     }
   }
   if (!serverKey) {
-    child = spawnStdioShell(bin, ["app-server"], inst, workspace);
-    child.on("exit", () => failAll(new Error("codex app-server exited")));
-    child.on("stdout", handleLine);
-  }  const req = (id: string, method: string, params: JsonRecord) =>
+    return [];
+  }
+  const req = (id: string, method: string, params: JsonRecord) =>
     new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`codex ${method} timed out`)), 20000);
       pending.set(id, {
@@ -6110,9 +5916,6 @@ async function fetchCodexModels(
   } finally {
     streamHandle?.close();
     if (serverKey) void closeProviderTransport(serverKey);
-    try {
-      child?.kill();
-    } catch {}
   }
 }
 
@@ -6278,8 +6081,10 @@ async function ensureClaudeSession(
       } catch {}
     }
   };
-  if (!opts.env && environmentServerReady()) {
-    const absBin = await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
+  if (environmentServerReady()) {
+    const absBin = opts.env
+      ? bin
+      : await resolveAbsoluteBin(bin, safeHomedir()).catch(() => null);
     const launchTokens = (inst?.launchArgs ?? "").trim()
       ? splitShellWords((inst?.launchArgs ?? "").trim())
       : [];
@@ -6289,7 +6094,15 @@ async function ensureClaudeSession(
         .filter((e) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
         .map((e) => [e.name, e.value] as [string, string]);
       const cwd = expandWorkspaceCwd(opts.workspace);
-      if (await openProviderTransport(serverKey, [absBin, ...args, ...launchTokens], cwd, envEntries)) {
+      if (
+        await openProviderTransport(
+          serverKey,
+          [absBin, ...args, ...launchTokens],
+          opts.env ? opts.workspace : cwd,
+          envEntries,
+          sshTargetSpec(opts.env),
+        )
+      ) {
         session.serverKey = serverKey;
         session.streamHandle = subscribeProviderLines(serverKey, 0, handleLine, () =>
           failSession(null),
@@ -6298,12 +6111,7 @@ async function ensureClaudeSession(
     }
   }
   if (!session.serverKey) {
-    const child = spawnStdioShell(bin, args, inst, opts.workspace, opts.env);
-    session.child = child;
-    child.on("stdout", handleLine);
-    child.on("exit", (r: { code?: number | null }) => {
-      failSession(r.code ?? null);
-    });
+    failSession(null);
   }
   return session;
 }
@@ -8902,7 +8710,8 @@ export async function probeSshDeviceHost(host: {
   port?: number;
 }): Promise<SshProbeResult> {
   try {
-    const r = await run(SSH_BINARY, sshProbeArgs(host), { timeoutMs: 10000 });
+    const r = await execViaServer({ argv: sshProbeArgs(host), timeoutMs: 10000 });
+    if (!r) return { ok: false, detail: "environment server unavailable" };
     if (r.code === 0) return { ok: true, detail: "Connected" };
     const stderr = (r.stderr ?? "").trim().split("\n").filter(Boolean).pop() ?? "";
     return { ok: false, detail: stderr ? stderr.slice(0, 200) : "Connection failed" };
@@ -8981,27 +8790,25 @@ export async function promptOpenCode(
     );
   }
   const sessionId = await ensureSessionId(threadKey, title, permissionMode, target);
-  const controller =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
-  if (controller) promptAbortByThread.set(threadKey, controller);
-  let reply: unknown;
-  try {
-    reply = await fetchJson(`/session/${sessionId}/message`, {
-      ...(controller ? { signal: controller.signal } : {}),
-      method: "POST",
-    body: JSON.stringify({
+  const res = await openCodeRequest(
+    target.envId,
+    "POST",
+    `/session/${sessionId}/message`,
+    {
       ...(model
         ? { model: { providerID: model.providerID, modelID: model.modelID } }
         : {}),
       ...(sendableEffort(model) ? { variant: sendableEffort(model) } : {}),
       ...(modelOptionAgent(model) ? { agent: modelOptionAgent(model) } : {}),
       parts: buildV1Parts(text, attachments),
-    }),
-    }, target);
-  } finally {
-    if (promptAbortByThread.get(threadKey) === controller) promptAbortByThread.delete(threadKey);
+    },
+    undefined,
+    { extractAssistantText: true },
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(payloadError(res.json) ?? `opencode message failed: HTTP ${res.status}`);
   }
-  return parseAssistantText(reply);
+  return res.assistantText ?? "";
 }
 
 export function snapshotSessionIds(): Record<string, string> {
@@ -9056,13 +8863,12 @@ export async function stopGeneration(threadKey: string, env?: EnvironmentRecord)
 }
 
 // --- Remote (SSH environment) opencode serve ---------------------------
-// One ssh child per environment combines the -L tunnel and the remote
-// `opencode serve` (fixed remote port, unlike the local --port 0 spawn).
-// The local serve above keeps its singleton globals untouched.
+// The environment server owns the ssh tunnel child and the remote
+// `opencode serve` (fixed remote port); this record only caches the
+// availability outcome and the negotiated major/address for display.
 
 interface RemoteServeRecord {
-  child: ReturnType<typeof spawn> | null;
-  password: string;
+  baseUrl: string | null;
   major: number | null;
   availability: AgentAvailability | null;
   inFlight: Promise<AgentAvailability> | null;
@@ -9074,7 +8880,7 @@ const remoteCatalogCache = new Map<string, ModelCatalog>();
 function remoteServeRecord(env: EnvironmentRecord): RemoteServeRecord {
   let rec = remoteServes.get(env.id);
   if (!rec) {
-    rec = { child: null, password: "", major: null, availability: null, inFlight: null };
+    rec = { baseUrl: null, major: null, availability: null, inFlight: null };
     remoteServes.set(env.id, rec);
   }
   return rec;
@@ -9105,123 +8911,50 @@ export function serveTargetFor(env?: EnvironmentRecord): ServeTarget | null {
   const rec = remoteServes.get(env.id);
   if (!rec) return null;
   return {
-    baseUrl: `http://127.0.0.1:${env.tunnelPort}`,
-    password: rec.password,
+    envId: env.id,
+    baseUrl: rec.baseUrl ?? `http://127.0.0.1:${env.tunnelPort}`,
     major: rec.major,
   };
 }
 
 export function stopRemoteServe(id: string): void {
-  const rec = remoteServes.get(id);
-  if (!rec) return;
-  try {
-    rec.child?.kill();
-  } catch {
-    // already gone
-  }
+  if (!remoteServes.has(id)) return;
+  void stopOpenCodeOnServer(id);
   remoteServes.delete(id);
   remoteCatalogCache.delete(id);
 }
 
-async function discoverRemoteOpenCode(
-  env: EnvironmentRecord,
-): Promise<{ binary: string; major: number | null }> {
-  const probeScript =
-    `export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.bun/bin:$HOME/.opencode/bin:$PATH"; ` +
-    `command -v opencode; ` +
-    `for d in "$HOME/.opencode/bin/opencode" "$HOME/.bun/bin/opencode" "$HOME/.local/bin/opencode" "/opt/homebrew/bin/opencode" "/usr/local/bin/opencode"; do [ -x "$d" ] && echo "$d"; done; true`;
-  const r = await run(
-    SSH_BINARY,
-    [...sshBaseArgs(env), env.target, "zsh -lc " + shellQuote(probeScript)],
-    { timeoutMs: 15000 },
-  );
-  const candidates = r.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter((s) => s.startsWith("/"));
-  const binary = candidates[0];
-  if (!binary) throw new Error(`opencode binary not found on ${env.target}`);
-  let major: number | null = null;
-  try {
-    const v = await run(
-      SSH_BINARY,
-      [...sshBaseArgs(env), env.target, "zsh -lc " + shellQuote(binary) + " --version"],
-      { timeoutMs: 10000 },
-    );
-    major = parseServerMajor(v.stdout + (v.stderr ?? ""));
-  } catch {
-    // The serve spawn below will surface the failure with its output.
-  }
-  return { binary, major };
-}
-
 async function ensureRemoteServeInner(env: EnvironmentRecord): Promise<AgentAvailability> {
   const rec = remoteServeRecord(env);
-  try {
-    const { binary, major } = await discoverRemoteOpenCode(env);
-    rec.major = major;
-    rec.password = generateServePassword();
-    const v2 = (major ?? 1) >= 2;
-    const cmd = buildRemoteServeCommand(env, binary, rec.password, v2);
-    const child = spawn(
-      SSH_BINARY,
-      [
-        ...sshBaseArgs(env),
-        "-L",
-        `${env.tunnelPort}:127.0.0.1:${env.remoteServePort}`,
-        env.target,
-        "zsh -lc " + shellQuote(cmd),
-      ],
-      { lines: true },
-    );
-    rec.child = child;
-    const output: string[] = [];
-    let exitInfo: string | null = null;
-    const note = (line: string) => {
-      output.push(line);
-      if (output.length > 12) output.shift();
-    };
-    child.on("stdout", note);
-    child.on("stderr", note);
-    child.on("exit", (r) => {
-      exitInfo = `exit code=${r.code ?? "null"} signal=${r.signal ?? "null"}`;
-    });
-    const target = serveTargetFor(env)!;
-    const healthPath = v2 ? "/api/provider" : "/global/health";
-    let lastError = "health check timed out";
-    for (let i = 0; i < 120; i++) {
-      if (exitInfo) break;
-      try {
-        const payload = await fetchJson(healthPath, undefined, target);
-        if (v2 && !Array.isArray(asRecord(payload)?.data)) {
-          throw new Error("v2 health payload unexpected");
-        }
-        rec.availability = { ok: true };
-        return rec.availability;
-      } catch (e) {
-        lastError = errorText(e);
-        await delay(250);
-      }
-    }
-    const tail = output.join(" ").replace(/\s+/g, " ").trim().slice(-300);
-    throw new Error(
-      exitInfo
-        ? `${exitInfo}${tail ? `: ${tail}` : ""}`
-        : `${lastError} at ${target.baseUrl}${tail ? `; serve output: ${tail}` : ""}`,
-    );
-  } catch (e) {
-    try {
-      rec.child?.kill();
-    } catch {
-      // already gone
-    }
-    rec.child = null;
+  if (!environmentServerReady()) {
     rec.availability = {
       ok: false,
-      reason: `opencode serve unavailable on ${env.label} (${errorText(e)})`,
+      reason: `opencode serve unavailable on ${env.label} (environment server unavailable)`,
     };
     return rec.availability;
   }
+  const { info, error } = await ensureOpenCodeOnServer({
+    env: {
+      id: env.id,
+      target: env.target,
+      port: env.port,
+      identityFile: env.identityFile,
+      tunnelPort: env.tunnelPort,
+      remoteServePort: env.remoteServePort,
+    },
+    mcpServers: providerMcpServers,
+  });
+  if (!info) {
+    rec.availability = {
+      ok: false,
+      reason: `opencode serve unavailable on ${env.label} (${error ?? "environment server did not start it"})`,
+    };
+    return rec.availability;
+  }
+  rec.major = info.major;
+  rec.baseUrl = info.baseUrl;
+  rec.availability = { ok: true };
+  return rec.availability;
 }
 /** Stops the provider and starts it again (a Diagnostics action: MCP
  * servers and provider settings are read at start). */
@@ -9233,14 +8966,9 @@ export async function restartOpenCodeProvider(): Promise<AgentAvailability> {
 }
 
 export function stopOpenCodeServer(): void {
-  try {
-    serverChild?.kill();
-  } catch {
-    // already gone
-  }
   serverChild = null;
-  if (serverStartedViaSidecar && environmentServerReady()) {
-    void stopProviderOnServer("opencode");
+  if (environmentServerReady()) {
+    void stopOpenCodeOnServer(null);
   }
   serverStartedViaSidecar = false;
   serverProviderPid = null;
@@ -9467,112 +9195,6 @@ export function toolDisplayLabel(
   return base;
 }
 
-export interface StreamSnapshot {
-  found: boolean;
-  text: string;
-  tools: StreamToolPart[];
-  completed: boolean;
-  /** Server id of the assistant message this snapshot came from. */
-  assistantId?: string;
-}
-
-/**
- * Parse a `GET /session/{id}/message` payload into the latest assistant
- * message's streaming state. Pure helper (unit-tested headlessly).
- */
-/** The id of the last assistant message in a messages payload, if any. */
-export function lastAssistantId(payload: unknown): string | null {
-  const root = Array.isArray(payload)
-    ? payload
-    : (asRecord(payload)?.data as unknown[] | undefined);
-  const messages = Array.isArray(root) ? root : [];
-  let found: string | null = null;
-  for (const entry of messages) {
-    const info = asRecord(asRecord(entry)?.info);
-    if (info?.role === "assistant" && typeof info.id === "string") {
-      found = info.id;
-    }
-  }
-  return found;
-}
-
-export function parseStreamSnapshot(
-  payload: unknown,
-  excludeAssistantId?: string | null,
-  sinceCreatedMs?: number,
-): StreamSnapshot {
-  const all = parseStreamSnapshots(payload, excludeAssistantId, sinceCreatedMs);
-  return all.length ? all[all.length - 1] : { found: false, text: "", tools: [], completed: false };
-}
-
-/** All qualifying assistant snapshots in order (poll first-sight of a
- * later message must not lose earlier segments of the same turn). */
-export function parseStreamSnapshots(
-  payload: unknown,
-  excludeAssistantId?: string | null,
-  sinceCreatedMs?: number,
-): StreamSnapshot[] {
-  const root = Array.isArray(payload)
-    ? payload
-    : (asRecord(payload)?.data as unknown[] | undefined);
-  const messages = Array.isArray(root) ? root : [];
-  const assistants: JsonRecord[] = [];
-  for (const entry of messages) {
-    const message = asRecord(entry);
-    const info = asRecord(message?.info);
-    if (info?.role !== "assistant") continue;
-    if (excludeAssistantId && info?.id === excludeAssistantId) continue;
-    const created = asRecord(info?.time)?.created;
-    if (
-      sinceCreatedMs != null &&
-      typeof created === "number" &&
-      created < sinceCreatedMs
-    ) {
-      continue;
-    }
-    if (message) assistants.push(message);
-  }
-  const out: StreamSnapshot[] = [];
-  for (const lastAssistant of assistants) {
-  const parts = Array.isArray(lastAssistant.parts) ? lastAssistant.parts : [];
-  const text = parts
-    .map((part) => {
-      const p = asRecord(part);
-      return p?.type === "text" && typeof p.text === "string" ? p.text : "";
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-  const tools: StreamToolPart[] = [];
-  for (const part of parts) {
-    const p = asRecord(part);
-    if (p?.type !== "tool") continue;
-    const state = asRecord(p.state);
-    const detail = toolInputDetail(state?.input);
-    const output = toolOutputText(state);
-    const patch = toolPatchFields(typeof p.tool === "string" ? p.tool : undefined, state?.input);
-    tools.push({
-      id: typeof p.id === "string" ? p.id : "",
-      label: typeof p.tool === "string" ? p.tool : "tool",
-      text: typeof state?.status === "string" ? state.status : "",
-      ...(detail ? { detail } : {}),
-      ...(output ? { output } : {}),
-      ...(patch ? { patch } : {}),
-    });
-  }
-  const info = asRecord(lastAssistant.info);
-  const time = asRecord(info?.time);
-  out.push({
-    found: true,
-    text,
-    tools,
-    completed: time?.completed != null,
-    ...(typeof info?.id === "string" ? { assistantId: info.id } : {}),
-  });
-  }
-  return out;
-}
-
 /** Default permission ruleset from the original adapter
  * (openCodeRuntimePermissionRules, approval-required branch): deny seed,
  * then ask for everything, then the always-allowed whitelist; last
@@ -9618,26 +9240,6 @@ export interface PermissionRequest {
 }
 
 /** Parse a permission.asked event's properties (1.x shape). */
-export function parsePermissionRequest(
-  props: unknown,
-): PermissionRequest | null {
-  const p = asRecord(props);
-  if (!p || typeof p.id !== "string" || typeof p.permission !== "string") {
-    return null;
-  }
-  const patterns = Array.isArray(p.patterns)
-    ? p.patterns.filter((x): x is string => typeof x === "string")
-    : typeof p.pattern === "string"
-      ? [p.pattern]
-      : [];
-  return {
-    id: p.id,
-    sessionID: typeof p.sessionID === "string" ? p.sessionID : "",
-    permission: p.permission,
-    patterns,
-  };
-}
-
 export type PermissionReply = "once" | "always" | "reject" | "cancel";
 
 /** Reply to a pending permission request. */
@@ -9701,29 +9303,6 @@ export async function replyPermission(
     },
     target,
   );
-}
-
-/** Whether `/session/status` reports this session idle (null = unknown). */
-export function sessionStatusIdle(
-  payload: unknown,
-  sessionId: string,
-): boolean | null {
-  const entry = asRecord(asRecord(payload)?.[sessionId]);
-  if (!entry || typeof entry.type !== "string") return null;
-  return entry.type === "idle";
-}
-
-/**
- * Whether a v2 `/api/session/active` payload ({data:{[id]:{type}}})
- * reports this session not running (null = unknown shape).
- */
-export function sessionActiveV2Idle(
-  payload: unknown,
-  sessionId: string,
-): boolean | null {
-  const data = asRecord(asRecord(payload)?.data);
-  if (!data) return null;
-  return !(sessionId in data);
 }
 
 export interface ModelSelection {
@@ -10426,126 +10005,6 @@ export function parseV2ModelList(
   return [...byProvider.values()];
 }
 
-/** Parse a v2 permission.asked event's data payload. */
-export function parsePermissionRequestV2(
-  data: unknown,
-): PermissionRequest | null {
-  const d = asRecord(data);
-  if (!d || typeof d.id !== "string" || typeof d.action !== "string") return null;
-  return {
-    id: d.id,
-    sessionID: typeof d.sessionID === "string" ? d.sessionID : "",
-    permission: d.action,
-    patterns: Array.isArray(d.resources)
-      ? d.resources.filter((x): x is string => typeof x === "string")
-      : [],
-  };
-}
-
-function v2MessageEntries(payload: unknown): JsonRecord[] {
-  const root = Array.isArray(payload)
-    ? payload
-    : (asRecord(payload)?.data as unknown[] | undefined);
-  if (!Array.isArray(root)) return [];
-  return root.filter((e): e is JsonRecord => asRecord(e) !== null).map((e) => asRecord(e)!);
-}
-
-function v2EntryTime(entry: JsonRecord): number {
-  const t = asRecord(entry.time);
-  return typeof t?.created === "number" ? t.created : 0;
-}
-
-/** Latest assistant message id in a v2 messages payload (by created time). */
-export function lastAssistantIdV2(payload: unknown): string | null {
-  let best: JsonRecord | null = null;
-  for (const entry of v2MessageEntries(payload)) {
-    if (entry.type !== "assistant") continue;
-    if (!best || v2EntryTime(entry) >= v2EntryTime(best)) best = entry;
-  }
-  return best && typeof best.id === "string" ? best.id : null;
-}
-
-/**
- * Parse a v2 messages payload. Entries arrive newest-first-ish and
- * include a terminal {type:"idle"} marker; `completed` means that
- * marker exists at-or-after the latest assistant message.
- */
-export function parseStreamSnapshotV2(
-  payload: unknown,
-  excludeAssistantId?: string | null,
-  sinceCreatedMs?: number,
-): StreamSnapshot {
-  const all = parseStreamSnapshotsV2(payload, excludeAssistantId, sinceCreatedMs);
-  return all.length ? all[all.length - 1] : { found: false, text: "", tools: [], completed: false };
-}
-
-export function parseStreamSnapshotsV2(
-  payload: unknown,
-  excludeAssistantId?: string | null,
-  sinceCreatedMs?: number,
-): StreamSnapshot[] {
-  const entries = v2MessageEntries(payload);
-  const assistants: JsonRecord[] = [];
-  for (const entry of entries) {
-    if (entry.type !== "assistant") continue;
-    if (excludeAssistantId && entry.id === excludeAssistantId) continue;
-    if (
-      sinceCreatedMs != null &&
-      typeof asRecord(entry.time)?.created === "number" &&
-      (asRecord(entry.time)?.created as number) < sinceCreatedMs
-    ) {
-      continue;
-    }
-    assistants.push(entry);
-  }
-  assistants.sort((a, b) => v2EntryTime(a) - v2EntryTime(b));
-  const out: StreamSnapshot[] = [];
-  for (const lastAssistant of assistants) {
-  const content = Array.isArray(lastAssistant.content)
-    ? lastAssistant.content
-    : [];
-  const text = content
-    .map((c) => {
-      const p = asRecord(c);
-      return p?.type === "text" && typeof p.text === "string" ? p.text : "";
-    })
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-  const tools: StreamToolPart[] = [];
-  for (const c of content) {
-    const p = asRecord(c);
-    if (p?.type !== "tool") continue;
-    const state = asRecord(p.state);
-    const detail = toolInputDetail(state?.input);
-    const output = toolOutputText(state);
-    const patch = toolPatchFields(typeof p.name === "string" ? p.name : undefined, state?.input);
-    tools.push({
-      id: typeof p.id === "string" ? p.id : "",
-      label: typeof p.name === "string" ? p.name : "tool",
-      text: typeof state?.status === "string" ? state.status : "",
-      ...(detail ? { detail } : {}),
-      ...(output ? { output } : {}),
-      ...(patch ? { patch } : {}),
-    });
-  }
-  const lastCreated = v2EntryTime(lastAssistant);
-  const hasIdleAfter = entries.some(
-    (e) => e.type === "idle" && v2EntryTime(e) >= lastCreated,
-  );
-  out.push({
-    found: true,
-    text,
-    tools,
-    completed: hasIdleAfter,
-    ...(typeof lastAssistant.id === "string"
-      ? { assistantId: lastAssistant.id }
-      : {}),
-  });
-  }
-  return out;
-}
-
 async function ensureSessionId(
   threadKey: string,
   title: string,
@@ -10630,20 +10089,6 @@ export interface TokenUsage {
 const numOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
 /** Pure: OpenCode step-finish part tokens ({input, output, reasoning, cache:{read,write}}). */
-export function parseStepFinishTokens(part: unknown): TokenUsage | null {
-  const p = (typeof part === "object" && part !== null ? part : {}) as Record<string, unknown>;
-  if (p.type !== "step-finish") return null;
-  const tokens = (typeof p.tokens === "object" && p.tokens !== null ? p.tokens : {}) as Record<string, unknown>;
-  const cache = (typeof tokens.cache === "object" && tokens.cache !== null ? tokens.cache : {}) as Record<string, unknown>;
-  const usage: TokenUsage = {
-    input: numOr0(tokens.input),
-    output: numOr0(tokens.output),
-    cacheRead: numOr0(cache.read),
-    cacheWrite: numOr0(cache.write),
-  };
-  return usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0 ? usage : null;
-}
-
 /** Pure: Claude stream-json result usage ({input_tokens, output_tokens, cache_*_input_tokens}). */
 export function parseClaudeUsage(ev: unknown): TokenUsage | null {
   const e = (typeof ev === "object" && ev !== null ? ev : {}) as Record<string, unknown>;
@@ -10674,173 +10119,6 @@ export interface StreamHandlers {
  * SPA fallback from a wrong route is treated as unavailable, hence the
  * raw status check: prompt_async answers 204).
  */
-export interface SseState {
-  assistantIds: Set<string>;
-  partTypes: Map<string, string>;
-  textByPart: Map<string, string>;
-  reasoningByPart: Map<string, string>;
-  seenTools: Set<string>;
-  pendingTools: StreamToolPart[];
-  seenPermissions: Set<string>;
-  pendingPermissions: PermissionRequest[];
-  idle: boolean;
-  usage: TokenUsage;
-}
-
-export function newSseState(): SseState {
-  return {
-    assistantIds: new Set(),
-    partTypes: new Map(),
-    textByPart: new Map(),
-    reasoningByPart: new Map(),
-    seenTools: new Set(),
-    pendingTools: [],
-    seenPermissions: new Set(),
-    pendingPermissions: [],
-    idle: false,
-    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  };
-}
-
-/** Split an SSE buffer into complete frames; returns leftover partial frame. */
-export function parseSseFrames(buffer: string): {
-  events: unknown[];
-  rest: string;
-} {
-  const normalized = buffer.replace(/\r\n/g, "\n");
-  const frames = normalized.split("\n\n");
-  const rest = frames.pop() ?? "";
-  const events: unknown[] = [];
-  for (const frame of frames) {
-    const dataLines = frame
-      .split("\n")
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).trim());
-    if (!dataLines.length) continue;
-    try {
-      events.push(JSON.parse(dataLines.join("\n")));
-    } catch {
-      // keepalive / partial JSON: skip the frame
-    }
-  }
-  return { events, rest };
-}
-
-/**
- * Fold one raw server event into the streaming state. Only events for
- * this session whose message belongs to an assistant message announced
- * after subscribe count, so the user's own text parts are ignored.
- */
-export function applySseEvent(
-  state: SseState,
-  event: unknown,
-  sessionId: string,
-): void {
-  const ev = asRecord(event);
-  const props = asRecord(ev?.properties);
-  if (!ev || !props || props.sessionID !== sessionId) return;
-  const type = typeof ev.type === "string" ? ev.type : "";
-  if (type === "session.idle") {
-    state.idle = true;
-    return;
-  }
-  if (type === "permission.asked") {
-    const req = parsePermissionRequest(props);
-    if (req && !state.seenPermissions.has(req.id)) {
-      state.seenPermissions.add(req.id);
-      state.pendingPermissions.push(req);
-    }
-    return;
-  }
-  if (type === "message.updated") {
-    const info = asRecord(props.info);
-    if (info?.role === "assistant" && typeof info.id === "string") {
-      state.assistantIds.add(info.id);
-      if (asRecord(info.time)?.completed != null) state.idle = true;
-    }
-    return;
-  }
-  if (type === "message.part.updated") {
-    const part = asRecord(props.part);
-    if (!part || typeof part.messageID !== "string") return;
-    if (!state.assistantIds.has(part.messageID)) return;
-    if (typeof part.id === "string" && typeof part.type === "string") {
-      state.partTypes.set(part.id, part.type);
-    }
-    if (part.type === "step-finish") {
-      const stepUsage = parseStepFinishTokens(part);
-      if (stepUsage) {
-        state.usage.input += stepUsage.input;
-        state.usage.output += stepUsage.output;
-        state.usage.cacheRead += stepUsage.cacheRead;
-        state.usage.cacheWrite += stepUsage.cacheWrite;
-      }
-    }
-    if (part.type === "text" && typeof part.id === "string") {
-      state.textByPart.set(part.id, typeof part.text === "string" ? part.text : "");
-    } else if (part.type === "reasoning" && typeof part.id === "string") {
-      state.reasoningByPart.set(
-        part.id,
-        typeof part.text === "string" ? part.text : "",
-      );
-    } else if (part.type === "tool" && typeof part.id === "string") {
-      const toolState = asRecord(part.state);
-      const detail = toolInputDetail(toolState?.input);
-      const output = toolOutputText(toolState);
-      state.pendingTools.push({
-        id: part.id,
-        label: typeof part.tool === "string" ? part.tool : "tool",
-        text: typeof toolState?.status === "string" ? toolState.status : "",
-        ...(detail ? { detail } : {}),
-        ...(output ? { output } : {}),
-      });
-    }
-    return;
-  }
-  if (type === "message.part.delta") {
-    if (typeof props.messageID !== "string") return;
-    if (!state.assistantIds.has(props.messageID)) return;
-    if (
-      props.field === "text" &&
-      typeof props.partID === "string" &&
-      typeof props.delta === "string"
-    ) {
-      // Deltas carry no part type: route by the type registered from
-      // the part's creation event, so reasoning deltas never leak
-      // into the visible assistant text.
-      const partType = state.partTypes.get(props.partID);
-      if (partType === "text") {
-        state.textByPart.set(
-          props.partID,
-          (state.textByPart.get(props.partID) ?? "") + props.delta,
-        );
-      } else if (partType === "reasoning") {
-        state.reasoningByPart.set(
-          props.partID,
-          (state.reasoningByPart.get(props.partID) ?? "") + props.delta,
-        );
-      }
-    }
-  }
-}
-
-export function sseText(state: SseState): string {
-  return [...state.textByPart.values()].filter(Boolean).join("\n").trim();
-}
-
-export function sseReasoningTail(state: SseState): string {
-  const all = [...state.reasoningByPart.values()].filter(Boolean).join("\n").trim();
-  if (all.length <= 200) return all;
-  const tail = all.slice(-200);
-  const cut = tail.indexOf(" ");
-  return cut > 0 ? tail.slice(cut + 1) : tail;
-}
-
-/** Full accumulated reasoning text across parts (for the expanded trace). */
-export function sseReasoningFull(state: SseState): string {
-  return [...state.reasoningByPart.values()].filter(Boolean).join("\n").trim();
-}
-
 /**
  * One-line live preview of reasoning, mirroring liveThoughtLine
  * (packages/client-runtime/src/work-log/presentation.ts): a leading
@@ -10889,52 +10167,6 @@ export interface StreamOptions {
   providerInstance?: ProviderInstanceOptions | null;
   /** SSH environment for remote execution; undefined = this machine. */
   env?: EnvironmentRecord;
-}
-
-/** Fold one v2 envelope event ({type,data}) into the streaming state. */
-export function applySseEventV2(
-  state: SseState,
-  event: unknown,
-  sessionId: string,
-): void {
-  const ev = asRecord(event);
-  const data = asRecord(ev?.data) ?? asRecord(ev?.properties) ?? {};
-  if (typeof data.sessionID === "string" && data.sessionID !== sessionId) return;
-  const type = typeof ev?.type === "string" ? ev.type : "";
-  if (
-    type === "session.execution.succeeded" ||
-    type === "session.execution.failed" ||
-    type === "session.execution.interrupted"
-  ) {
-    if (data.sessionID === sessionId) state.idle = true;
-    return;
-  }
-  if (type === "permission.asked") {
-    const req = parsePermissionRequestV2(data);
-    if (req && !state.seenPermissions.has(req.id)) {
-      state.seenPermissions.add(req.id);
-      state.pendingPermissions.push(req);
-    }
-    return;
-  }
-  const mid = typeof data.assistantMessageID === "string" ? data.assistantMessageID : null;
-  if (!mid) return;
-  if (type === "session.step.started" || type === "session.text.started") {
-    state.assistantIds.add(mid);
-    return;
-  }
-  if (!state.assistantIds.has(mid)) return;
-  if (type === "session.text.delta" && typeof data.delta === "string") {
-    const key = `${mid}:${typeof data.ordinal === "number" ? data.ordinal : 0}`;
-    state.textByPart.set(key, (state.textByPart.get(key) ?? "") + data.delta);
-    return;
-  }
-  if (type.includes("reasoning") && type.includes("delta") && typeof data.delta === "string") {
-    state.reasoningByPart.set(
-      mid,
-      (state.reasoningByPart.get(mid) ?? "") + data.delta,
-    );
-  }
 }
 
 export interface SlashCommand {
@@ -11065,17 +10297,6 @@ export function skillMentionsOf(text: string): string[] {
 }
 
 /** Message ids present in a v2 messages payload (steer sighting check). */
-export function messageIdsInPayload(payload: unknown): string[] {
-  const msgs = asRecord(payload)?.data;
-  if (!Array.isArray(msgs)) return [];
-  const ids: string[] = [];
-  for (const m of msgs) {
-    const id = asRecord(m)?.id;
-    if (typeof id === "string") ids.push(id);
-  }
-  return ids;
-}
-
 /** Pending v2 steer prompts per thread (original: turn.steers inbox set). */
 const steerIdsByThread = new Map<string, Set<string>>();
 
@@ -11109,24 +10330,19 @@ export async function steerOpenCode(
       } catch {}
     }
     const id = `msg_t3_steer_${sessionId}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-    const res = await fetch(`${target.baseUrl}/api/session/${sessionId}/prompt`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(target.password
-          ? { authorization: basicAuthHeader(target.password) }
-          : {}),
-      },
-      body: JSON.stringify({
+    const res = await openCodeRequest(
+      target.envId,
+      "POST",
+      `/api/session/${sessionId}/prompt`,
+      {
         ...buildV2Prompt(text, opts.attachments ?? []),
         id,
         delivery: "steer",
         ...(skillIds.length ? { skills: skillIds.map((sid) => ({ id: sid })) } : {}),
-      }),
-    });
-    if (!res.ok) return false;
-    const body = await res.text();
-    if (body.trimStart().startsWith("<")) return false;
+      },
+    );
+    if (res.status < 200 || res.status >= 300) return false;
+    if (res.text.trimStart().startsWith("<")) return false;
     let set = steerIdsByThread.get(threadKey);
     if (!set) {
       set = new Set();
@@ -11221,15 +10437,10 @@ export async function promptOpenCodeStreaming(
   // Baseline: the previous turn's assistant message is already
   // "completed" — without excluding it, the first poll would return
   // the old reply instantly instead of waiting for the new one.
-  const messagesPath = v2
-    ? `/api/session/${sessionId}/message`
-    : `/session/${sessionId}/message`;
   let baselineAssistantId: string | null = null;
   try {
-    const baselinePayload = await fetchT(messagesPath);
-    baselineAssistantId = v2
-      ? lastAssistantIdV2(baselinePayload)
-      : lastAssistantId(baselinePayload);
+    const baseline = await openCodeMessages(target.envId, sessionId, v2);
+    baselineAssistantId = baseline.lastAssistantId;
   } catch {
     baselineAssistantId = null;
   }
@@ -11237,9 +10448,18 @@ export async function promptOpenCodeStreaming(
 
   // SSE subscription (best-effort): established before submitting so no
   // early deltas are missed. Any failure just leaves polling in charge.
-  const sseState = newSseState();
-  const controller =
-    typeof AbortController !== "undefined" ? new AbortController() : null;
+  // Normalized SSE state (server folds raw events; this only tracks
+  // the latest cumulative strings for display reconciliation).
+  let lastSseText = "";
+  let lastReasoningFull = "";
+  let sseIdle = false;
+  let sseUsage: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  let sseHandle: { close(): void } | null = null;
+  const controller = {
+    abort: () => {
+      sseHandle?.close();
+    },
+  };
   let lastRealText = "";
   let lastShownText = "";
   const emitReal = (t: string) => {
@@ -11254,7 +10474,7 @@ export async function promptOpenCodeStreaming(
   // whole-turn text ("\n" like sseText) so poll and SSE channels
   // agree on one cumulative string the app can segment by appends.
   const pollSegments = new Map<string, string>();
-  const recordSnap = (snap: StreamSnapshot): string => {
+  const recordSnap = (snap: OpenCodeSnapshot): string => {
     if (snap.assistantId && snap.text) {
       pollSegments.set(snap.assistantId, snap.text);
       return [...pollSegments.values()].join("\n");
@@ -11264,16 +10484,20 @@ export async function promptOpenCodeStreaming(
   const emitReasoning = () => {
     if (lastRealText) return;
     if (handlers.onReasoning) {
-      const full = sseReasoningFull(sseState);
+      const full = lastReasoningFull;
       if (full && full !== lastShownText) {
         lastShownText = full;
         handlers.onReasoning(full);
       }
       return;
     }
-    const tail = sseReasoningTail(sseState);
-    if (!tail) return;
-    const shown = `Working… ${tail}`;
+    const all = lastReasoningFull;
+    if (!all) return;
+    const tail = all.length <= 200 ? all : all.slice(-200);
+    const cut = all.length > 200 ? tail.indexOf(" ") : -1;
+    const shownTail = cut > 0 ? tail.slice(cut + 1) : tail;
+    if (!shownTail) return;
+    const shown = `Working… ${shownTail}`;
     if (shown !== lastShownText) {
       lastShownText = shown;
       handlers.onText(shown);
@@ -11285,55 +10509,49 @@ export async function promptOpenCodeStreaming(
   const emitTool = (tool: StreamToolPart) => {
     handlers.onTool(tool);
   };
-  const drainSseTools = () => {
-    for (const tool of sseState.pendingTools) emitTool(tool);
-    sseState.pendingTools.length = 0;
-  };
   const seenPermissionIds = new Set<string>();
   const emitPermission = (req: PermissionRequest) => {
     if (seenPermissionIds.has(req.id)) return;
     seenPermissionIds.add(req.id);
     handlers.onPermission?.(req);
   };
-  const drainPermissions = () => {
-    for (const req of sseState.pendingPermissions) emitPermission(req);
-    sseState.pendingPermissions.length = 0;
-  };
   const sseTask = (async () => {
     try {
-      const res = await fetch(
-        v2 ? `${target.baseUrl}/api/event` : `${target.baseUrl}/event`,
-        {
-        headers: {
-          accept: "text/event-stream",
-          ...(target.password
-            ? { authorization: basicAuthHeader(target.password) }
-            : {}),
-        },
-        ...(controller ? { signal: controller.signal } : {}),
+      // The server relays the serve's SSE frames (opencode.stream);
+      // any failure just leaves polling in charge.
+      await new Promise<void>((resolve) => {
+        sseHandle = subscribeOpenCodeStream(
+          target.envId,
+          v2 ? "/api/event" : "/event",
+          sessionId,
+          v2,
+          (event) => {
+            const kind = event.kind;
+            if (kind === "text" && typeof event.text === "string") {
+              lastSseText = event.text;
+              emitReal(event.text);
+            } else if (kind === "reasoning" && typeof event.text === "string") {
+              lastReasoningFull = event.text;
+              emitReasoning();
+            } else if (kind === "tool") {
+              const tool = event.tool as StreamToolPart | undefined;
+              if (tool) emitTool(tool);
+            } else if (kind === "permission") {
+              const req = event.request as PermissionRequest | undefined;
+              if (req) emitPermission(req);
+            } else if (kind === "usage") {
+              const usage = event.usage as TokenUsage | undefined;
+              if (usage) sseUsage = { ...usage };
+            } else if (kind === "idle") {
+              sseIdle = true;
+            }
+          },
+          () => resolve(),
+        );
+        if (!sseHandle) resolve();
       });
-      if (!res.ok || !res.body) return;
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const { events, rest } = parseSseFrames(buffer);
-        buffer = rest;
-        for (const ev of events) {
-          if (v2) applySseEventV2(sseState, ev, sessionId);
-          else applySseEvent(sseState, ev, sessionId);
-          drainSseTools();
-          drainPermissions();
-          const text = sseText(sseState);
-          if (text) emitReal(text);
-          else emitReasoning();
-        }
-      }
     } catch {
-      // SSE unavailable in this runtime/server: polling below still works.
+      // SSE unavailable: polling below still works.
     }
   })();
   // Give the subscription a moment to establish before submitting.
@@ -11413,15 +10631,11 @@ export async function promptOpenCodeStreaming(
     }
     if (!asyncAccepted && !goalDone) {
     if (v2) {
-      const res = await fetch(`${target.baseUrl}/api/session/${sessionId}/prompt`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(target.password
-            ? { authorization: basicAuthHeader(target.password) }
-            : {}),
-        },
-        body: JSON.stringify({
+      const res = await openCodeRequest(
+        target.envId,
+        "POST",
+        `/api/session/${sessionId}/prompt`,
+        {
           ...buildV2Prompt(text, opts.attachments ?? []),
           ...(opts.model
             ? {
@@ -11440,25 +10654,20 @@ export async function promptOpenCodeStreaming(
           ...(skillIds.length
             ? { skills: skillIds.map((id) => ({ id })) }
             : {}),
-        }),
-      });
-      if (res.ok) {
-        const body = await res.text();
-        asyncAccepted = !body.trimStart().startsWith("<");
+        },
+      );
+      if (res.status >= 200 && res.status < 300) {
+        asyncAccepted = !res.text.trimStart().startsWith("<");
         if (!asyncAccepted) asyncError = `prompt returned HTTP ${res.status} (HTML fallback)`;
       } else {
         asyncError = `prompt failed HTTP ${res.status}`;
       }
     } else {
-      const res = await fetch(`${target.baseUrl}/session/${sessionId}/prompt_async`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(target.password
-            ? { authorization: basicAuthHeader(target.password) }
-            : {}),
-        },
-        body: JSON.stringify({
+      const res = await openCodeRequest(
+        target.envId,
+        "POST",
+        `/session/${sessionId}/prompt_async`,
+        {
           ...(opts.model
             ? {
                 model: {
@@ -11471,12 +10680,11 @@ export async function promptOpenCodeStreaming(
             ? { variant: sendableEffort(opts.model ?? null) }
             : {}),
           parts: buildV1Parts(text, opts.attachments ?? []),
-        }),
-      });
+        },
+      );
       asyncAccepted = res.status === 204 || res.status === 200;
-      if (asyncAccepted) {
-        const body = await res.text();
-        if (body.trimStart().startsWith("<")) asyncAccepted = false;
+      if (asyncAccepted && res.text.trimStart().startsWith("<")) {
+        asyncAccepted = false;
       }
     }
     }
@@ -11507,21 +10715,24 @@ export async function promptOpenCodeStreaming(
   const deadline = Date.now() + timeoutMs;
   const pendingSteerCount = () =>
     steerIdsByThread.get(threadKey)?.size ?? 0;
-  const consumeSteerIds = (payload: unknown) => {
+  const consumeSteerIds = (messageIds: readonly string[]) => {
     const set = steerIdsByThread.get(threadKey);
     if (!set?.size) return;
-    for (const mid of messageIdsInPayload(payload)) set.delete(mid);
+    for (const mid of messageIds) set.delete(mid);
   };
   let steerIdlePolls = 0;
   const finalSnapshotText = async (): Promise<string> => {
     try {
-      const payload = await fetchT(messagesPath);
-      consumeSteerIds(payload);
-      const snaps = v2
-        ? parseStreamSnapshotsV2(payload, baselineAssistantId, submittedAt - 2000)
-        : parseStreamSnapshots(payload, baselineAssistantId, submittedAt - 2000);
+      const normalized = await openCodeMessages(
+        target.envId,
+        sessionId,
+        v2,
+        baselineAssistantId,
+        submittedAt - 2000,
+      );
+      consumeSteerIds(normalized.messageIds);
       let joined = "";
-      for (const s of snaps) joined = recordSnap(s) || joined;
+      for (const s of normalized.snapshots) joined = recordSnap(s) || joined;
       return joined;
     } catch {
       return "";
@@ -11538,18 +10749,8 @@ export async function promptOpenCodeStreaming(
         controller?.abort();
         return lastRealText || lastText;
       }
-      drainSseTools();
-      drainPermissions();
       try {
-        const idleNow = v2
-          ? sessionActiveV2Idle(
-              await fetchT("/api/session/active"),
-              sessionId,
-            )
-          : sessionStatusIdle(
-              await fetchT("/session/status"),
-              sessionId,
-            );
+        const idleNow = await openCodeSessionIdle(target.envId, sessionId, v2);
         if (idleNow === true) break;
       } catch {}
       await delay(600);
@@ -11562,45 +10763,32 @@ export async function promptOpenCodeStreaming(
       if (stopRequested.delete(threadKey)) {
         return lastRealText || lastText;
       }
-      drainSseTools();
-      drainPermissions();
       try {
-        const pending = await fetchT(
-          v2
-            ? `/api/session/${sessionId}/permission`
-            : `/session/${sessionId}/permission`,
-        );
-        const list = Array.isArray(pending)
-          ? pending
-          : (asRecord(pending)?.data as unknown[] | undefined);
-        if (Array.isArray(list)) {
-          for (const entry of list) {
-            const req = v2
-              ? parsePermissionRequestV2(entry)
-              : parsePermissionRequest(entry);
-            if (req) emitPermission(req);
-          }
-        }
+        const pending = await openCodePermissions(target.envId, sessionId, v2);
+        for (const req of pending) emitPermission(req);
       } catch {
         // No pending-permissions list on this server version: SSE above
         // is the primary channel, polling messages is the fallback.
       }
-      const sseNow = sseText(sseState);
-      if (sseNow) emitReal(sseNow);
+      if (lastSseText) emitReal(lastSseText);
       else emitReasoning();
-      if (sseState.idle) {
+      if (sseIdle) {
         if (pendingSteerCount() === 0) {
           return (await finalSnapshotText()) || lastRealText || lastText;
         }
         // A steer is still undelivered: the next execution belongs to
         // this turn (original: steers.size > 0 holds the end open).
-        sseState.idle = false;
+        sseIdle = false;
       }
-      const payload = await fetchT(messagesPath);
-      consumeSteerIds(payload);
-      const snaps = v2
-        ? parseStreamSnapshotsV2(payload, baselineAssistantId, submittedAt - 2000)
-        : parseStreamSnapshots(payload, baselineAssistantId, submittedAt - 2000);
+      const normalized = await openCodeMessages(
+        target.envId,
+        sessionId,
+        v2,
+        baselineAssistantId,
+        submittedAt - 2000,
+      );
+      consumeSteerIds(normalized.messageIds);
+      const snaps = normalized.snapshots;
       const snap = snaps.length ? snaps[snaps.length - 1] : null;
       if (snap?.found) {
         let joined = "";
@@ -11618,15 +10806,7 @@ export async function promptOpenCodeStreaming(
           // Only the session-level status distinguishes them.
           let idle: boolean | null = null;
           try {
-            idle = v2
-              ? sessionActiveV2Idle(
-                  await fetchT("/api/session/active"),
-                  sessionId,
-                )
-              : sessionStatusIdle(
-                  await fetchT("/session/status"),
-                  sessionId,
-                );
+            idle = await openCodeSessionIdle(target.envId, sessionId, v2);
           } catch {
             idle = null;
           }
@@ -11647,17 +10827,15 @@ export async function promptOpenCodeStreaming(
           if (idle === null) return lastText || lastRealText;
         }
       }
-      if (sseState.idle && pendingSteerCount() === 0) {
+      if (sseIdle && pendingSteerCount() === 0) {
         return (await finalSnapshotText()) || lastRealText || lastText;
       }
       if (pendingSteerCount() === 0) steerIdlePolls = 0;
       await delay(600);
     }
   } finally {
-    if (
-      sseState.usage.input + sseState.usage.output + sseState.usage.cacheRead + sseState.usage.cacheWrite > 0
-    ) {
-      handlers.onUsage?.({ ...sseState.usage });
+    if (sseUsage.input + sseUsage.output + sseUsage.cacheRead + sseUsage.cacheWrite > 0) {
+      handlers.onUsage?.({ ...sseUsage });
     }
     steerIdsByThread.delete(threadKey);
     controller?.abort();

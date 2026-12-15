@@ -1,5 +1,28 @@
 import { readdir, readFile } from "fs/promises";
-import { run, type CommandOutput } from "process";
+import { execViaServer } from "./serverExec";
+import { run as processRun, type CommandOutput } from "process";
+
+/** Local command execution delegates to the environment server
+ * (source: the server process runs git in the environment); the
+ * direct spawn remains only for non-git commands on this machine. */
+async function run(
+  command: string,
+  args: string[],
+  opts?: Parameters<typeof processRun>[2],
+): Promise<CommandOutput> {
+  if (command === "git") {
+    const result = await execViaServer({
+      argv: [command, ...args],
+      cwd: opts?.cwd,
+      timeoutMs: opts?.timeoutMs ?? 15000,
+    });
+    if (!result) {
+      return { code: null, stdout: "", stderr: "environment server unavailable" };
+    }
+    return { code: result.code, stdout: result.stdout, stderr: result.stderr };
+  }
+  return processRun(command, args, opts);
+}
 import {
   normalizeProjectActionFields,
   type EnvironmentRecord,
@@ -71,7 +94,16 @@ async function runRemote(
   command: string,
   timeoutMs = 20000,
 ): Promise<CommandOutput> {
-  return run(SSH_BINARY, sshExecArgs(env, command), { timeoutMs });
+  // The environment server runs the ssh child (source: the server
+  // process owns execution in the environment); no direct spawn.
+  const result = await execViaServer({
+    argv: [SSH_BINARY, ...sshExecArgs(env, command)],
+    timeoutMs,
+  });
+  if (!result) {
+    return { code: null, stdout: "", stderr: "environment server unavailable" };
+  }
+  return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 }
 
 function remoteError(stderr: string | undefined, code: number | null | undefined, fallback: string): Error {

@@ -293,6 +293,22 @@ impl ProviderRegistry {
         if let Some(existing) = self.get(key) {
             existing.stop();
         }
+        // A bare binary name resolves through the login shell (the
+        // server process PATH need not know the user's CLI dirs);
+        // an absolute path execs directly.
+        let argv_storage: Vec<String>;
+        let argv: &[String] = if argv[0].contains('/') {
+            &argv
+        } else {
+            let quoted: Vec<String> =
+                argv.iter().map(|arg| shell_quote(arg)).collect();
+            argv_storage = vec![
+                "/bin/zsh".to_string(),
+                "-ilc".to_string(),
+                format!("exec {}", quoted.join(" ")),
+            ];
+            &argv_storage
+        };
         let mut command = Command::new(&argv[0]);
         command
             .args(&argv[1..])
@@ -508,6 +524,78 @@ pub(crate) fn opencode_config_content(
     Some(Value::Object(base).to_string())
 }
 
+/// One SSH environment target (the client's EnvironmentRecord subset).
+#[derive(Debug, Clone)]
+pub struct SshTarget {
+    pub target: String,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+pub(crate) fn shell_quote_pub(value: &str) -> String {
+    shell_quote(value)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn env_name_ok(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// argv for running a stdio driver on an SSH environment: the server
+/// owns the ssh child (BatchMode, no prompts); the remote login shell
+/// resolves the binary, tilde-expands the cwd, applies instance env
+/// exports, and execs the driver so its stdin/stdout are the pipes.
+pub fn ssh_stdio_argv(
+    ssh: &SshTarget,
+    argv: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Vec<String> {
+    let mut inner = String::new();
+    if let Some(cwd) = cwd {
+        inner.push_str(&format!(
+            "p={}; case \"$p\" in \"~\") p=\"$HOME\";; \"~/\"*) p=\"$HOME/${{p#\\~/}}\";; esac; cd -- \"$p\" && ",
+            shell_quote(cwd)
+        ));
+    }
+    for (name, value) in env {
+        if env_name_ok(name) {
+            inner.push_str(&format!("export {}={}; ", name, shell_quote(value)));
+        }
+    }
+    let quoted: Vec<String> = argv.iter().map(|arg| shell_quote(arg)).collect();
+    inner.push_str(&format!("exec {}", quoted.join(" ")));
+    let mut out = vec![
+        "/usr/bin/ssh".to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=10".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=no".to_string(),
+    ];
+    if let Some(port) = ssh.port {
+        out.push("-p".to_string());
+        out.push(port.to_string());
+    }
+    if let Some(identity) = &ssh.identity_file {
+        if !identity.is_empty() {
+            out.push("-i".to_string());
+            out.push(identity.clone());
+        }
+    }
+    out.push(ssh.target.clone());
+    out.push(format!("zsh -lc {}", shell_quote(&inner)));
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,4 +706,30 @@ mod tests {
         assert_eq!(mcp["clash"]["url"], "https://preview-wins.example");
         assert!(opencode_config_content(None, None).is_none());
         assert!(opencode_config_content(None, Some(&Map::new())).is_none());
+    }
+    #[test]
+    fn ssh_stdio_argv_wraps_remote_shell() {
+        let ssh = SshTarget {
+            target: "user@host".to_string(),
+            port: Some(2222),
+            identity_file: Some("/home/u/.ssh/id".to_string()),
+        };
+        let argv = vec!["pi".to_string(), "--mode".to_string(), "rpc".to_string()];
+        let env = vec![
+            ("FOO".to_string(), "a'b".to_string()),
+            ("BAD-NAME".to_string(), "x".to_string()),
+        ];
+        let out = ssh_stdio_argv(&ssh, &argv, Some("~/proj"), &env);
+        assert_eq!(out[0], "/usr/bin/ssh");
+        assert!(out.contains(&"BatchMode=yes".to_string()));
+        assert!(out.contains(&"-p".to_string()) && out.contains(&"2222".to_string()));
+        assert!(out.contains(&"-i".to_string()));
+        assert!(out.contains(&"user@host".to_string()));
+        let remote = out.last().unwrap();
+        assert!(remote.starts_with("zsh -lc '"), "{remote}");
+        assert!(remote.contains("cd --"), "{remote}");
+        assert!(remote.contains("export FOO="), "{remote}");
+        assert!(!remote.contains("BAD-NAME"), "{remote}");
+        assert!(remote.contains("exec"), "{remote}");
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }}

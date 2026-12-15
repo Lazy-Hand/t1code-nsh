@@ -6095,6 +6095,9 @@ _version: 2
 "Could not read local usage history.":
   en: "Could not read local usage history."
   zh: "无法读取本地用量历史。"
+"Usage access is not granted for %{providers}. Enable it in Settings > Providers.":
+  en: "Usage access is not granted for %{providers}. Enable it in Settings > Providers."
+  zh: "尚未授权以下提供商的历史用量读取：%{providers}。请在“设置 > 提供商”中启用。"
 "No usage in this period yet":
   en: "No usage in this period yet"
   zh: "此时间段暂无用量"

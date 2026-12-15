@@ -1,16 +1,15 @@
-// Usage scan client: spawns the python broker (written into the app
-// data dir, PTY-broker pattern) to aggregate local provider
-// transcripts, then prices them with LiteLLM rates (curl-cached)
-// plus user overrides. Pure aggregation helpers are exported for tests.
+// Usage scan client: the environment server owns transcript scanning
+// and LiteLLM pricing (source UsageService) and returns the contract
+// UsageSummary; this module only adapts windows, merges per-environment
+// summaries, and aggregates buckets for display. SSH environments are
+// scanned by the server over ssh (it runs the broker remotely and
+// prices/contracts the result, source: each environment's UsageService).
 
-import { mkdir, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { spawn } from "process";
 import { Storage } from "nsh";
 import { fetchLiteLlmPrices } from "./agent";
-import { appDataDir } from "./bots";
-import type { EnvironmentRecord } from "./persistence";
-import { shellQuote, sshExecArgs } from "./workspace";
+import { loadProviderInstances, type EnvironmentRecord, type ProviderInstance } from "./persistence";
 import { environmentFetch, environmentServerReady } from "./server";
 
 export const USAGE_PRICES_KEY = "t1code-nsh.usage-prices.v1";
@@ -24,476 +23,295 @@ export interface ModelRates {
   cacheWrite: number;
 }
 
-export interface RawUsageBucket {
-  bucketMs: number;
+export interface UsageContractBucket {
+  day: string;
+  hourStart?: string;
+  provider: string;
   model: string;
-  input: number;
-  cachedInput: number;
-  cacheWrite: number;
-  output: number;
-  records?: number;
-  // Server-priced components (the environment server prices when rates
-  // are supplied); absent on broker/remote scans, which price here.
-  costUsd?: number;
-  costInput?: number;
-  costCacheRead?: number;
-  costCacheWrite?: number;
-  costOutput?: number;
-  cacheSavingsUsd?: number;
-}
-
-export interface RawUsageProvider {
-  sessions: number;
-  buckets: RawUsageBucket[];
-}
-
-export interface RawUsageScan {
-  startMs: number;
-  nowMs: number;
-  hourly: boolean;
-  providers: Record<string, RawUsageProvider>;
-  /** Server pricing provenance (source UsageService pricing status). */
-  pricing?: {
-    status: string;
-    source: string;
-    fetchedAt: string | null;
-    knownModels: number;
+  totals: {
+    uncachedInputTokens: number;
+    cachedInputTokens: number;
+    cacheCreationTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
   };
-  /** True when served from the server summary cache (a fresh scan follows). */
-  refreshing?: boolean;
+  costUsd: number;
+  cacheSavingsUsd: number;
+  categoryCostUsd?: { input: number; cacheRead: number; cacheWrite: number; output: number };
+  fastCostUsd?: number;
+  ultrafastCostUsd?: number;
+  speedPremiumUsd?: number;
+  costSource: "providerReported" | "modelPriced" | "unpriced";
+  records: number;
+  unpricedRecords: number;
+  unpricedTokens?: number;
+  sessions: number;
 }
 
-export const USAGE_BROKER_PY = `import glob, json, os, sqlite3, sys, time
-from datetime import datetime, timezone
+export interface UsageContractSource {
+  fingerprint: {
+    hostId: string;
+    provider: string;
+    resolvedHomePath: string;
+    volumeId: string;
+    physicalSourceId?: string;
+  };
+  status: string;
+  scannedFiles: number;
+  skippedFiles: number;
+  malformedRecords: number;
+  distinctSessions: number;
+  message: string | null;
+  refreshing?: true;
+}
 
-def num(x):
-    if isinstance(x, bool):
-        return 0
-    if isinstance(x, (int, float)):
-        return int(x)
-    return 0
+export interface UsageContractPricing {
+  status: string;
+  source: string;
+  fetchedAt: string | null;
+  knownModels: number;
+}
 
-def model_of(obj):
-    m = obj.get("modelID") or obj.get("model")
-    if isinstance(m, dict):
-        mid = m.get("id") or ""
-        return str(mid)
-    if isinstance(m, str):
-        return m.split("/")[-1]
-    return "unknown"
+/** Wire summary (source packages/contracts usage.ts UsageSummary v6). */
+export interface UsageSummary {
+  contractVersion: number;
+  readAt: string;
+  timeZone: string;
+  sinceDay: string;
+  untilDay: string;
+  buckets: UsageContractBucket[];
+  sources: UsageContractSource[];
+  pricing: UsageContractPricing;
+  scanDurationMs: number;
+  modelFilter?: unknown;
+  accessRequests?: Array<{ instanceId: string; driver: string; provider: string; paths: string[] }>;
+  revision?: string;
+  notModified?: true;
+}
 
-def parse_ts(v):
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return int(v)
-    if isinstance(v, str):
-        s = v.strip()
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        try:
-            dt = datetime.fromisoformat(s)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return int(dt.timestamp() * 1000)
-        except Exception:
-            return 0
-    return 0
+export interface UsageWindow {
+  startMs: number;
+  untilMs: number;
+  hourly: boolean;
+  sinceDay: string;
+  untilDay: string;
+  timeZone: string;
+  sinceTime: string;
+  untilTime: string;
+}
 
-def main():
-    req = json.loads(sys.stdin.readline() or "{}")
-    days = int(req.get("days") or 1)
-    home = req.get("home") or os.path.expanduser("~")
-    dirs = req.get("dirs") or {}
-    now_ms = int(time.time() * 1000)
-    start_ms = now_ms - days * 86400000
-    hourly = days == 1
+function localDayOf(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
-    def bucket_ms(ts):
-        lt = time.localtime(ts / 1000.0)
-        if hourly:
-            return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, 0, 0, 0, 0, -1)) * 1000)
-        return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+/** The page window as a contract input (built once per load so the
+ * provisional and fresh reads share one exact window). */
+export function usageWindowForDays(days: number, nowMs = Date.now()): UsageWindow {
+  const untilMs = nowMs;
+  const startMs = untilMs - days * 86400000;
+  let timeZone = "UTC";
+  try {
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {}
+  return {
+    startMs,
+    untilMs,
+    hourly: days === 1,
+    sinceDay: localDayOf(startMs),
+    untilDay: localDayOf(untilMs),
+    timeZone,
+    sinceTime: new Date(startMs).toISOString(),
+    untilTime: new Date(untilMs).toISOString(),
+  };
+}
 
-    agg = {}
-    sessions = {}
+export function bucketMsOf(bucket: UsageContractBucket): number {
+  if (bucket.hourStart) return Date.parse(bucket.hourStart);
+  return new Date(bucket.day + "T00:00:00").getTime();
+}
 
-    def add(ts, provider, model, session, uncached, cached, cache_write, out):
-        if ts < start_ms or ts > now_ms:
-            return
-        if session:
-            sessions.setdefault(provider, set()).add(session)
-        if not (uncached or cached or cache_write or out):
-            return
-        key = (provider, model or "unknown", bucket_ms(ts))
-        cur = agg.get(key)
-        if cur is None:
-            cur = [0, 0, 0, 0, 0]
-            agg[key] = cur
-        cur[0] += max(0, int(uncached))
-        cur[1] += max(0, int(cached))
-        cur[2] += max(0, int(cache_write))
-        cur[3] += max(0, int(out))
-        cur[4] += 1
-
-    def read_lines(path):
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                for line in fh:
-                    yield line
-        except OSError:
-            return
-
-    def recent_file(path):
-        try:
-            return os.path.getmtime(path) * 1000 >= start_ms
-        except OSError:
-            return False
-
-    # Codex: ~/.codex/sessions/**/rollout-*.jsonl (cumulative token_count)
-    codex_home = dirs.get("codexHome") or os.path.join(home, ".codex")
-    for path in glob.glob(os.path.join(codex_home, "sessions", "**", "*.jsonl"), recursive=True):
-        if not recent_file(path):
-            continue
-        model = "unknown"
-        session = os.path.basename(path)
-        prev = None
-        for line in read_lines(path):
-            if "token_count" not in line and "turn_context" not in line and "session_meta" not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            p = obj.get("payload") or {}
-            if obj.get("type") == "session_meta":
-                if p.get("id"):
-                    session = str(p["id"])
-                if p.get("model"):
-                    model = str(p["model"])
-                continue
-            if obj.get("type") == "turn_context":
-                if p.get("model"):
-                    model = str(p["model"])
-                continue
-            if p.get("type") == "token_count":
-                tot = (p.get("info") or {}).get("total_token_usage") or {}
-                cur = (num(tot.get("input_tokens")), num(tot.get("cached_input_tokens")), num(tot.get("output_tokens")))
-                if prev is None:
-                    delta = cur
-                else:
-                    delta = tuple(cur[i] - prev[i] if cur[i] >= prev[i] else cur[i] for i in range(3))
-                prev = cur
-                add(parse_ts(obj.get("timestamp")), "codex", model, session, delta[0] - delta[1], delta[1], 0, delta[2])
-
-    # Claude: ~/.claude/projects/**/*.jsonl (per-message usage)
-    claude_home = dirs.get("claudeDir") or os.path.join(home, ".claude")
-    for path in glob.glob(os.path.join(claude_home, "projects", "**", "*.jsonl"), recursive=True):
-        if not recent_file(path):
-            continue
-        for line in read_lines(path):
-            if '"usage"' not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage") or {}
-            if not usage:
-                continue
-            add(
-                parse_ts(obj.get("timestamp")),
-                "claude",
-                str(msg.get("model") or "unknown"),
-                str(obj.get("sessionId") or ""),
-                num(usage.get("input_tokens")),
-                num(usage.get("cache_read_input_tokens")),
-                num(usage.get("cache_creation_input_tokens")),
-                num(usage.get("output_tokens")),
-            )
-
-    # Pi: ~/.pi/agent/sessions/**/*.jsonl
-    pi_dir = dirs.get("piDir") or os.path.join(home, ".pi", "agent", "sessions")
-    for path in glob.glob(os.path.join(pi_dir, "**", "*.jsonl"), recursive=True):
-        if not recent_file(path):
-            continue
-        session = os.path.basename(path)
-        for line in read_lines(path):
-            if "usage" not in line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            t = obj.get("type")
-            if t == "session" and obj.get("id"):
-                session = str(obj["id"])
-                continue
-            usage = None
-            model = "unknown"
-            if t == "message":
-                m = obj.get("message") or {}
-                if m.get("role") != "assistant":
-                    continue
-                usage = m.get("usage") or {}
-                model = str(m.get("responseModel") or m.get("model") or "unknown")
-            elif t in ("usage", "compaction", "branch_summary"):
-                usage = obj.get("usage") or {}
-                model = str(obj.get("model") or "unknown")
-            if not usage:
-                continue
-            add(
-                parse_ts(obj.get("timestamp")),
-                "pi",
-                model,
-                session,
-                num(usage.get("input")),
-                num(usage.get("cacheRead")),
-                num(usage.get("cacheWrite")),
-                num(usage.get("output")),
-            )
-
-    # OpenCode legacy storage/message/**/*.json (one message per file)
-    oc_data = dirs.get("opencodeData") or os.path.join(home, ".local", "share", "opencode")
-    for path in glob.glob(os.path.join(oc_data, "storage", "message", "**", "*.json"), recursive=True):
-        if not recent_file(path):
-            continue
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                obj = json.load(fh)
-        except Exception:
-            continue
-        if obj.get("role") not in (None, "assistant"):
-            continue
-        tokens = obj.get("tokens") or {}
-        cache = tokens.get("cache") or {}
-        tm = obj.get("time") or {}
-        add(
-            num(tm.get("created")),
-            "opencode",
-            model_of(obj),
-            str(obj.get("sessionID") or ""),
-            num(tokens.get("input")),
-            num(cache.get("read")),
-            num(cache.get("write")),
-            num(tokens.get("output")),
-        )
-
-    # OpenCode DBs: <data>/opencode.db (+ modern variants)
-    seen_msg = set()
-    for dbpath in sorted(glob.glob(os.path.join(oc_data, "opencode*.db"))):
-        try:
-            conn = sqlite3.connect("file:" + dbpath + "?mode=ro", uri=True, timeout=2)
-        except Exception:
-            continue
-        try:
-            tables = set(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
-            for table in ("message", "session_message"):
-                if table not in tables:
-                    continue
-                cols = set(r[1] for r in conn.execute("PRAGMA table_info(" + table + ")"))
-                tscol = "time_created" if "time_created" in cols else None
-                where = "WHERE time_created >= " + str(start_ms) if tscol else ""
-                selcols = "data, id" + (", session_id" if "session_id" in cols else "") + (", time_created" if tscol else "")
-                q = "SELECT " + selcols + " FROM " + table + " " + where
-                try:
-                    rows = conn.execute(q).fetchall()
-                except Exception:
-                    continue
-                for row in rows:
-                    raw = row[0]
-                    mid = row[1]
-                    if mid in seen_msg:
-                        continue
-                    seen_msg.add(mid)
-                    row_session = row[2] if len(row) > 2 else None
-                    try:
-                        obj = json.loads(raw) if isinstance(raw, str) else raw
-                    except Exception:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    if obj.get("role") not in (None, "assistant"):
-                        continue
-                    tokens = obj.get("tokens") or {}
-                    cache = tokens.get("cache") or {}
-                    tm = obj.get("time") or {}
-                    ts = row[-1] if tscol and isinstance(row[-1], (int, float)) else num(tm.get("created"))
-                    add(
-                        int(ts),
-                        "opencode",
-                        model_of(obj),
-                        str(row_session or obj.get("sessionID") or obj.get("sessionId") or ""),
-                        num(tokens.get("input")),
-                        num(cache.get("read")),
-                        num(cache.get("write")),
-                        num(tokens.get("output")),
-                    )
-        except Exception:
-            pass
-        finally:
-            conn.close()
-
-    providers = {}
-    for (provider, model, bucket), vals in agg.items():
-        entry = providers.setdefault(provider, {"sessions": len(sessions.get(provider, set())), "buckets": []})
-        entry["buckets"].append({
-            "bucketMs": bucket,
-            "model": model,
-            "input": vals[0],
-            "cachedInput": vals[1],
-            "cacheWrite": vals[2],
-            "output": vals[3],
-            "records": vals[4],
-        })
-    print(json.dumps({"startMs": start_ms, "nowMs": now_ms, "hourly": hourly, "providers": providers}))
-
-main()
-`;
-
-/** Pure: merge per-environment scans (buckets concatenated, sessions summed). */
-export function mergeRawUsageScans(
-  scans: readonly (RawUsageScan | null | undefined)[],
-): RawUsageScan | null {
-  const present = scans.filter((scan): scan is RawUsageScan => Boolean(scan));
+export function summaryRefreshing(summary: UsageSummary | null | undefined): boolean {
+  return Boolean(summary?.sources.some((s) => s.refreshing === true));
+}
+/** Pure: merge per-environment contract summaries (buckets and sources
+ * concatenated; newest readAt/pricing wins; revision dropped because
+ * the merged payload differs from any single server's). */
+export function mergeUsageSummaries(
+  summaries: readonly (UsageSummary | null | undefined)[],
+): UsageSummary | null {
+  const present = summaries.filter((s): s is UsageSummary => Boolean(s));
   if (!present.length) return null;
-  const nowMs = Math.max(...present.map((scan) => scan.nowMs));
-  const startMs = Math.min(...present.map((scan) => scan.startMs));
-  const hourly = present.every((scan) => scan.hourly);
-  const providers: Record<string, RawUsageProvider> = {};
-  for (const scan of present) {
-    for (const [name, provider] of Object.entries(scan.providers)) {
-      const target = providers[name] ?? { sessions: 0, buckets: [] };
-      target.sessions += provider.sessions;
-      target.buckets.push(...provider.buckets);
-      providers[name] = target;
-    }
-  }
-  return { startMs, nowMs, hourly, providers };
+  const buckets = present.flatMap((s) => s.buckets).sort((x, y) => {
+    if (x.day !== y.day) return x.day < y.day ? -1 : 1;
+    const xh = x.hourStart ?? "";
+    const yh = y.hourStart ?? "";
+    if (xh !== yh) return xh < yh ? -1 : 1;
+    if (x.provider !== y.provider) return x.provider < y.provider ? -1 : 1;
+    return x.model < y.model ? -1 : x.model > y.model ? 1 : 0;
+  });
+  const pricing =
+    [...present].sort((a, b) => (b.pricing.fetchedAt ?? "").localeCompare(a.pricing.fetchedAt ?? ""))[0]
+      ?.pricing ?? present[0].pricing;
+  return {
+    contractVersion: present[0].contractVersion,
+    readAt: [...present].sort((a, b) => b.readAt.localeCompare(a.readAt))[0].readAt,
+    timeZone: present[0].timeZone,
+    sinceDay: present.map((s) => s.sinceDay).sort()[0],
+    untilDay: present.map((s) => s.untilDay).sort().at(-1) ?? present[0].untilDay,
+    buckets,
+    sources: present.flatMap((s) => s.sources),
+    pricing,
+    scanDurationMs: present.reduce((sum, s) => sum + s.scanDurationMs, 0),
+    accessRequests: present.flatMap((s) => s.accessRequests ?? []),
+  };
 }
 
-/** Scans one SSH environment with the same broker script (stdin: {days}). */
-export async function runRemoteUsageScan(
-  env: EnvironmentRecord,
-  days: number,
-): Promise<RawUsageScan | null> {
-  return await new Promise<RawUsageScan | null>((resolve) => {
-    let settled = false;
-    const done = (value: RawUsageScan | null) => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
-      }
-    };
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(
-        "/usr/bin/ssh",
-        sshExecArgs(env, "python3 -c " + shellQuote(USAGE_BROKER_PY)),
-        { stdin: "pipe", lines: true },
-      );
-    } catch {
-      done(null);
-      return;
-    }
-    const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {}
-      done(null);
-    }, 180000);
-    const lines: string[] = [];
-    child.on("stdout", (line: string) => lines.push(String(line)));
-    child.on("exit", () => {
-      clearTimeout(timer);
-      const last = [...lines].reverse().find((line) => line.trim().startsWith("{"));
-      if (!last) {
-        done(null);
-        return;
-      }
-      try {
-        done(JSON.parse(last) as RawUsageScan);
-      } catch {
-        done(null);
-      }
+/** Driver -> usage provider kind for instance access states. */
+const DRIVER_USAGE_PROVIDER: Record<string, string> = {
+  claudeAgent: "claude",
+  codex: "codex",
+  grok: "grok",
+  cursor: "cursor",
+  opencode: "opencode",
+  antigravity: "antigravity",
+  pi: "pi",
+  muse: "muse",
+};
+
+export interface UsageInstanceRef {
+  instanceId: string;
+  driver: string;
+  provider: string;
+  enabled: boolean;
+  usageAccess: "allowed" | "denied" | null;
+}
+
+/** Provider instances as access states for the server scan gate
+ * (source usageInstances: enabled + usageAccess decide scanning). */
+export function usageInstancesForScan(
+  instances: readonly ProviderInstance[],
+): UsageInstanceRef[] {
+  const out: UsageInstanceRef[] = [];
+  for (const inst of instances) {
+    const provider = DRIVER_USAGE_PROVIDER[inst.driver];
+    if (!provider) continue;
+    out.push({
+      instanceId: inst.id,
+      driver: inst.driver,
+      provider,
+      enabled: inst.enabled,
+      usageAccess: inst.usageAccess,
     });
-    try {
-      // The remote broker expands ~ itself (each machine's own history).
-      child.write(JSON.stringify({ days }) + String.fromCharCode(10));
-      child.end();
-    } catch {
-      clearTimeout(timer);
-      done(null);
-    }
-  });
+  }
+  return out;
 }
 
 export interface UsageEnvironmentScan {
   id: string;
   label: string;
-  scan: RawUsageScan | null;
+  summary: UsageSummary | null;
+  window: UsageWindow;
 }
 
-/** Scans this machine and every enabled SSH environment in the window. */
+/** Scans this machine (server-owned) and every enabled SSH environment. */
 export async function scanUsageEnvironments(
   days: number,
   environments: readonly EnvironmentRecord[],
-  overrides?: PriceOverrides,
-  opts?: { fromMemory?: boolean },
+  opts?: {
+    window?: UsageWindow;
+    provisional?: boolean;
+    awaitRefresh?: boolean;
+    maxStaleMs?: number;
+    ifRevision?: string;
+  },
 ): Promise<UsageEnvironmentScan[]> {
+  const window = opts?.window ?? usageWindowForDays(days);
   const remotes = environments.filter((env) => env.kind === "ssh" && env.enabled);
+  const instances = usageInstancesForScan(
+    await loadProviderInstances().catch(() => []),
+  );
   const [local, ...remote] = await Promise.all([
-    runUsageScanViaServer(days, overrides, opts?.fromMemory).then(
-      (scan) => scan ?? runUsageScan(days),
+    runUsageScanViaServer(window, {
+      provisional: opts?.provisional,
+      awaitRefresh: opts?.awaitRefresh,
+      maxStaleMs: opts?.maxStaleMs,
+      ifRevision: opts?.ifRevision,
+      instances,
+    }),
+    ...remotes.map((env) =>
+      runUsageScanViaServer(window, {
+        provisional: opts?.provisional,
+        awaitRefresh: opts?.awaitRefresh,
+        maxStaleMs: opts?.maxStaleMs,
+        ifRevision: opts?.ifRevision,
+        instances,
+        ssh: {
+          target: env.target,
+          port: env.port,
+          identityFile: env.identityFile,
+        },
+      }),
     ),
-    ...remotes.map((env) => runRemoteUsageScan(env, days)),
   ]);
   return [
-    { id: "local", label: "This machine (local scan)", scan: local },
+    { id: "local", label: "This machine (local scan)", summary: local, window },
     ...remotes.map((env, index) => ({
       id: env.id,
       label: env.label,
-      scan: remote[index] ?? null,
+      summary: remote[index] ?? null,
+      window,
     })),
   ];
 }
 
-/** The environment server's scan (the source's server owns the history);
- * null when no server runs, so the python broker stays the fallback. */
+/** The environment server's contract scan; null when no server runs
+ * (there is no client-side fallback: the server owns the history). */
 export async function runUsageScanViaServer(
-  days: number,
-  overrides?: PriceOverrides,
-  fromMemory?: boolean,
-): Promise<RawUsageScan | null> {
+  window: UsageWindow,
+  opts?: {
+    provisional?: boolean;
+    awaitRefresh?: boolean;
+    maxStaleMs?: number;
+    ifRevision?: string;
+    ssh?: { target: string; port?: number; identityFile?: string };
+    instances?: UsageInstanceRef[];
+  },
+): Promise<UsageSummary | null> {
   if (!environmentServerReady()) return null;
   const home = homedir() ?? "";
   const dirs = await resolveUsageDirs();
   const response = await environmentFetch("/api/usage/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    // The server prices with its own LiteLLM table and resolves its own
-    // credentials (source: UsageService); only overrides ride along.
     body: JSON.stringify({
-      days,
+      days: Math.max(1, Math.round((window.untilMs - window.startMs) / 86400000)),
       home,
       dirs,
-      overrides: overrides ?? {},
-      ...(fromMemory ? { fromMemory: true } : {}),
+      sinceDay: window.sinceDay,
+      untilDay: window.untilDay,
+      timeZone: window.timeZone,
+      resolution: window.hourly ? "hour" : "day",
+      sinceTime: window.sinceTime,
+      untilTime: window.untilTime,
+      startMs: window.startMs,
+      untilMs: window.untilMs,
+      ...(opts?.provisional ? { provisional: true } : {}),
+      ...(opts?.awaitRefresh ? { awaitRefresh: true } : {}),
+      ...(opts?.maxStaleMs !== undefined ? { maxStaleMs: opts.maxStaleMs } : {}),
+      ...(opts?.ifRevision ? { ifRevision: opts.ifRevision } : {}),
+      ...(opts?.ssh ? { ssh: opts.ssh } : {}),
+      ...(opts?.instances ? { instances: opts.instances } : {}),
     }),
   });
   if (!response || !response.ok) return null;
   try {
-    const payload = (await response.json()) as { ok?: boolean; result?: RawUsageScan };
+    const payload = (await response.json()) as { ok?: boolean; result?: UsageSummary };
     return payload.ok && payload.result ? payload.result : null;
   } catch {
     return null;
   }
-}
-
-export async function writeUsageBroker(dataDir: string): Promise<string> {
-  const path = dataDir + "/usage-broker.py";
-  await mkdir(dataDir, { recursive: true });
-  await writeFile(path, USAGE_BROKER_PY);
-  return path;
 }
 
 export interface UsageScanDirs {
@@ -514,7 +332,7 @@ export async function resolveUsageDirs(): Promise<UsageScanDirs> {
       "/bin/zsh",
       [
         "-lc",
-        "printf 'CODEX_HOME=%s\n' \"$CODEX_HOME\"; printf 'CLAUDE_CONFIG_DIR=%s\n' \"$CLAUDE_CONFIG_DIR\"; printf 'OPENCODE_DATA_DIR=%s\n' \"$OPENCODE_DATA_DIR\"; printf 'XDG_DATA_HOME=%s\n' \"$XDG_DATA_HOME\"; printf 'MUSE_HOME=%s\n' \"$MUSE_HOME\"; printf 'GROK_HOME=%s\n' \"$GROK_HOME\"; printf 'CURSOR_API_KEY=%s\n' \"$CURSOR_API_KEY\"; printf 'ANTIGRAVITY_DATA_DIR=%s\n' \"$ANTIGRAVITY_DATA_DIR\"; true",
+        "printf 'CODEX_HOME=%s\\n' \"$CODEX_HOME\"; printf 'CLAUDE_CONFIG_DIR=%s\\n' \"$CLAUDE_CONFIG_DIR\"; printf 'OPENCODE_DATA_DIR=%s\\n' \"$OPENCODE_DATA_DIR\"; printf 'XDG_DATA_HOME=%s\\n' \"$XDG_DATA_HOME\"; printf 'MUSE_HOME=%s\\n' \"$MUSE_HOME\"; printf 'GROK_HOME=%s\\n' \"$GROK_HOME\"; printf 'CURSOR_API_KEY=%s\\n' \"$CURSOR_API_KEY\"; printf 'ANTIGRAVITY_DATA_DIR=%s\\n' \"$ANTIGRAVITY_DATA_DIR\"; true",
       ],
       { lines: true },
     );
@@ -541,62 +359,6 @@ export async function resolveUsageDirs(): Promise<UsageScanDirs> {
   } catch {}
   return out;
 }
-
-export async function runUsageScan(days: number): Promise<RawUsageScan | null> {
-  try {
-    const dataDir = appDataDir() + "/browser-server";
-    const scriptPath = await writeUsageBroker(dataDir);
-    const home = homedir() ?? "";
-    const dirs = await resolveUsageDirs();
-    return await new Promise<RawUsageScan | null>((resolve) => {
-      let settled = false;
-      const done = (v: RawUsageScan | null) => {
-        if (!settled) {
-          settled = true;
-          resolve(v);
-        }
-      };
-      let child: ReturnType<typeof spawn>;
-      try {
-        child = spawn("/usr/bin/python3", [scriptPath], { stdin: "pipe", lines: true });
-      } catch {
-        done(null);
-        return;
-      }
-      const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {}
-        done(null);
-      }, 180000);
-      const lines: string[] = [];
-      child.on("stdout", (line: string) => lines.push(String(line)));
-      child.on("exit", () => {
-        clearTimeout(timer);
-        const last = [...lines].reverse().find((l) => l.trim().startsWith("{"));
-        if (!last) {
-          done(null);
-          return;
-        }
-        try {
-          done(JSON.parse(last) as RawUsageScan);
-        } catch {
-          done(null);
-        }
-      });
-      try {
-        child.write(JSON.stringify({ days, home, dirs }) + String.fromCharCode(10));
-        child.end();
-      } catch {
-        clearTimeout(timer);
-        done(null);
-      }
-    });
-  } catch {
-    return null;
-  }
-}
-
 export function parseLiteLlmRates(payload: unknown): Record<string, ModelRates> {
   const out: Record<string, ModelRates> = {};
   const root = (payload ?? {}) as Record<string, unknown>;
@@ -680,6 +442,17 @@ export function parsePriceOverrides(raw: string | null): PriceOverrides {
 }
 
 export async function loadPriceOverrides(): Promise<PriceOverrides> {
+  if (environmentServerReady()) {
+    try {
+      const response = await environmentFetch("/api/usage/overrides");
+      if (response && response.ok) {
+        const payload = (await response.json()) as { result?: { overrides?: unknown } };
+        if (payload.result?.overrides) {
+          return parsePriceOverrides(JSON.stringify(payload.result.overrides));
+        }
+      }
+    } catch {}
+  }
   try {
     return parsePriceOverrides(await Storage.getItem(USAGE_PRICE_OVERRIDES_KEY));
   } catch {
@@ -691,6 +464,15 @@ export async function savePriceOverrides(next: PriceOverrides): Promise<void> {
   try {
     await Storage.setItem(USAGE_PRICE_OVERRIDES_KEY, JSON.stringify(next));
   } catch {}
+  if (environmentServerReady()) {
+    try {
+      await environmentFetch("/api/usage/overrides", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ overrides: next }),
+      });
+    } catch {}
+  }
 }
 
 export function ratesForModel(
@@ -774,106 +556,117 @@ function emptyTotals(): UsageTokenTotals {
   };
 }
 
-function addBucket(totals: UsageTokenTotals, b: RawUsageBucket, rates: ModelRates | null) {
-  totals.input += b.input;
-  totals.cachedInput += b.cachedInput;
-  totals.cacheWrite += b.cacheWrite;
-  totals.output += b.output;
-  totals.processed += b.input + b.cachedInput + b.cacheWrite + b.output;
-  if (typeof b.costUsd === "number") {
-    // Priced by the environment server (source: UsageService prices
-    // server-side); the components ride on the bucket.
-    totals.costInput += b.costInput ?? 0;
-    totals.costCacheRead += b.costCacheRead ?? 0;
-    totals.costCacheWrite += b.costCacheWrite ?? 0;
-    totals.costOutput += b.costOutput ?? 0;
-    totals.costUsd += b.costUsd;
-    totals.cacheSavingsUsd += b.cacheSavingsUsd ?? 0;
-    return;
+function addContractBucket(totals: UsageTokenTotals, b: UsageContractBucket) {
+  const t = b.totals;
+  totals.input += t.uncachedInputTokens;
+  totals.cachedInput += t.cachedInputTokens;
+  totals.cacheWrite += t.cacheCreationTokens;
+  totals.output += t.outputTokens;
+  totals.processed +=
+    t.uncachedInputTokens + t.cachedInputTokens + t.cacheCreationTokens + t.outputTokens;
+  totals.costUsd += b.costUsd;
+  totals.cacheSavingsUsd += b.cacheSavingsUsd;
+  if (b.categoryCostUsd) {
+    totals.costInput += b.categoryCostUsd.input;
+    totals.costCacheRead += b.categoryCostUsd.cacheRead;
+    totals.costCacheWrite += b.categoryCostUsd.cacheWrite;
+    totals.costOutput += b.categoryCostUsd.output;
   }
-  if (rates) {
-    totals.costInput += (b.input * rates.input) / 1e6;
-    totals.costCacheRead += (b.cachedInput * rates.cacheRead) / 1e6;
-    totals.costCacheWrite += (b.cacheWrite * rates.cacheWrite) / 1e6;
-    totals.costOutput += (b.output * rates.output) / 1e6;
-    totals.costUsd +=
-      (b.input * rates.input +
-        b.cachedInput * rates.cacheRead +
-        b.cacheWrite * rates.cacheWrite +
-        b.output * rates.output) /
-      1e6;
-    totals.cacheSavingsUsd += (b.cachedInput * (rates.input - rates.cacheRead)) / 1e6;
-  } else {
-    totals.costKnown = false;
-  }
+  if (b.unpricedRecords > 0) totals.costKnown = false;
 }
 
+/** Aggregates a contract summary for display. Costs and sessions come
+ * from the server buckets/sources verbatim; nothing is repriced here. */
 export function aggregateUsage(
-  scan: RawUsageScan,
-  rates: Record<string, ModelRates>,
-  overrides: PriceOverrides,
+  summary: UsageSummary,
   hiddenProviders: ReadonlySet<string>,
 ): AggregatedUsage {
   const totals = emptyTotals();
   const byProvider = new Map<string, UsageProviderTotal>();
   const byModel = new Map<string, UsageModelTotal>();
   const bucketMap = new Map<number, UsageBucketPoint>();
-  let sessionsTotal = 0;
-  for (const [provider, data] of Object.entries(scan.providers)) {
-    if (hiddenProviders.has(provider)) continue;
-    const pTotal: UsageProviderTotal = {
-      ...emptyTotals(),
+  const sessionsByProvider = new Map<string, number>();
+  for (const source of summary.sources) {
+    const provider = source.fingerprint.provider;
+    sessionsByProvider.set(
       provider,
-      sessions: data.sessions,
-    };
-    sessionsTotal += data.sessions;
-    for (const b of data.buckets) {
-      const modelRates = ratesForModel(b.model, rates, overrides);
-      addBucket(pTotal, b, modelRates);
-      addBucket(totals, b, modelRates);
-      const mk = provider + "\u0000" + b.model;
-      let mTotal = byModel.get(mk);
-      if (!mTotal) {
-        mTotal = { ...emptyTotals(), provider, model: b.model, records: 0, unpricedTokens: 0 };
-        byModel.set(mk, mTotal);
-      }
-      addBucket(mTotal, b, modelRates);
-      mTotal.records += b.records ?? 0;
-      if (!modelRates && b.costUsd === undefined) {
-        mTotal.unpricedTokens += b.input + b.cachedInput + b.cacheWrite + b.output;
-      }
-      let point = bucketMap.get(b.bucketMs);
-      if (!point) {
-        point = { bucketMs: b.bucketMs, byProvider: {} };
-        bucketMap.set(b.bucketMs, point);
-      }
-      const entry = point.byProvider[provider] ?? { cost: 0, tokens: 0 };
-      entry.tokens += b.input + b.cachedInput + b.cacheWrite + b.output;
-      if (modelRates) {
-        entry.cost +=
-          (b.input * modelRates.input +
-            b.cachedInput * modelRates.cacheRead +
-            b.cacheWrite * modelRates.cacheWrite +
-            b.output * modelRates.output) /
-          1e6;
-      }
-      point.byProvider[provider] = entry;
-    }
-    byProvider.set(provider, pTotal);
+      (sessionsByProvider.get(provider) ?? 0) + source.distinctSessions,
+    );
   }
-  const modelList = [...byModel.values()];
-  const totalRecords = modelList.reduce((s, m) => s + m.records, 0);
-  const unpricedRecords = modelList.reduce((s, m) => s + (m.costKnown ? 0 : m.records), 0);
+  const ensureProvider = (provider: string): UsageProviderTotal => {
+    let pTotal = byProvider.get(provider);
+    if (!pTotal) {
+      pTotal = {
+        ...emptyTotals(),
+        provider,
+        sessions: sessionsByProvider.get(provider) ?? 0,
+      };
+      byProvider.set(provider, pTotal);
+    }
+    return pTotal;
+  };
+  let totalRecords = 0;
+  let totalUnpricedRecords = 0;
+  for (const b of summary.buckets) {
+    if (hiddenProviders.has(b.provider)) continue;
+    const pTotal = ensureProvider(b.provider);
+    addContractBucket(pTotal, b);
+    addContractBucket(totals, b);
+    const mk = b.provider + "\u0000" + b.model;
+    let mTotal = byModel.get(mk);
+    if (!mTotal) {
+      mTotal = { ...emptyTotals(), provider: b.provider, model: b.model, records: 0, unpricedTokens: 0 };
+      byModel.set(mk, mTotal);
+    }
+    addContractBucket(mTotal, b);
+    mTotal.records += b.records;
+    mTotal.unpricedTokens +=
+      b.unpricedTokens ??
+      (b.costSource === "unpriced"
+        ? b.totals.uncachedInputTokens +
+          b.totals.cachedInputTokens +
+          b.totals.cacheCreationTokens +
+          b.totals.outputTokens
+        : 0);
+    totalRecords += b.records;
+    totalUnpricedRecords += b.unpricedRecords;
+    const bucketMs = bucketMsOf(b);
+    let point = bucketMap.get(bucketMs);
+    if (!point) {
+      point = { bucketMs, byProvider: {} };
+      bucketMap.set(bucketMs, point);
+    }
+    const entry = point.byProvider[b.provider] ?? { cost: 0, tokens: 0 };
+    entry.tokens +=
+      b.totals.uncachedInputTokens +
+      b.totals.cachedInputTokens +
+      b.totals.cacheCreationTokens +
+      b.totals.outputTokens;
+    entry.cost += b.costUsd;
+    point.byProvider[b.provider] = entry;
+  }
+  for (const source of summary.sources) {
+    const provider = source.fingerprint.provider;
+    if (!hiddenProviders.has(provider)) ensureProvider(provider);
+  }
+  // Providers without a matching source fall back to bucket sessions.
+  for (const pTotal of byProvider.values()) {
+    if (!sessionsByProvider.has(pTotal.provider)) {
+      pTotal.sessions = summary.buckets
+        .filter((b) => b.provider === pTotal.provider)
+        .reduce((sum, b) => sum + b.sessions, 0);
+    }
+  }
+  const sessionsTotal = [...byProvider.values()].reduce((sum, p) => sum + p.sessions, 0);
   return {
     totals,
     providers: [...byProvider.values()],
-    models: modelList,
+    models: [...byModel.values()],
     buckets: [...bucketMap.values()].sort((a, b) => a.bucketMs - b.bucketMs),
     sessions: sessionsTotal,
-    unpricedShare: totalRecords > 0 ? unpricedRecords / totalRecords : 0,
+    unpricedShare: totalRecords > 0 ? totalUnpricedRecords / totalRecords : 0,
   };
 }
-
 export function formatTokenCount(v: number): string {
   if (Math.abs(Math.round(v)) < 1e3) return String(Math.round(v));
   let scaled = v / 1e3;

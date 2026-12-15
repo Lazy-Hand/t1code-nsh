@@ -58,6 +58,41 @@ pub struct ScanRequest {
     pub cursor_api_key: String,
     pub from_memory: bool,
     pub max_stale_ms: Option<i64>,
+    // Contract window (packages/contracts usage.ts UsageSummaryInput).
+    pub since_day: Option<String>,
+    pub until_day: Option<String>,
+    pub time_zone: Option<String>,
+    pub resolution: Option<String>,
+    pub since_time: Option<String>,
+    pub until_time: Option<String>,
+    pub provisional: bool,
+    pub await_refresh: bool,
+    pub if_revision: Option<String>,
+    pub model_filter: Option<Value>,
+    pub start_ms_override: Option<i64>,
+    pub until_ms_override: Option<i64>,
+    /// SSH environment target for a remote scan (scan_remote).
+    pub ssh: Option<RemoteScanTarget>,
+    /// Provider instance access states (source usageInstances): when
+    /// present, unasked instances are listed in accessRequests and
+    /// their providers are not scanned.
+    pub instances: Option<Vec<UsageInstanceRef>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RemoteScanTarget {
+    pub target: String,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UsageInstanceRef {
+    pub instance_id: String,
+    pub driver: String,
+    pub provider: String,
+    pub enabled: bool,
+    pub usage_access: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -87,14 +122,16 @@ struct Entry {
     cache_write: i64,
     output: i64,
     #[serde(default)]
+    reasoning: i64,
+    #[serde(default)]
     cache_creation_1h: i64,
     #[serde(default)]
     reported_cost: Option<f64>,
     #[serde(default)]
     speed: String,
-    /// Codex records whose tier the source resolves from its own
-    /// orchestration store; NSH has no such store, so these bill as
-    /// standard (see parse_codex_line).
+    /// Codex records whose tier the source resolves from its
+    /// orchestration store; NSH resolves them from the server tier
+    /// table captured at turn/start (codex_tier).
     #[serde(default)]
     unresolved_tier_turn: String,
     /// Antigravity candidate metadata for cross-database model
@@ -155,12 +192,13 @@ const SCAN_CACHE_VERSION: u32 = 2;
 const SCAN_CACHE_FILE: &str = "usage-scan-cache-v2.json";
 const GUARD_LENGTH: usize = 64;
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 struct BucketTotals {
     input: i64,
     cached: i64,
     cache_write: i64,
     output: i64,
+    reasoning: i64,
     records: i64,
     cost_input: f64,
     cost_cache_read: f64,
@@ -169,6 +207,13 @@ struct BucketTotals {
     cost_usd: f64,
     cache_savings: f64,
     priced: bool,
+    sessions: HashSet<String>,
+    unpriced_records: i64,
+    unpriced_tokens: i64,
+    provider_reported_records: i64,
+    fast_cost: f64,
+    ultrafast_cost: f64,
+    has_category: bool,
 }
 
 #[derive(Default)]
@@ -225,7 +270,11 @@ impl Scan {
         totals.cached += cached;
         totals.cache_write += cache_write;
         totals.output += output;
+        totals.reasoning += entry.reasoning.max(0);
         totals.records += 1;
+        if !entry.session.is_empty() {
+            totals.sessions.insert(entry.session.clone());
+        }
         match priced {
             Some(cost) => {
                 totals.cost_input += cost.input;
@@ -234,8 +283,21 @@ impl Scan {
                 totals.cost_output += cost.output;
                 totals.cost_usd += cost.cost_usd;
                 totals.cache_savings += cost.savings;
+                totals.has_category = true;
+                if cost.source == "providerReported" {
+                    totals.provider_reported_records += 1;
+                }
+                if entry.speed == "fast" {
+                    totals.fast_cost += cost.cost_usd;
+                } else if entry.speed == "ultrafast" {
+                    totals.ultrafast_cost += cost.cost_usd;
+                }
             }
-            None => totals.priced = false,
+            None => {
+                totals.priced = false;
+                totals.unpriced_records += 1;
+                totals.unpriced_tokens += input + cached + cache_write + output;
+            }
         }
     }
 }
@@ -352,28 +414,6 @@ fn file_id_of(path: &Path) -> Option<String> {
     #[cfg(not(unix))]
     {
         let _ = path;
-        None
-    }
-}
-
-/// Fingerprint of a database plus its WAL sidecar (either may change).
-fn db_fingerprint(path: &Path) -> Option<(u64, i64)> {
-    let mut size = 0u64;
-    let mut mtime = 0i64;
-    let mut any = false;
-    for candidate in [
-        path.to_path_buf(),
-        PathBuf::from(format!("{}-wal", path.display())),
-    ] {
-        if let Some((len, stamp)) = fingerprint(&candidate) {
-            any = true;
-            size += len;
-            mtime = mtime.max(stamp);
-        }
-    }
-    if any {
-        Some((size, mtime))
-    } else {
         None
     }
 }
@@ -1421,6 +1461,7 @@ fn codex_request_record(
         cached: usage.cached,
         cache_write: usage.cache_write,
         output: usage.output,
+        reasoning: usage.reasoning,
         speed: attr.speed.clone(),
         unresolved_tier_turn: unresolved,
         ..Default::default()
@@ -1952,6 +1993,7 @@ fn parse_opencode_message(
         cached,
         cache_write,
         output,
+        reasoning,
         reported_cost: reported,
         speed: "standard".to_string(),
         ..Default::default()
@@ -2029,6 +2071,94 @@ fn table_columns(connection: &rusqlite::Connection, table: &str) -> HashSet<Stri
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OcRowEntry {
+    updated: Option<i64>,
+    size: i64,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    created: Option<i64>,
+    #[serde(default)]
+    record: Option<Entry>,
+}
+
+/// Per-row OpenCode DB cache (source usage-opencode-cache-v1.json):
+/// parsed rows keyed by `${databasePath}\0${table}` then rowid; a row is
+/// reused only when its updated/size/id markers still match, so an
+/// unchanged database is never reparsed and a single edited row costs
+/// one projected fetch. Rows the SQL assistant filter drops are cached
+/// as empty so they are not read again either.
+type OcDbCache = HashMap<String, BTreeMap<i64, OcRowEntry>>;
+
+struct OcRowCacheState {
+    dir: Option<PathBuf>,
+    databases: HashMap<String, OcDbCache>,
+}
+
+static OC_ROW_CACHE: std::sync::Mutex<Option<OcRowCacheState>> =
+    std::sync::Mutex::new(None);
+
+const OC_ROW_CACHE_FILE: &str = "usage-opencode-cache-v1.json";
+
+fn ensure_oc_row_cache(dir: Option<&Path>) {
+    let mut guard = OC_ROW_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let needs_load = match guard.as_ref() {
+        None => true,
+        Some(state) => state.dir.as_deref() != dir,
+    };
+    if !needs_load {
+        return;
+    }
+    let mut databases: HashMap<String, OcDbCache> = HashMap::new();
+    if let Some(dir) = dir {
+        if let Ok(text) = fs::read_to_string(dir.join(OC_ROW_CACHE_FILE)) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                if value.get("version").and_then(Value::as_i64) == Some(1) {
+                    if let Ok(parsed) =
+                        serde_json::from_value::<HashMap<String, OcDbCache>>(
+                            value.get("databases").cloned().unwrap_or(Value::Null),
+                        )
+                    {
+                        databases = parsed;
+                    }
+                }
+            }
+        }
+    }
+    *guard = Some(OcRowCacheState {
+        dir: dir.map(Path::to_path_buf),
+        databases,
+    });
+}
+
+fn flush_oc_row_cache(dir: Option<&Path>) {
+    let Some(dir) = dir else {
+        return;
+    };
+    let snapshot = {
+        let guard = OC_ROW_CACHE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard
+            .as_ref()
+            .map(|state| state.databases.clone())
+    };
+    let Some(databases) = snapshot else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let text = json!({ "version": 1, "databases": databases }).to_string();
+    let tmp = dir.join(format!("{OC_ROW_CACHE_FILE}.tmp-{}", std::process::id()));
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, dir.join(OC_ROW_CACHE_FILE));
+    }
+}
+
 fn parse_opencode_database_file(path: &Path, since_ms: i64) -> Vec<Entry> {
     let mut entries = Vec::new();
     let Ok(connection) = rusqlite::Connection::open_with_flags(
@@ -2101,6 +2231,15 @@ fn parse_opencode_database_file(path: &Path, since_ms: i64) -> Vec<Entry> {
         format!("{session}:{seq}")
     };
     let mut originals: HashSet<String> = HashSet::new();
+    let db_key = path.to_string_lossy().into_owned();
+    let mut cache_guard = OC_ROW_CACHE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let state = cache_guard.get_or_insert_with(|| OcRowCacheState {
+        dir: None,
+        databases: HashMap::new(),
+    });
+    let db_cache = state.databases.entry(db_key.clone()).or_default();
     for table in ["message", "session_message"] {
         if !tables.contains(table) {
             continue;
@@ -2108,84 +2247,130 @@ fn parse_opencode_database_file(path: &Path, since_ms: i64) -> Vec<Entry> {
         let columns = table_columns(&connection, table);
         let has_session = columns.contains("session_id");
         let has_created = columns.contains("time_created");
+        let has_updated = columns.contains("time_updated");
         let has_seq = table == "session_message" && columns.contains("seq");
-        let has_type = table == "session_message" && columns.contains("type");
-        let mut predicates: Vec<String> = Vec::new();
-        if has_type {
-            predicates.push("type IN ('assistant', 'compaction')".to_string());
-        }
-        if has_created {
-            predicates.push(format!("time_created >= {since_ms}"));
-        }
-        let mut select_cols = vec!["data".to_string(), "id".to_string()];
-        if has_session {
-            select_cols.push("session_id".to_string());
-        }
-        if has_created {
-            select_cols.push("time_created".to_string());
-        }
-        if has_seq {
-            select_cols.push("seq".to_string());
-        }
-        let mut query = format!("SELECT {} FROM {table}", select_cols.join(", "));
-        if !predicates.is_empty() {
-            query.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
-        }
-        query.push_str(" ORDER BY rowid");
-        let Ok(mut stmt) = connection.prepare(&query) else {
+        let created_expr = if has_created { "time_created" } else { "NULL" };
+        let updated_expr = if has_updated { "time_updated" } else { "NULL" };
+        let seq_expr = if has_seq { "seq" } else { "NULL" };
+        // Cheap listing: rowids and change markers only (no bodies).
+        let list_query = format!(
+            "SELECT rowid AS row_id, id, {updated_expr} AS updated, octet_length(data) AS size, {created_expr} AS created, {seq_expr} AS seq FROM {table} ORDER BY rowid"
+        );
+        let Ok(mut list_stmt) = connection.prepare(&list_query) else {
             continue;
         };
-        let session_idx = if has_session { Some(2usize) } else { None };
-        let created_idx = if has_created {
-            Some(2 + usize::from(has_session))
-        } else {
-            None
-        };
-        let seq_idx = if has_seq {
-            Some(2 + usize::from(has_session) + usize::from(has_created))
-        } else {
-            None
-        };
-        let rows = stmt.query_map([], |row| {
+        let listed_rows = list_stmt.query_map([], |row| {
             Ok((
-                row.get::<_, Option<String>>(0)?,
+                row.get::<_, i64>(0)?,
                 row.get::<_, Option<String>>(1)?,
-                session_idx.and_then(|i| row.get::<_, Option<String>>(i).ok().flatten()),
-                created_idx.and_then(|i| row.get::<_, Option<i64>>(i).ok().flatten()),
-                seq_idx.and_then(|i| row.get::<_, Option<i64>>(i).ok().flatten()),
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
             ))
         });
-        let Ok(rows) = rows else {
+        let Ok(listed_rows) = listed_rows else {
             continue;
         };
-        for row in rows.filter_map(Result::ok) {
-            let (data, row_id, session_id, created, seq) = row;
-            let Some(data) = data else {
+        let listed: Vec<(i64, Option<String>, Option<i64>, i64, Option<i64>, Option<i64>)> =
+            listed_rows.filter_map(Result::ok).collect();
+        let table_cache = db_cache.entry(table.to_string()).or_default();
+        let live_ids: HashSet<i64> = listed.iter().map(|row| row.0).collect();
+        table_cache.retain(|row_id, _| live_ids.contains(row_id));
+        let misses: Vec<&(i64, Option<String>, Option<i64>, i64, Option<i64>, Option<i64>)> =
+            listed
+                .iter()
+                .filter(|row| {
+                    table_cache.get(&row.0).map(|hit| {
+                        !(hit.updated == row.2 && hit.size == row.3 && hit.id == row.1)
+                    }) == Some(true)
+                        || !table_cache.contains_key(&row.0)
+                })
+                .collect();
+        // Filter and project in SQLite: user diffs and assistant bodies
+        // can be hundreds of MB; only the token fields are read.
+        let valid_assistant = "CASE WHEN typeof(data) = 'text' AND json_valid(data) \
+            THEN json_type(data, '$.role') IS NULL OR data ->> '$.role' = 'assistant' END";
+        let session_expr = if has_session { "session_id" } else { "NULL" };
+        for page in misses.chunks(500) {
+            let placeholders = page.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+            let query = format!(
+                "SELECT rowid AS row_id, id, {session_expr} AS session_id, {created_expr} AS created, \
+                 json_object('tokens', data -> '$.tokens', 'cost', data -> '$.cost', \
+                   'model', data -> '$.model', 'modelID', data -> '$.modelID', \
+                   'providerID', data -> '$.providerID', 'time', data -> '$.time', \
+                   'id', data -> '$.id', 'sessionID', data -> '$.sessionID') AS data \
+                 FROM {table} WHERE rowid IN ({placeholders}) AND {valid_assistant} ORDER BY rowid"
+            );
+            let mut fetch_stmt = match connection.prepare(&query) {
+                Ok(stmt) => stmt,
+                Err(_) => continue,
+            };
+            let fetched = fetch_stmt.query_map(
+                rusqlite::params_from_iter(page.iter().map(|row| row.0)),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            );
+            let mut parsed: HashMap<i64, Option<Entry>> = HashMap::new();
+            if let Ok(fetched) = fetched {
+                for fetched_row in fetched.filter_map(Result::ok) {
+                    let (row_id, row_id_text, session_id, created, data) = fetched_row;
+                    let record = data.and_then(|text| {
+                        serde_json::from_str::<Value>(&text).ok()
+                    }).and_then(|value| {
+                        parse_opencode_message(
+                            &value,
+                            row_id_text.as_deref().unwrap_or(""),
+                            session_id.as_deref().unwrap_or(""),
+                            created,
+                        )
+                    });
+                    parsed.insert(row_id, record);
+                }
+            }
+            // Rows the SQL filter dropped cache as empty.
+            for miss in page {
+                table_cache.insert(
+                    miss.0,
+                    OcRowEntry {
+                        updated: miss.2,
+                        size: miss.3,
+                        id: miss.1.clone(),
+                        created: miss.4,
+                        record: parsed.remove(&miss.0).unwrap_or(None),
+                    },
+                );
+            }
+        }
+        for row in &listed {
+            let Some(hit) = table_cache.get(&row.0) else {
                 continue;
             };
-            let Ok(value) = serde_json::from_str::<Value>(&data) else {
+            let Some(record) = hit.record.clone() else {
                 continue;
             };
-            let Some(record) = parse_opencode_message(
-                &value,
-                row_id.as_deref().unwrap_or(""),
-                session_id.as_deref().unwrap_or(""),
-                created,
-            ) else {
-                continue;
-            };
-            if let Some(seq) = seq {
+            if let Some(seq) = row.5 {
                 let copy_of = original(&forks, &record.session, seq, record.ts);
                 if originals.contains(&copy_of) {
                     continue;
                 }
                 originals.insert(copy_of);
             }
-            entries.push(record);
+            if record.ts >= since_ms {
+                entries.push(record);
+            }
         }
     }
     entries
 }
+
 /// Merges cross-copy duplicates by dedupe key: per-channel maximum,
 /// reported cost maximum (source mergeUsageCopies semantics).
 fn dedupe_merge(entries: Vec<Entry>) -> Vec<Entry> {
@@ -2255,6 +2440,9 @@ struct PricedComponents {
     output: f64,
     cost_usd: f64,
     savings: f64,
+    /// "providerReported" when the entry's reported cost was used,
+    /// otherwise "modelPriced" (source usagePricing costSource).
+    source: &'static str,
 }
 
 fn finite_number(value: Option<&Value>) -> Option<f64> {
@@ -2553,8 +2741,8 @@ fn rates_at(rate: &ModelRate, speed: &str, prompt_tokens: f64) -> TokenRates {
         .unwrap_or_else(|| rate.base.standard.clone())
 }
 
-/// Prices one entry (source priceUsageWithCacheSavings). None means the
-/// bucket must stay unpriced so the client can fall back to its table.
+/// Prices one entry (source priceUsageWithCacheSavings). None marks the
+/// record unpriced (source costSource "unpriced").
 fn price_entry(
     entry: &Entry,
     table: &RateTable,
@@ -2570,6 +2758,7 @@ fn price_entry(
     let Some(rate) = rate else {
         return reported.map(|cost| PricedComponents {
             cost_usd: cost,
+            source: "providerReported",
             ..Default::default()
         });
     };
@@ -2585,6 +2774,7 @@ fn price_entry(
         output: entry.output.max(0) as f64 * effective.output,
         cost_usd: 0.0,
         savings: 0.0,
+        source: "modelPriced",
     };
     let list_total = list.input + list.cache_read + list.cache_write + list.output;
     let savings = entry.cached.max(0) as f64 * (effective.input - effective.cache_read);
@@ -2593,6 +2783,7 @@ fn price_entry(
             return Some(PricedComponents {
                 cost_usd: reported_cost,
                 savings,
+                source: "providerReported",
                 ..Default::default()
             });
         }
@@ -2604,6 +2795,7 @@ fn price_entry(
             output: list.output * scale,
             cost_usd: reported_cost,
             savings,
+            source: "providerReported",
         });
     }
     Some(PricedComponents {
@@ -4540,11 +4732,562 @@ fn scan_cursor(request: &ScanRequest, start_ms: i64, now: i64) -> Vec<Entry> {
 // Summary disk cache, Codex tier ledger, unlisted-model rate refresh
 // ---------------------------------------------------------------------------
 
+/// Python broker executed on SSH environments by the server
+/// (scan_remote): aggregates legacy transcript shapes remotely;
+/// the server prices and contracts the result. Ported from the
+/// former client broker (usageScan.ts) with per-bucket sessions.
+const REMOTE_BROKER_PY: &str = r##"import glob, json, os, sqlite3, sys, time
+from datetime import datetime, timezone
+
+def num(x):
+    if isinstance(x, bool):
+        return 0
+    if isinstance(x, (int, float)):
+        return int(x)
+    return 0
+
+def model_of(obj):
+    m = obj.get("modelID") or obj.get("model")
+    if isinstance(m, dict):
+        mid = m.get("id") or ""
+        return str(mid)
+    if isinstance(m, str):
+        return m.split("/")[-1]
+    return "unknown"
+
+def parse_ts(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v)
+    if isinstance(v, str):
+        s = v.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp() * 1000)
+        except Exception:
+            return 0
+    return 0
+
+def main():
+    req = json.loads(sys.stdin.readline() or "{}")
+    days = int(req.get("days") or 1)
+    home = req.get("home") or os.path.expanduser("~")
+    dirs = req.get("dirs") or {}
+    now_ms = int(time.time() * 1000)
+    start_ms = now_ms - days * 86400000
+    hourly = days == 1
+
+    def bucket_ms(ts):
+        lt = time.localtime(ts / 1000.0)
+        if hourly:
+            return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour, 0, 0, 0, 0, -1)) * 1000)
+        return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+
+    agg = {}
+    sessions = {}
+
+    def add(ts, provider, model, session, uncached, cached, cache_write, out):
+        if ts < start_ms or ts > now_ms:
+            return
+        if session:
+            sessions.setdefault(provider, set()).add(session)
+        if not (uncached or cached or cache_write or out):
+            return
+        key = (provider, model or "unknown", bucket_ms(ts))
+        cur = agg.get(key)
+        if cur is None:
+            cur = [0, 0, 0, 0, 0, set()]
+            agg[key] = cur
+        cur[0] += max(0, int(uncached))
+        cur[1] += max(0, int(cached))
+        cur[2] += max(0, int(cache_write))
+        cur[3] += max(0, int(out))
+        cur[4] += 1
+        if session:
+            cur[5].add(session)
+
+    def read_lines(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    yield line
+        except OSError:
+            return
+
+    def recent_file(path):
+        try:
+            return os.path.getmtime(path) * 1000 >= start_ms
+        except OSError:
+            return False
+
+    # Codex: ~/.codex/sessions/**/rollout-*.jsonl (cumulative token_count)
+    codex_home = dirs.get("codexHome") or os.path.join(home, ".codex")
+    for path in glob.glob(os.path.join(codex_home, "sessions", "**", "*.jsonl"), recursive=True):
+        if not recent_file(path):
+            continue
+        model = "unknown"
+        session = os.path.basename(path)
+        prev = None
+        for line in read_lines(path):
+            if "token_count" not in line and "turn_context" not in line and "session_meta" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            p = obj.get("payload") or {}
+            if obj.get("type") == "session_meta":
+                if p.get("id"):
+                    session = str(p["id"])
+                if p.get("model"):
+                    model = str(p["model"])
+                continue
+            if obj.get("type") == "turn_context":
+                if p.get("model"):
+                    model = str(p["model"])
+                continue
+            if p.get("type") == "token_count":
+                tot = (p.get("info") or {}).get("total_token_usage") or {}
+                cur = (num(tot.get("input_tokens")), num(tot.get("cached_input_tokens")), num(tot.get("output_tokens")))
+                if prev is None:
+                    delta = cur
+                else:
+                    delta = tuple(cur[i] - prev[i] if cur[i] >= prev[i] else cur[i] for i in range(3))
+                prev = cur
+                add(parse_ts(obj.get("timestamp")), "codex", model, session, delta[0] - delta[1], delta[1], 0, delta[2])
+
+    # Claude: ~/.claude/projects/**/*.jsonl (per-message usage)
+    claude_home = dirs.get("claudeDir") or os.path.join(home, ".claude")
+    for path in glob.glob(os.path.join(claude_home, "projects", "**", "*.jsonl"), recursive=True):
+        if not recent_file(path):
+            continue
+        for line in read_lines(path):
+            if '"usage"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            msg = obj.get("message") or {}
+            usage = msg.get("usage") or {}
+            if not usage:
+                continue
+            add(
+                parse_ts(obj.get("timestamp")),
+                "claude",
+                str(msg.get("model") or "unknown"),
+                str(obj.get("sessionId") or ""),
+                num(usage.get("input_tokens")),
+                num(usage.get("cache_read_input_tokens")),
+                num(usage.get("cache_creation_input_tokens")),
+                num(usage.get("output_tokens")),
+            )
+
+    # Pi: ~/.pi/agent/sessions/**/*.jsonl
+    pi_dir = dirs.get("piDir") or os.path.join(home, ".pi", "agent", "sessions")
+    for path in glob.glob(os.path.join(pi_dir, "**", "*.jsonl"), recursive=True):
+        if not recent_file(path):
+            continue
+        session = os.path.basename(path)
+        for line in read_lines(path):
+            if "usage" not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            t = obj.get("type")
+            if t == "session" and obj.get("id"):
+                session = str(obj["id"])
+                continue
+            usage = None
+            model = "unknown"
+            if t == "message":
+                m = obj.get("message") or {}
+                if m.get("role") != "assistant":
+                    continue
+                usage = m.get("usage") or {}
+                model = str(m.get("responseModel") or m.get("model") or "unknown")
+            elif t in ("usage", "compaction", "branch_summary"):
+                usage = obj.get("usage") or {}
+                model = str(obj.get("model") or "unknown")
+            if not usage:
+                continue
+            add(
+                parse_ts(obj.get("timestamp")),
+                "pi",
+                model,
+                session,
+                num(usage.get("input")),
+                num(usage.get("cacheRead")),
+                num(usage.get("cacheWrite")),
+                num(usage.get("output")),
+            )
+
+    # OpenCode legacy storage/message/**/*.json (one message per file)
+    oc_data = dirs.get("opencodeData") or os.path.join(home, ".local", "share", "opencode")
+    for path in glob.glob(os.path.join(oc_data, "storage", "message", "**", "*.json"), recursive=True):
+        if not recent_file(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                obj = json.load(fh)
+        except Exception:
+            continue
+        if obj.get("role") not in (None, "assistant"):
+            continue
+        tokens = obj.get("tokens") or {}
+        cache = tokens.get("cache") or {}
+        tm = obj.get("time") or {}
+        add(
+            num(tm.get("created")),
+            "opencode",
+            model_of(obj),
+            str(obj.get("sessionID") or ""),
+            num(tokens.get("input")),
+            num(cache.get("read")),
+            num(cache.get("write")),
+            num(tokens.get("output")),
+        )
+
+    # OpenCode DBs: <data>/opencode.db (+ modern variants)
+    seen_msg = set()
+    for dbpath in sorted(glob.glob(os.path.join(oc_data, "opencode*.db"))):
+        try:
+            conn = sqlite3.connect("file:" + dbpath + "?mode=ro", uri=True, timeout=2)
+        except Exception:
+            continue
+        try:
+            tables = set(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+            for table in ("message", "session_message"):
+                if table not in tables:
+                    continue
+                cols = set(r[1] for r in conn.execute("PRAGMA table_info(" + table + ")"))
+                tscol = "time_created" if "time_created" in cols else None
+                where = "WHERE time_created >= " + str(start_ms) if tscol else ""
+                selcols = "data, id" + (", session_id" if "session_id" in cols else "") + (", time_created" if tscol else "")
+                q = "SELECT " + selcols + " FROM " + table + " " + where
+                try:
+                    rows = conn.execute(q).fetchall()
+                except Exception:
+                    continue
+                for row in rows:
+                    raw = row[0]
+                    mid = row[1]
+                    if mid in seen_msg:
+                        continue
+                    seen_msg.add(mid)
+                    row_session = row[2] if len(row) > 2 else None
+                    try:
+                        obj = json.loads(raw) if isinstance(raw, str) else raw
+                    except Exception:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    if obj.get("role") not in (None, "assistant"):
+                        continue
+                    tokens = obj.get("tokens") or {}
+                    cache = tokens.get("cache") or {}
+                    tm = obj.get("time") or {}
+                    ts = row[-1] if tscol and isinstance(row[-1], (int, float)) else num(tm.get("created"))
+                    add(
+                        int(ts),
+                        "opencode",
+                        model_of(obj),
+                        str(row_session or obj.get("sessionID") or obj.get("sessionId") or ""),
+                        num(tokens.get("input")),
+                        num(cache.get("read")),
+                        num(cache.get("write")),
+                        num(tokens.get("output")),
+                    )
+        except Exception:
+            pass
+        finally:
+            conn.close()
+
+    providers = {}
+    for (provider, model, bucket), vals in agg.items():
+        entry = providers.setdefault(provider, {"sessions": len(sessions.get(provider, set())), "buckets": []})
+        entry["buckets"].append({
+            "bucketMs": bucket,
+            "model": model,
+            "input": vals[0],
+            "cachedInput": vals[1],
+            "cacheWrite": vals[2],
+            "output": vals[3],
+            "records": vals[4],
+            "sessions": sorted(vals[5]),
+        })
+    roots = {"codex": codex_home, "claude": claude_home, "pi": pi_dir, "opencode": oc_data}
+    volumes = {}
+    for k, v in roots.items():
+        try:
+            st = os.stat(v); volumes[k] = str(st.st_dev) + ":" + str(st.st_ino)
+        except OSError:
+            volumes[k] = ""
+    print(json.dumps({"startMs": start_ms, "nowMs": now_ms, "hourly": hourly, "providers": providers, "home": home, "roots": roots, "volumes": volumes}))
+
+main()"##;
+
+// ---------------------------------------------------------------------------
+// Contract window helpers (packages/contracts usage.ts, UsageService.ts)
+// ---------------------------------------------------------------------------
+
+pub const USAGE_CONTRACT_VERSION: u64 = 6;
+
+const OVERRIDES_FILE: &str = "usage-overrides.json";
+
+/// User price overrides persisted server-side (per-million rates in the
+/// client's ModelRates shape); the scan merges them under any
+/// request-supplied overrides.
+pub fn load_persisted_overrides(dir: Option<&Path>) -> BTreeMap<String, ModelRates> {
+    let mut out = BTreeMap::new();
+    let Some(dir) = dir else {
+        return out;
+    };
+    let Ok(text) = fs::read_to_string(dir.join(OVERRIDES_FILE)) else {
+        return out;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return out;
+    };
+    let root = value.get("overrides").unwrap_or(&value);
+    let Some(map) = root.as_object() else {
+        return out;
+    };
+    for (model, raw) in map {
+        if let Ok(rates) = serde_json::from_value::<ModelRates>(raw.clone()) {
+            out.insert(model.clone(), rates);
+        }
+    }
+    out
+}
+
+pub fn save_persisted_overrides(dir: &Path, overrides: &BTreeMap<String, ModelRates>) {
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let mut map = Map::new();
+    for (model, rates) in overrides {
+        map.insert(
+            model.clone(),
+            json!({
+                "input": rates.input,
+                "output": rates.output,
+                "cacheRead": rates.cache_read,
+                "cacheWrite": rates.cache_write,
+            }),
+        );
+    }
+    let text = json!({ "overrides": Value::Object(map) }).to_string();
+    let tmp = dir.join(format!("{OVERRIDES_FILE}.tmp-{}", std::process::id()));
+    if fs::write(&tmp, text).is_ok() {
+        let _ = fs::rename(&tmp, dir.join(OVERRIDES_FILE));
+    }
+}
+
+fn fixed_offset_for(tz: &str) -> Option<chrono::FixedOffset> {
+    let tz = tz.trim();
+    if tz == "UTC" || tz == "Etc/UTC" || tz == "Z" {
+        return chrono::FixedOffset::east_opt(0);
+    }
+    let rest = tz.strip_prefix("UTC")?;
+    let (sign, digits) = if let Some(d) = rest.strip_prefix('+') {
+        (1i32, d)
+    } else if let Some(d) = rest.strip_prefix('-') {
+        (-1i32, d)
+    } else {
+        return None;
+    };
+    let clean: String = digits.chars().filter(|c| *c != ':').collect();
+    if clean.len() != 4 && clean.len() != 6 {
+        return None;
+    }
+    let hours: i32 = clean[0..2].parse().ok()?;
+    let minutes: i32 = clean[2..4].parse().ok()?;
+    chrono::FixedOffset::east_opt(sign * (hours * 3600 + minutes * 60))
+}
+
+fn zoned_day(
+    ts_ms: i64,
+    offset: Option<chrono::FixedOffset>,
+) -> (String, String) {
+    let utc = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ts_ms).unwrap_or_default();
+    let rendered = match offset {
+        Some(off) => utc.with_timezone(&off).format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string(),
+        None => utc
+            .with_timezone(&Local)
+            .format("%Y-%m-%dT%H:%M:%S%.3f%:z")
+            .to_string(),
+    };
+    let day = rendered[..10].to_string();
+    let hour_iso = utc.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    (day, hour_iso)
+}
+
+fn day_of(ts_ms: i64, offset: Option<chrono::FixedOffset>) -> String {
+    zoned_day(ts_ms, offset).0
+}
+
+fn host_id() -> String {
+    if let Ok(name) = std::process::Command::new("hostname").output() {
+        let text = String::from_utf8_lossy(&name.stdout).trim().to_string();
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    std::env::var("HOSTNAME").unwrap_or_else(|_| "local".to_string())
+}
+
+fn volume_id_of(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata(path) {
+            return format!("{}:{}", meta.dev(), meta.ino());
+        }
+    }
+    let _ = path;
+    String::new()
+}
+
+fn window_key(
+    request: &ScanRequest,
+    start_ms: i64,
+    now_ms: i64,
+    since_day: &str,
+    until_day: &str,
+    time_zone: &str,
+    hourly: bool,
+) -> String {
+    let filter = request
+        .model_filter
+        .as_ref()
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    let _ = (start_ms, now_ms);
+    let ssh_key = request
+        .ssh
+        .as_ref()
+        .map(|ssh| ssh.target.clone())
+        .unwrap_or_default();
+    let instances_key = match &request.instances {
+        Some(instances) => instances
+            .iter()
+            .map(|inst| {
+                format!(
+                    "{}:{}:{}:{}",
+                    inst.instance_id,
+                    inst.provider,
+                    inst.enabled,
+                    inst.usage_access.as_deref().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        None => String::new(),
+    };
+    format!(
+        "{since_day}|{until_day}|{time_zone}|{}|{}|{}|{filter}|{ssh_key}|{instances_key}",
+        if hourly { "hour" } else { "day" },
+        request.since_time.as_deref().unwrap_or(""),
+        request.until_time.as_deref().unwrap_or(""),
+    )
+}
+
+fn mark_summary_refreshing(result: &mut Value) {
+    if let Some(sources) = result.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources.iter_mut() {
+            source["refreshing"] = json!(true);
+        }
+    }
+}
+
+fn model_filter_keeps(entry: &Entry, filter: Option<&Value>) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    let matches = |list: &Value| -> bool {
+        let Some(items) = list.as_array() else {
+            return false;
+        };
+        items.iter().any(|item| {
+            let model = item.get("model").and_then(Value::as_str).unwrap_or("");
+            if model != entry.model {
+                return false;
+            }
+            match item.get("provider").and_then(Value::as_str) {
+                None => true,
+                Some(provider) => provider == entry.provider,
+            }
+        })
+    };
+    if let Some(include) = filter.get("include") {
+        if !matches(include) {
+            return false;
+        }
+    }
+    if let Some(exclude) = filter.get("exclude") {
+        if matches(exclude) {
+            return false;
+        }
+    }
+    true
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[n as usize & 63] as char);
+        }
+    }
+    out
+}
+
+/// Content digest of the bucket payload (source
+/// computeUsageSummaryRevision: sha256 of the JSON payload, base64url).
+fn summary_revision(
+    time_zone: &str,
+    since_day: &str,
+    until_day: &str,
+    hourly: bool,
+    request: &ScanRequest,
+    buckets: &Value,
+) -> String {
+    use sha2::Digest;
+    let payload = json!([
+        USAGE_CONTRACT_VERSION,
+        time_zone,
+        since_day,
+        until_day,
+        if hourly { "hour" } else { "day" },
+        request.since_time,
+        request.until_time,
+        request.model_filter,
+        buckets,
+    ]);
+    let digest = sha2::Sha256::digest(payload.to_string().as_bytes());
+    base64url(&digest)
+}
 #[derive(Serialize, Deserialize)]
 struct SummaryCache {
     start_ms: i64,
     hourly: bool,
     scanned_at_ms: i64,
+    #[serde(default)]
+    window_key: String,
     result: Value,
 }
 
@@ -4555,7 +5298,7 @@ fn load_summary_cache(dir: &Path) -> Option<SummaryCache> {
     serde_json::from_str(&text).ok()
 }
 
-fn save_summary_cache(dir: &Path, start_ms: i64, hourly: bool, scanned_at_ms: i64, result: &Value) {
+fn save_summary_cache(dir: &Path, start_ms: i64, hourly: bool, scanned_at_ms: i64, window_key: &str, result: &Value) {
     if fs::create_dir_all(dir).is_err() {
         return;
     }
@@ -4563,6 +5306,7 @@ fn save_summary_cache(dir: &Path, start_ms: i64, hourly: bool, scanned_at_ms: i6
         start_ms,
         hourly,
         scanned_at_ms,
+        window_key: window_key.to_string(),
         result: result.clone(),
     };
     let Ok(text) = serde_json::to_string(&payload) else {
@@ -4574,65 +5318,14 @@ fn save_summary_cache(dir: &Path, start_ms: i64, hourly: bool, scanned_at_ms: i6
     }
 }
 
-fn filter_summary_result(mut result: Value, start_ms: i64, now: i64, refreshing: bool) -> Value {
-    result["startMs"] = json!(start_ms);
-    result["nowMs"] = json!(now);
-    result["refreshing"] = json!(refreshing);
-    if let Some(providers) = result.get_mut("providers").and_then(Value::as_object_mut) {
-        for (_, provider) in providers.iter_mut() {
-            if let Some(buckets) = provider.get_mut("buckets").and_then(Value::as_array_mut) {
-                buckets.retain(|b| b.get("bucketMs").and_then(Value::as_i64).unwrap_or(0) >= start_ms);
-            }
-        }
-    }
-    result
-}
-
-#[derive(Deserialize)]
-struct CodexTierLedgerRow {
-    #[serde(rename = "sessionId", default)]
-    session_id: String,
-    #[serde(rename = "turnId", default)]
-    turn_id: String,
-    #[serde(default)]
-    model: String,
-    #[serde(default)]
-    tier: String,
-}
-
-/// The Codex tier ledger the client appends to at turn/started
-/// (sessionId = Codex native thread id). Duplicate turn ids with
-/// differing rows are ambiguous and never resolve, mirroring the
-/// source's by-turn ambiguity rule.
+/// Codex tiers recorded server-side at turn/started into the tier
+/// SQLite table (sessionId = Codex native thread id). Duplicate turn
+/// ids with differing rows are ambiguous and never resolve, mirroring
+/// the source's by-turn ambiguity rule.
 fn load_codex_tier_ledger(
     cache_dir: Option<&Path>,
 ) -> HashMap<String, Option<(String, String, String)>> {
-    let mut out: HashMap<String, Option<(String, String, String)>> = HashMap::new();
-    let Some(dir) = cache_dir else {
-        return out;
-    };
-    let Ok(text) = fs::read_to_string(dir.join("codex-tier-ledger.jsonl")) else {
-        return out;
-    };
-    for line in text.lines() {
-        let Ok(row) = serde_json::from_str::<CodexTierLedgerRow>(line) else {
-            continue;
-        };
-        if row.turn_id.is_empty() {
-            continue;
-        }
-        let value = (row.session_id, row.model, row.tier);
-        match out.get(&row.turn_id) {
-            None => {
-                out.insert(row.turn_id, Some(value));
-            }
-            Some(Some(existing)) if *existing != value => {
-                out.insert(row.turn_id, None);
-            }
-            _ => {}
-        }
-    }
-    out
+    crate::codex_tier::load_resolved(cache_dir)
 }
 
 fn resolve_codex_tiers(
@@ -4716,33 +5409,603 @@ fn reset_rates_state_for_tests() {
 // Scan assembly
 // ---------------------------------------------------------------------------
 
-/// Scans every source and returns the wire shape the client aggregates,
-/// priced server-side when a rate table is available.
-pub fn scan(request: &ScanRequest) -> Value {
-    let now = now_ms();
+struct ScanWindow {
+    now: i64,
+    start_ms: i64,
+    hourly: bool,
+    offset: Option<chrono::FixedOffset>,
+    time_zone: String,
+    since_day: String,
+    until_day: String,
+    cache_key: String,
+}
+
+fn compute_window(request: &ScanRequest) -> ScanWindow {
+    let now = request.until_ms_override.unwrap_or_else(now_ms);
     let days = request.days.max(1);
-    let start_ms = now - days * 86_400_000;
-    let hourly = days == 1;
-    let home = PathBuf::from(&request.home);
-    if request.from_memory || request.max_stale_ms.is_some() {
-        if let Some(dir) = &request.cache_dir {
-            if let Some(cached) = load_summary_cache(dir) {
-                if cached.hourly == hourly && cached.start_ms <= start_ms {
-                    let serve = request.from_memory
-                        || request
-                            .max_stale_ms
-                            .is_some_and(|max_stale| now - cached.scanned_at_ms <= max_stale);
-                    if serve {
-                        return filter_summary_result(
-                            cached.result,
-                            start_ms,
-                            now,
-                            request.from_memory,
-                        );
+    let hourly = request.resolution.as_deref() == Some("hour")
+        || (request.resolution.is_none() && days == 1);
+    let start_ms = request
+        .start_ms_override
+        .unwrap_or(now - days * 86_400_000);
+    let offset = request.time_zone.as_deref().and_then(fixed_offset_for);
+    let tz_name = request.time_zone.clone().unwrap_or_else(|| {
+        chrono::Local::now()
+            .offset()
+            .local_minus_utc()
+            .to_string()
+    });
+    let time_zone = if request.time_zone.is_some() || offset.is_some() {
+        tz_name
+    } else {
+        chrono::Local::now().format("%z").to_string()
+    };
+    let since_day = request
+        .since_day
+        .clone()
+        .unwrap_or_else(|| day_of(start_ms, offset));
+    let until_day = request
+        .until_day
+        .clone()
+        .unwrap_or_else(|| day_of(now, offset));
+    let cache_key = window_key(request, start_ms, now, &since_day, &until_day, &time_zone, hourly);
+    ScanWindow {
+        now,
+        start_ms,
+        hourly,
+        offset,
+        time_zone,
+        since_day,
+        until_day,
+        cache_key,
+    }
+}
+
+/// Exact-window summary cache serve (source UsageService): only the
+/// identical input key hits; provisional marks sources refreshing.
+fn cached_summary_response(
+    cache_dir: Option<&Path>,
+    cache_key: &str,
+    request: &ScanRequest,
+    now: i64,
+) -> Option<Value> {
+    let dir = cache_dir?;
+    let cached = load_summary_cache(dir)?;
+    if cached.window_key != cache_key {
+        return None;
+    }
+    let cached_revision = cached
+        .result
+        .get("revision")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let (Some(want), Some(have)) = (&request.if_revision, &cached_revision) {
+        if want == have {
+            let mut stripped = cached.result.clone();
+            stripped["buckets"] = json!([]);
+            stripped["notModified"] = json!(true);
+            return Some(stripped);
+        }
+    }
+    let fresh = request
+        .max_stale_ms
+        .is_some_and(|max_stale| now - cached.scanned_at_ms <= max_stale);
+    if !request.await_refresh && (request.provisional || request.from_memory || fresh) {
+        let mut served = cached.result.clone();
+        served["scanDurationMs"] = json!(0);
+        if request.provisional || request.from_memory {
+            mark_summary_refreshing(&mut served);
+        }
+        return Some(served);
+    }
+    None
+}
+
+const USAGE_PROVIDER_DRIVERS: [(&str, &str); 8] = [
+    ("claude", "claudeAgent"),
+    ("codex", "codex"),
+    ("grok", "grok"),
+    ("cursor", "cursor"),
+    ("opencode", "opencode"),
+    ("antigravity", "antigravity"),
+    ("pi", "pi"),
+    ("muse", "muse"),
+];
+
+/// Instance access gate (source usageInstances + accessRequests):
+/// enabled instances that were never asked (usageAccess null) are not
+/// scanned and are listed as pending access requests; denied ones are
+/// skipped silently; providers with no enabled instance fall back to
+/// the default instance (unasked). None instances = allow everything.
+fn usage_access_blocked(
+    request: &ScanRequest,
+    source_roots: &BTreeMap<String, PathBuf>,
+) -> (HashSet<String>, Vec<Value>) {
+    let mut blocked: HashSet<String> = HashSet::new();
+    let mut requests: Vec<Value> = Vec::new();
+    let Some(instances) = &request.instances else {
+        return (blocked, requests);
+    };
+    for (provider, driver) in USAGE_PROVIDER_DRIVERS {
+        let enabled: Vec<&UsageInstanceRef> = instances
+            .iter()
+            .filter(|inst| inst.provider == provider && inst.enabled)
+            .collect();
+        if enabled
+            .iter()
+            .any(|inst| inst.usage_access.as_deref() == Some("allowed"))
+        {
+            continue;
+        }
+        blocked.insert(provider.to_string());
+        let paths: Vec<Value> = if provider == "cursor" {
+            Vec::new()
+        } else {
+            source_roots
+                .get(provider)
+                .map(|root| vec![json!(root.to_string_lossy())])
+                .unwrap_or_default()
+        };
+        if enabled.is_empty() {
+            requests.push(json!({
+                "instanceId": driver,
+                "driver": driver,
+                "provider": provider,
+                "paths": paths,
+            }));
+        } else {
+            for inst in enabled
+                .iter()
+                .filter(|inst| inst.usage_access.is_none())
+            {
+                requests.push(json!({
+                    "instanceId": inst.instance_id,
+                    "driver": inst.driver,
+                    "provider": provider,
+                    "paths": paths,
+                }));
+            }
+        }
+    }
+    (blocked, requests)
+}
+
+struct SourceRow {
+    host_id: String,
+    provider: String,
+    resolved_home_path: String,
+    volume_id: String,
+    status: String,
+    scanned_files: i64,
+    skipped_files: i64,
+    malformed_records: i64,
+    distinct_sessions: i64,
+}
+
+/// Builds the contract summary from an aggregated Scan (shared by the
+/// local scan and the SSH remote scan).
+#[allow(clippy::too_many_arguments)]
+fn build_contract_summary(
+    scan: &Scan,
+    source_rows: Vec<SourceRow>,
+    access_requests: Vec<Value>,
+    pricing: &PricingInfo,
+    start_ms: i64,
+    now: i64,
+    hourly: bool,
+    offset: Option<chrono::FixedOffset>,
+    since_day: &str,
+    until_day: &str,
+    time_zone: &str,
+    request: &ScanRequest,
+    cache_dir: Option<&Path>,
+    cache_key: &str,
+    scan_started: std::time::Instant,
+) -> Value {
+    let mut bucket_rows: Vec<(String, String, String, String, Value)> = Vec::new();
+    for (name, agg) in &scan.providers {
+        for ((bucket_ms, model), totals) in &agg.buckets {
+            let (day, hour_iso) = zoned_day(*bucket_ms, offset);
+            let hour_start = if hourly { Some(hour_iso) } else { None };
+            let cost_source = if totals.records > 0 && totals.unpriced_records == totals.records {
+                "unpriced"
+            } else if totals.records > 0 && totals.provider_reported_records == totals.records {
+                "providerReported"
+            } else {
+                "modelPriced"
+            };
+            let mut bucket = json!({
+                "day": day,
+                "provider": name,
+                "model": model,
+                "totals": {
+                    "uncachedInputTokens": totals.input,
+                    "cachedInputTokens": totals.cached,
+                    "cacheCreationTokens": totals.cache_write,
+                    "outputTokens": totals.output,
+                    "reasoningTokens": totals.reasoning,
+                },
+                "costUsd": totals.cost_usd,
+                "cacheSavingsUsd": totals.cache_savings,
+                "costSource": cost_source,
+                "records": totals.records,
+                "unpricedRecords": totals.unpriced_records,
+                "unpricedTokens": totals.unpriced_tokens,
+                "sessions": totals.sessions.len(),
+            });
+            if let Some(hour) = hour_start {
+                bucket["hourStart"] = json!(hour);
+            }
+            if totals.has_category {
+                bucket["categoryCostUsd"] = json!({
+                    "input": totals.cost_input,
+                    "cacheRead": totals.cost_cache_read,
+                    "cacheWrite": totals.cost_cache_write,
+                    "output": totals.cost_output,
+                });
+            }
+            if totals.fast_cost != 0.0 {
+                bucket["fastCostUsd"] = json!(totals.fast_cost);
+            }
+            if totals.ultrafast_cost != 0.0 {
+                bucket["ultrafastCostUsd"] = json!(totals.ultrafast_cost);
+            }
+            bucket_rows.push((
+                bucket["day"].as_str().unwrap_or("").to_string(),
+                bucket["hourStart"].as_str().unwrap_or("").to_string(),
+                name.clone(),
+                model.clone(),
+                bucket,
+            ));
+        }
+    }
+    bucket_rows.sort_by(|a, b| (&a.0, &a.1, &a.2, &a.3).cmp(&(&b.0, &b.1, &b.2, &b.3)));
+    let buckets = Value::Array(bucket_rows.into_iter().map(|row| row.4).collect());
+
+    let mut sources: Vec<Value> = Vec::new();
+    let mut settled = access_requests.is_empty();
+    for row in &source_rows {
+        if row.status == "partial" || row.status == "failed" {
+            settled = false;
+        }
+        sources.push(json!({
+            "fingerprint": {
+                "hostId": row.host_id,
+                "provider": row.provider,
+                "resolvedHomePath": row.resolved_home_path,
+                "volumeId": row.volume_id,
+            },
+            "status": row.status,
+            "scannedFiles": row.scanned_files,
+            "skippedFiles": row.skipped_files,
+            "malformedRecords": row.malformed_records,
+            "distinctSessions": row.distinct_sessions,
+            "message": Value::Null,
+        }));
+    }
+
+    let revision = summary_revision(time_zone, since_day, until_day, hourly, request, &buckets);
+    let read_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(now)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default();
+    let mut result = json!({
+        "contractVersion": USAGE_CONTRACT_VERSION,
+        "readAt": read_at,
+        "timeZone": time_zone,
+        "sinceDay": since_day,
+        "untilDay": until_day,
+        "buckets": buckets,
+        "sources": sources,
+        "pricing": pricing_json(pricing),
+        "scanDurationMs": scan_started.elapsed().as_millis() as i64,
+        "accessRequests": access_requests,
+        "revision": revision,
+    });
+    if let Some(filter) = &request.model_filter {
+        result["modelFilter"] = filter.clone();
+    }
+    if settled {
+        if let Some(dir) = cache_dir {
+            save_summary_cache(dir, start_ms, hourly, now, cache_key, &result);
+        }
+    }
+    if let (Some(want), Some(have)) = (
+        &request.if_revision,
+        result.get("revision").and_then(Value::as_str),
+    ) {
+        if want == have {
+            result["buckets"] = json!([]);
+            result["notModified"] = json!(true);
+            return result;
+        }
+    }
+    result
+}
+
+
+fn obj_get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    value.as_object().and_then(|map| map.get(key))
+}
+
+fn str_field(value: &Value, key: &str) -> Option<String> {
+    obj_get(value, key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn shell_quote_usage(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn run_remote_broker(ssh: &RemoteScanTarget, days: i64) -> Option<Value> {
+    let mut argv: Vec<String> = vec![
+        "/usr/bin/ssh".to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=10".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=no".to_string(),
+    ];
+    if let Some(port) = ssh.port {
+        argv.push("-p".to_string());
+        argv.push(port.to_string());
+    }
+    if let Some(identity) = &ssh.identity_file {
+        if !identity.is_empty() {
+            argv.push("-i".to_string());
+            argv.push(identity.clone());
+        }
+    }
+    argv.push(ssh.target.clone());
+    argv.push(format!("python3 -c {}", shell_quote_usage(REMOTE_BROKER_PY)));
+    let mut child = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(format!("{{\"days\":{days}}}\n").as_bytes());
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let last = text
+        .lines()
+        .rev()
+        .find(|line| line.trim().starts_with('{'))?;
+    serde_json::from_str::<Value>(last).ok()
+}
+
+/// SSH-environment usage scan (source: the environment's own server
+/// UsageService): the server runs the broker over ssh, then prices
+/// and contracts the aggregated buckets itself.
+pub fn scan_remote(request: &ScanRequest) -> Value {
+    let Some(ssh) = request.ssh.clone() else {
+        return scan(request);
+    };
+    let scan_started = std::time::Instant::now();
+    let win = compute_window(request);
+    if let Some(served) = cached_summary_response(
+        request.cache_dir.as_deref(),
+        &win.cache_key,
+        request,
+        win.now,
+    ) {
+        return served;
+    }
+    let days = ((win.now - win.start_ms) / 86_400_000).max(1);
+    let Some(broker) = run_remote_broker(&ssh, days) else {
+        let mut scan = Scan::new(win.start_ms, win.now, win.hourly);
+        scan.providers.clear();
+        let pricing = PricingInfo {
+            status: "unavailable".to_string(),
+            fetched_at_ms: None,
+            known_models: 0,
+        };
+        return build_contract_summary(
+            &scan,
+            Vec::new(),
+            Vec::new(),
+            &pricing,
+            win.start_ms,
+            win.now,
+            win.hourly,
+            win.offset,
+            &win.since_day,
+            &win.until_day,
+            &win.time_zone,
+            request,
+            request.cache_dir.as_deref(),
+            &win.cache_key,
+            scan_started,
+        );
+    };
+    let mut source_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+    if let Some(roots) = obj_get(&broker, "roots").and_then(Value::as_object) {
+        for (provider, root) in roots {
+            if let Some(root) = root.as_str() {
+                source_roots.insert(provider.clone(), PathBuf::from(root));
+            }
+        }
+    }
+    let (blocked, access_requests) = usage_access_blocked(request, &source_roots);
+    let (table, pricing) = if !request.rates.is_empty() {
+        let table = convert_client_rates(&request.rates, true);
+        (
+            table.clone(),
+            PricingInfo {
+                status: "cached".to_string(),
+                fetched_at_ms: None,
+                known_models: table.len(),
+            },
+        )
+    } else {
+        ensure_rates(request.cache_dir.as_deref())
+    };
+    let mut persisted_overrides = load_persisted_overrides(request.cache_dir.as_deref());
+    persisted_overrides.extend(request.overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let overrides = convert_client_rates(&persisted_overrides, false);
+
+    let mut scan = Scan::new(win.start_ms, win.now, win.hourly);
+    if let Some(providers) = obj_get(&broker, "providers").and_then(Value::as_object) {
+        for (provider, data) in providers {
+            if blocked.contains(provider) {
+                continue;
+            }
+            let Some(buckets) = obj_get(data, "buckets").and_then(Value::as_array) else {
+                continue;
+            };
+            for bucket in buckets {
+                let model = str_field(bucket, "model").unwrap_or_else(|| "unknown".to_string());
+                let entry = Entry {
+                    ts: obj_get(bucket, "bucketMs")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    input: obj_get(bucket, "input").and_then(Value::as_i64).unwrap_or(0),
+                    cached: obj_get(bucket, "cachedInput")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    cache_write: obj_get(bucket, "cacheWrite")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0),
+                    output: obj_get(bucket, "output").and_then(Value::as_i64).unwrap_or(0),
+                    model_calls: obj_get(bucket, "records").and_then(Value::as_i64).unwrap_or(1),
+                    speed: "standard".to_string(),
+                    ..Default::default()
+                };
+                if !model_filter_keeps(&entry, request.model_filter.as_ref()) {
+                    continue;
+                }
+                if entry.ts < win.start_ms || entry.ts > win.now {
+                    continue;
+                }
+                let records = entry.model_calls.max(0);
+                let session_ids: Vec<String> = match obj_get(bucket, "sessions") {
+                    Some(Value::Array(items)) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let priced = price_entry(&entry, &table, &overrides);
+                let agg = scan.providers.entry(provider.clone()).or_default();
+                for session_id in &session_ids {
+                    agg.sessions.insert(session_id.clone());
+                }
+                let totals = agg
+                    .buckets
+                    .entry((entry.ts, model.clone()))
+                    .or_insert(BucketTotals {
+                        priced: true,
+                        ..Default::default()
+                    });
+                totals.input += entry.input.max(0);
+                totals.cached += entry.cached.max(0);
+                totals.cache_write += entry.cache_write.max(0);
+                totals.output += entry.output.max(0);
+                totals.records += records;
+                for session_id in &session_ids {
+                    totals.sessions.insert(session_id.clone());
+                }
+                match priced {
+                    Some(cost) => {
+                        totals.cost_input += cost.input;
+                        totals.cost_cache_read += cost.cache_read;
+                        totals.cost_cache_write += cost.cache_write;
+                        totals.cost_output += cost.output;
+                        totals.cost_usd += cost.cost_usd;
+                        totals.cache_savings += cost.savings;
+                        totals.has_category = true;
+                        if cost.source == "providerReported" {
+                            totals.provider_reported_records += records;
+                        }
+                    }
+                    None => {
+                        totals.priced = false;
+                        totals.unpriced_records += records;
+                        totals.unpriced_tokens += entry.input.max(0)
+                            + entry.cached.max(0)
+                            + entry.cache_write.max(0)
+                            + entry.output.max(0);
                     }
                 }
             }
         }
+    }
+    let volumes = obj_get(&broker, "volumes")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut source_rows: Vec<SourceRow> = Vec::new();
+    for (provider, root) in &source_roots {
+        if blocked.contains(provider) {
+            continue;
+        }
+        source_rows.push(SourceRow {
+            host_id: ssh.target.clone(),
+            provider: provider.clone(),
+            resolved_home_path: root.to_string_lossy().into_owned(),
+            volume_id: volumes
+                .get(provider)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            status: "ok".to_string(),
+            scanned_files: 0,
+            skipped_files: 0,
+            malformed_records: 0,
+            distinct_sessions: scan
+                .providers
+                .get(provider)
+                .map(|agg| agg.sessions.len() as i64)
+                .unwrap_or(0),
+        });
+    }
+    build_contract_summary(
+        &scan,
+        source_rows,
+        access_requests,
+        &pricing,
+        win.start_ms,
+        win.now,
+        win.hourly,
+        win.offset,
+        &win.since_day,
+        &win.until_day,
+        &win.time_zone,
+        request,
+        request.cache_dir.as_deref(),
+        &win.cache_key,
+        scan_started,
+    )
+}
+/// Scans every source and returns the wire shape the client aggregates,
+/// priced server-side when a rate table is available.
+pub fn scan(request: &ScanRequest) -> Value {
+    let scan_started = std::time::Instant::now();
+    let win = compute_window(request);
+    let now = win.now;
+    let start_ms = win.start_ms;
+    let hourly = win.hourly;
+    let offset = win.offset;
+    let time_zone = win.time_zone.clone();
+    let since_day = win.since_day.clone();
+    let until_day = win.until_day.clone();
+    let cache_key = win.cache_key.clone();
+    let home = PathBuf::from(&request.home);
+    // Exact-window summary cache (source UsageService summaryCacheKey):
+    // a cached summary is served only for the identical window/filter,
+    // never trimmed from a wider scan.
+    if let Some(served) =
+        cached_summary_response(request.cache_dir.as_deref(), &cache_key, request, now)
+    {
+        return served;
     }
     let mut cache = match &request.cache_dir {
         Some(dir) => load_cache(dir),
@@ -4752,15 +6015,20 @@ pub fn scan(request: &ScanRequest) -> Value {
     let mut collected: Vec<Entry> = Vec::new();
     let mut malformed_by_provider: BTreeMap<String, i64> = BTreeMap::new();
 
+    let mut source_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut scanned_files: BTreeMap<String, i64> = BTreeMap::new();
     let mut collect_transcripts = |cache: &mut ScanCache,
                                    collected: &mut Vec<Entry>,
                                    malformed_by_provider: &mut BTreeMap<String, i64>,
                                    provider: &str,
+                                   root: &Path,
                                    files: Vec<PathBuf>,
                                    compressed_of: &dyn Fn(&Path) -> bool,
                                    markers: &[&str],
                                    initial_state: Value,
                                    parse: &mut dyn FnMut(&str, &mut Value, &mut Vec<Entry>, &mut Vec<i64>)| {
+        source_roots.insert(provider.to_string(), root.to_path_buf());
+        *scanned_files.entry(provider.to_string()).or_default() += files.len() as i64;
         for path in files {
             current.insert(path.to_string_lossy().into_owned());
             let compressed = compressed_of(&path);
@@ -4789,6 +6057,7 @@ pub fn scan(request: &ScanRequest) -> Value {
         &mut collected,
         &mut malformed_by_provider,
         "codex",
+        &codex_root,
         walk_files(&codex_root.join("sessions"), "jsonl", start_ms, None),
         &|path| path.to_string_lossy().ends_with(".zst"),
         &[
@@ -4813,6 +6082,7 @@ pub fn scan(request: &ScanRequest) -> Value {
         &mut collected,
         &mut malformed_by_provider,
         "claude",
+        &claude_root,
         walk_files(&claude_root.join("projects"), "jsonl", start_ms, None),
         &|path| path.to_string_lossy().ends_with(".zst"),
         &["\"usage\""],
@@ -4835,6 +6105,7 @@ pub fn scan(request: &ScanRequest) -> Value {
         &mut collected,
         &mut malformed_by_provider,
         "pi",
+        &pi_root,
         walk_files(&pi_root, "jsonl", start_ms, None),
         &|path| path.to_string_lossy().ends_with(".zst"),
         &["\"usage\"", "\"session\""],
@@ -4857,6 +6128,7 @@ pub fn scan(request: &ScanRequest) -> Value {
         &mut collected,
         &mut malformed_by_provider,
         "muse",
+        &muse_root,
         walk_files(&muse_root.join("sessions"), "jsonl", start_ms, Some("session.jsonl")),
         &|path| path.to_string_lossy().ends_with(".zst"),
         &["\"model_completed\"", "\"automated_review_completed\""],
@@ -4879,6 +6151,7 @@ pub fn scan(request: &ScanRequest) -> Value {
         &mut collected,
         &mut malformed_by_provider,
         "grok",
+        &grok_root,
         walk_files(&grok_root.join("sessions"), "jsonl", start_ms, Some("updates.jsonl")),
         &|path| path.to_string_lossy().ends_with(".zst"),
         &["\"turn_completed\""],
@@ -4894,6 +6167,8 @@ pub fn scan(request: &ScanRequest) -> Value {
     collected.extend(antigravity_entries);
 
     let cursor_entries = scan_cursor(request, start_ms, now);
+    let antigravity_present = collected.iter().any(|e| e.provider == "antigravity");
+    let cursor_present = !cursor_entries.is_empty();
     collected.extend(cursor_entries);
 
     let opencode_root = request
@@ -4902,18 +6177,27 @@ pub fn scan(request: &ScanRequest) -> Value {
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local").join("share").join("opencode"));
-    for path in walk_files(&opencode_root.join("storage").join("message"), "json", start_ms, None) {
+    source_roots.insert("opencode".to_string(), opencode_root.clone());
+    let storage_files = walk_files(&opencode_root.join("storage").join("message"), "json", start_ms, None);
+    *scanned_files.entry("opencode".to_string()).or_default() += storage_files.len() as i64;
+    for path in storage_files {
         current.insert(path.to_string_lossy().into_owned());
         let fp = fingerprint(&path);
         let entries = snapshot_entries(&mut cache, &path, fp, parse_opencode_storage_file);
         collected.extend(entries);
     }
-    for path in opencode_database_paths(&home, &request.dirs) {
+    ensure_oc_row_cache(request.cache_dir.as_deref());
+    let db_paths = opencode_database_paths(&home, &request.dirs);
+    *scanned_files.entry("opencode".to_string()).or_default() += db_paths.len() as i64;
+    for path in db_paths {
         current.insert(path.to_string_lossy().into_owned());
-        let fp = db_fingerprint(&path);
-        let entries = snapshot_entries(&mut cache, &path, fp, |p| parse_opencode_database_file(p, start_ms));
+        // Superseded whole-DB snapshots from older caches must not be
+        // retained as deleted-file history alongside row-cache reads.
+        cache.files.remove(&path.to_string_lossy().into_owned());
+        let entries = parse_opencode_database_file(&path, start_ms);
         collected.extend(entries);
     }
+    flush_oc_row_cache(request.cache_dir.as_deref());
     // Entries for files no longer present still count (deleted
     // transcripts keep their history, as in the source).
     let retained: Vec<Entry> = cache
@@ -4965,7 +6249,24 @@ pub fn scan(request: &ScanRequest) -> Value {
     } else {
         ensure_rates(request.cache_dir.as_deref())
     };
-    let overrides = convert_client_rates(&request.overrides, false);
+    let mut persisted_overrides = load_persisted_overrides(request.cache_dir.as_deref());
+    persisted_overrides.extend(request.overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let overrides = convert_client_rates(&persisted_overrides, false);
+    let antigravity_root = request
+        .dirs
+        .antigravity_data
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".gemini").join("antigravity"));
+    if antigravity_present {
+        source_roots.insert("antigravity".to_string(), antigravity_root);
+    }
+    if cursor_present {
+        source_roots.insert(
+            "cursor".to_string(),
+            home.join(".cursor"),
+        );
+    }
 
     let ledger = load_codex_tier_ledger(request.cache_dir.as_deref());
     let mut merged = merged;
@@ -4991,9 +6292,16 @@ pub fn scan(request: &ScanRequest) -> Value {
         }
     }
 
+    let (blocked_providers, access_requests) = usage_access_blocked(request, &source_roots);
     let mut scan = Scan::new(start_ms, now, hourly);
     let mut seen_ids: HashSet<String> = HashSet::new();
     for entry in &merged {
+        if !model_filter_keeps(entry, request.model_filter.as_ref()) {
+            continue;
+        }
+        if blocked_providers.contains(&entry.provider) {
+            continue;
+        }
         if !entry.id.is_empty() && !seen_ids.insert(entry.id.clone()) {
             continue;
         }
@@ -5001,54 +6309,53 @@ pub fn scan(request: &ScanRequest) -> Value {
         scan.add_entry(entry, priced);
     }
 
-    let mut providers = Map::new();
-    for (name, agg) in scan.providers {
-        let buckets: Vec<Value> = agg
-            .buckets
-            .into_iter()
-            .map(|((bucket, model), totals)| {
-                let mut obj = Map::new();
-                obj.insert("bucketMs".to_string(), json!(bucket));
-                obj.insert("model".to_string(), json!(model));
-                obj.insert("input".to_string(), json!(totals.input));
-                obj.insert("cachedInput".to_string(), json!(totals.cached));
-                obj.insert("cacheWrite".to_string(), json!(totals.cache_write));
-                obj.insert("output".to_string(), json!(totals.output));
-                obj.insert("records".to_string(), json!(totals.records));
-                if totals.priced {
-                    obj.insert("costInput".to_string(), json!(totals.cost_input));
-                    obj.insert("costCacheRead".to_string(), json!(totals.cost_cache_read));
-                    obj.insert("costCacheWrite".to_string(), json!(totals.cost_cache_write));
-                    obj.insert("costOutput".to_string(), json!(totals.cost_output));
-                    obj.insert("costUsd".to_string(), json!(totals.cost_usd));
-                    obj.insert("cacheSavingsUsd".to_string(), json!(totals.cache_savings));
-                }
-                Value::Object(obj)
-            })
-            .collect();
-        let malformed = malformed_by_provider.get(&name).copied().unwrap_or(0);
-        providers.insert(
-            name,
-            json!({
-                "sessions": agg.sessions.len(),
-                "buckets": buckets,
-                "malformed": malformed,
-                "status": if malformed > 0 { "partial" } else { "ok" },
-            }),
-        );
+    let mut source_rows: Vec<SourceRow> = Vec::new();
+    let host = host_id();
+    for (name, root) in &source_roots {
+        if blocked_providers.contains(name) {
+            continue;
+        }
+        let malformed = malformed_by_provider.get(name).copied().unwrap_or(0);
+        let status = if malformed > 0 {
+            "partial"
+        } else if !root.exists() {
+            "missing"
+        } else {
+            "ok"
+        };
+        source_rows.push(SourceRow {
+            host_id: host.clone(),
+            provider: name.clone(),
+            resolved_home_path: root.to_string_lossy().into_owned(),
+            volume_id: volume_id_of(root),
+            status: status.to_string(),
+            scanned_files: scanned_files.get(name).copied().unwrap_or(0),
+            skipped_files: 0,
+            malformed_records: malformed,
+            distinct_sessions: scan
+                .providers
+                .get(name)
+                .map(|agg| agg.sessions.len() as i64)
+                .unwrap_or(0),
+        });
     }
-    let result = json!({
-        "startMs": start_ms,
-        "nowMs": now,
-        "hourly": hourly,
-        "providers": providers,
-        "pricing": pricing_json(&pricing),
-        "refreshing": false,
-    });
-    if let Some(dir) = &request.cache_dir {
-        save_summary_cache(dir, start_ms, hourly, now, &result);
-    }
-    result
+    build_contract_summary(
+        &scan,
+        source_rows,
+        access_requests,
+        &pricing,
+        start_ms,
+        now,
+        hourly,
+        offset,
+        &since_day,
+        &until_day,
+        &time_zone,
+        request,
+        request.cache_dir.as_deref(),
+        &cache_key,
+        scan_started,
+    )
 }
 
 #[cfg(test)]
@@ -5074,16 +6381,50 @@ mod tests {
         )
     }
 
-    fn claude_input_total(result: &Value) -> i64 {
-        result["providers"]["claude"]["buckets"]
+    fn buckets_of(result: &Value, provider: &str) -> Vec<Value> {
+        result["buckets"]
             .as_array()
             .map(|buckets| {
                 buckets
                     .iter()
-                    .map(|bucket| bucket["input"].as_i64().unwrap_or(0))
-                    .sum()
+                    .filter(|b| b["provider"] == provider)
+                    .cloned()
+                    .collect()
             })
+            .unwrap_or_default()
+    }
+
+    fn bucket_of(result: &Value, provider: &str) -> Value {
+        buckets_of(result, provider)
+            .into_iter()
+            .next()
+            .expect("provider bucket")
+    }
+
+    fn source_of<'a>(result: &'a Value, provider: &str) -> Option<&'a Value> {
+        result["sources"]
+            .as_array()
+            .and_then(|sources| sources.iter().find(|src| src["fingerprint"]["provider"] == provider))
+    }
+
+    fn provider_sessions(result: &Value, provider: &str) -> i64 {
+        source_of(result, provider)
+            .and_then(|src| src["distinctSessions"].as_i64())
             .unwrap_or(0)
+    }
+
+    fn summary_refreshing(result: &Value) -> bool {
+        result["sources"]
+            .as_array()
+            .map(|sources| sources.iter().any(|src| src["refreshing"] == true))
+            .unwrap_or(false)
+    }
+
+    fn claude_input_total(result: &Value) -> i64 {
+        buckets_of(result, "claude")
+            .iter()
+            .map(|bucket| bucket["totals"]["uncachedInputTokens"].as_i64().unwrap_or(0))
+            .sum()
     }
 
     #[test]
@@ -5131,20 +6472,19 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let codex = &result["providers"]["codex"];
-        assert_eq!(codex["sessions"], 1);
-        let buckets = codex["buckets"].as_array().unwrap();
+        assert_eq!(provider_sessions(&result, "codex"), 1);
+        let buckets = buckets_of(&result, "codex");
         let input: i64 = buckets
             .iter()
-            .map(|bucket| bucket["input"].as_i64().unwrap())
+            .map(|bucket| bucket["totals"]["uncachedInputTokens"].as_i64().unwrap())
             .sum();
         let cached: i64 = buckets
             .iter()
-            .map(|bucket| bucket["cachedInput"].as_i64().unwrap())
+            .map(|bucket| bucket["totals"]["cachedInputTokens"].as_i64().unwrap())
             .sum();
         let output: i64 = buckets
             .iter()
-            .map(|bucket| bucket["output"].as_i64().unwrap())
+            .map(|bucket| bucket["totals"]["outputTokens"].as_i64().unwrap())
             .sum();
         assert_eq!(input, 90 + 40);
         assert_eq!(cached, 20);
@@ -5195,13 +6535,15 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let providers = &result["providers"];
-        assert_eq!(providers["claude"]["buckets"][0]["input"], 10);
-        assert_eq!(providers["claude"]["buckets"][0]["cacheWrite"], 1);
-        assert_eq!(providers["pi"]["buckets"][0]["output"], 2);
-        assert_eq!(providers["pi"]["buckets"][0]["model"], "anthropic/pi-model");
-        assert_eq!(providers["opencode"]["buckets"][0]["input"], 5);
-        assert_eq!(providers["opencode"]["buckets"][0]["cacheWrite"], 1);
+        let claude = bucket_of(&result, "claude");
+        assert_eq!(claude["totals"]["uncachedInputTokens"], 10);
+        assert_eq!(claude["totals"]["cacheCreationTokens"], 1);
+        let pi = bucket_of(&result, "pi");
+        assert_eq!(pi["totals"]["outputTokens"], 2);
+        assert_eq!(pi["model"], "anthropic/pi-model");
+        let oc = bucket_of(&result, "opencode");
+        assert_eq!(oc["totals"]["uncachedInputTokens"], 5);
+        assert_eq!(oc["totals"]["cacheCreationTokens"], 1);
     }
 
     #[test]
@@ -5228,22 +6570,18 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let claude = &result["providers"]["claude"];
-        let models: Vec<&str> = claude["buckets"]
-            .as_array()
-            .unwrap()
+        let claude_buckets = buckets_of(&result, "claude");
+        let models: Vec<&str> = claude_buckets
             .iter()
             .map(|b| b["model"].as_str().unwrap())
             .collect();
         assert!(models.contains(&"claude-opus-4"), "{models:?}");
         assert!(models.contains(&"claude-haiku-4-5"), "{models:?}");
         assert!(!models.contains(&"<synthetic>"));
-        let opus_input: i64 = claude["buckets"]
-            .as_array()
-            .unwrap()
+        let opus_input: i64 = claude_buckets
             .iter()
             .filter(|b| b["model"] == "claude-opus-4")
-            .map(|b| b["input"].as_i64().unwrap())
+            .map(|b| b["totals"]["uncachedInputTokens"].as_i64().unwrap())
             .sum();
         assert_eq!(opus_input, 25, "dedupe keeps the per-channel maximum");
     }
@@ -5271,14 +6609,14 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let muse = &result["providers"]["muse"]["buckets"][0];
+        let muse = bucket_of(&result, "muse");
         assert_eq!(muse["model"], "muse-1");
-        assert_eq!(muse["input"], 6);
-        assert_eq!(muse["cachedInput"], 3);
-        assert_eq!(muse["cacheWrite"], 1);
-        let grok = &result["providers"]["grok"]["buckets"][0];
+        assert_eq!(muse["totals"]["uncachedInputTokens"], 6);
+        assert_eq!(muse["totals"]["cachedInputTokens"], 3);
+        assert_eq!(muse["totals"]["cacheCreationTokens"], 1);
+        let grok = bucket_of(&result, "grok");
         assert_eq!(grok["model"], "grok-4");
-        assert_eq!(grok["input"], 75);
+        assert_eq!(grok["totals"]["uncachedInputTokens"], 75);
         assert!((grok["costUsd"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     }
 
@@ -5453,7 +6791,7 @@ mod tests {
         });
         assert_eq!(result["pricing"]["status"], "cached", "{result}");
         assert!(result["pricing"]["knownModels"].as_u64().unwrap_or(0) >= 1);
-        let bucket = &result["providers"]["claude"]["buckets"][0];
+        let bucket = bucket_of(&result, "claude");
         let expected = (10.0 * 3.0 + 2.0 * 0.3 + 1.0 * 3.75 + 3.0 * 15.0) / 1e6;
         assert!(
             (bucket["costUsd"].as_f64().unwrap() - expected).abs() < 1e-12,
@@ -5505,18 +6843,15 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let codex = &result["providers"]["codex"];
-        let total_input: i64 = codex["buckets"]
-            .as_array()
-            .unwrap()
+        let total_input: i64 = buckets_of(&result, "codex")
             .iter()
-            .map(|b| b["input"].as_i64().unwrap_or(0))
+            .map(|b| b["totals"]["uncachedInputTokens"].as_i64().unwrap_or(0))
             .sum();
         // main: identified record uncached 8 + bridged remainder 5 + last 3 = 16
         // fork: first copied snapshot suppressed, later request billed 20.
-        assert_eq!(total_input, 36, "{codex}");
-        assert_eq!(codex["sessions"], 2, "{codex}");
-        assert_eq!(codex["malformed"], 1, "{codex}");
+        assert_eq!(total_input, 36, "{result}");
+        assert_eq!(provider_sessions(&result, "codex"), 2, "{result}");
+        assert_eq!(source_of(&result, "codex").unwrap()["malformedRecords"], 1, "{result}");
     }
 
     #[test]
@@ -5571,21 +6906,17 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let oc = &result["providers"]["opencode"];
-        let input: i64 = oc["buckets"]
-            .as_array()
-            .unwrap()
+        let oc_buckets = buckets_of(&result, "opencode");
+        let input: i64 = oc_buckets
             .iter()
-            .map(|b| b["input"].as_i64().unwrap_or(0))
+            .map(|b| b["totals"]["uncachedInputTokens"].as_i64().unwrap_or(0))
             .sum();
-        let output: i64 = oc["buckets"]
-            .as_array()
-            .unwrap()
+        let output: i64 = oc_buckets
             .iter()
-            .map(|b| b["output"].as_i64().unwrap_or(0))
+            .map(|b| b["totals"]["outputTokens"].as_i64().unwrap_or(0))
             .sum();
-        assert_eq!(input, 17, "storage+db dedupe once, fork copy skipped, compaction counted: {oc}");
-        assert_eq!(output, 4, "{oc}");
+        assert_eq!(input, 17, "storage+db dedupe once, fork copy skipped, compaction counted: {result}");
+        assert_eq!(output, 4, "{result}");
     }
     fn pb_varint(out: &mut Vec<u8>, mut v: u64) {
         loop {
@@ -5659,13 +6990,13 @@ mod tests {
             home: home.to_string_lossy().into_owned(),
             ..Default::default()
         });
-        let bucket = &result["providers"]["antigravity"]["buckets"][0];
+        let bucket = bucket_of(&result, "antigravity");
         assert_eq!(bucket["model"], "gemini-2.5-pro", "{result}");
-        assert_eq!(bucket["input"], 100);
-        assert_eq!(bucket["cachedInput"], 10);
-        assert_eq!(bucket["cacheWrite"], 5);
-        assert_eq!(bucket["output"], 20);
-        assert_eq!(result["providers"]["antigravity"]["sessions"], 1);
+        assert_eq!(bucket["totals"]["uncachedInputTokens"], 100);
+        assert_eq!(bucket["totals"]["cachedInputTokens"], 10);
+        assert_eq!(bucket["totals"]["cacheCreationTokens"], 5);
+        assert_eq!(bucket["totals"]["outputTokens"], 20);
+        assert_eq!(provider_sessions(&result, "antigravity"), 1);
     }
 
     #[test]
@@ -5717,9 +7048,9 @@ mod tests {
             cursor_api_key: "test-key".to_string(),
             ..Default::default()
         });
-        let bucket = &result["providers"]["cursor"]["buckets"][0];
-        assert_eq!(bucket["input"], 10, "{result}");
-        assert_eq!(bucket["cachedInput"], 2);
+        let bucket = bucket_of(&result, "cursor");
+        assert_eq!(bucket["totals"]["uncachedInputTokens"], 10, "{result}");
+        assert_eq!(bucket["totals"]["cachedInputTokens"], 2);
     }
     #[test]
     fn cursor_fetch_range_and_merge_semantics() {
@@ -5792,10 +7123,9 @@ mod tests {
     #[test]
     fn codex_tier_ledger_resolves_unresolved_entries() {
         let dir = temp_home("tier-ledger");
-        write(
-            &dir.join("codex-tier-ledger.jsonl"),
-            "{\"sessionId\":\"s1\",\"turnId\":\"t1\",\"model\":\"gpt-5\",\"tier\":\"fast\"}\n{\"sessionId\":\"s1\",\"turnId\":\"t2\",\"model\":\"gpt-5\",\"tier\":\"fast\"}\n{\"sessionId\":\"s1\",\"turnId\":\"t2\",\"model\":\"gpt-5\",\"tier\":\"standard\"}\n",
-        );
+        crate::codex_tier::record_turn(&dir, "s1", "t1", "gpt-5", "fast", None);
+        crate::codex_tier::record_turn(&dir, "s1", "t2", "gpt-5", "fast", None);
+        crate::codex_tier::record_turn(&dir, "s1", "t2", "gpt-5", "standard", None);
         let ledger = load_codex_tier_ledger(Some(&dir));
         let mut entries = vec![
             Entry {
@@ -5841,7 +7171,7 @@ mod tests {
         };
         let fresh = scan(&request);
         assert_eq!(claude_input_total(&fresh), 10);
-        assert_eq!(fresh["refreshing"], false);
+        assert!(!summary_refreshing(&fresh));
         {
             use std::io::Write;
             let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -5860,8 +7190,80 @@ mod tests {
             ..request.clone()
         };
         let remembered = scan(&memory_request);
-        assert_eq!(remembered["refreshing"], true);
+        assert!(summary_refreshing(&remembered));
         assert_eq!(claude_input_total(&remembered), 10);
         let refreshed = scan(&request);
         assert_eq!(claude_input_total(&refreshed), 15);
+    }
+    #[test]
+    fn access_requests_block_unasked_instances() {
+        std::env::set_var("T1CODE_NSH_NO_RATES_FETCH", "1");
+        reset_rates_state_for_tests();
+        let home = temp_home("access");
+        let now = now_ms();
+        let stamp = chrono::DateTime::from_timestamp_millis(now - 300)
+            .unwrap()
+            .to_rfc3339();
+        write(
+            &home.join(".claude").join("projects").join("p").join("s.jsonl"),
+            &claude_line(&stamp, 10),
+        );
+        let inst = |provider: &str, driver: &str, access: Option<&str>| UsageInstanceRef {
+            instance_id: driver.to_string(),
+            driver: driver.to_string(),
+            provider: provider.to_string(),
+            enabled: true,
+            usage_access: access.map(str::to_string),
+        };
+        let blocked_req = ScanRequest {
+            days: 1,
+            home: home.to_string_lossy().into_owned(),
+            instances: Some(vec![inst("claude", "claudeAgent", None)]),
+            ..Default::default()
+        };
+        let blocked = scan(&blocked_req);
+        assert!(
+            blocked["buckets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|b| b["provider"] != "claude"),
+            "unasked claude must not be scanned: {blocked}"
+        );
+        let requests = blocked["accessRequests"].as_array().unwrap();
+        let claude_req = requests
+            .iter()
+            .find(|r| r["provider"] == "claude")
+            .expect("claude access request");
+        assert_eq!(claude_req["instanceId"], "claudeAgent");
+        assert!(
+            claude_req["paths"].as_array().unwrap().iter().all(|p| p.as_str().unwrap().contains(".claude")),
+            "{claude_req}"
+        );
+        // Providers with no instance entries fall back to the default
+        // instance request (cursor paths stay empty: account reader).
+        let cursor_req = requests
+            .iter()
+            .find(|r| r["provider"] == "cursor")
+            .expect("cursor default request");
+        assert_eq!(cursor_req["paths"].as_array().unwrap().len(), 0);
+        let allowed_req = ScanRequest {
+            instances: Some(vec![inst("claude", "claudeAgent", Some("allowed"))]),
+            ..blocked_req.clone()
+        };
+        let allowed = scan(&allowed_req);
+        assert_eq!(claude_input_total(&allowed), 10, "{allowed}");
+        let denied_req = ScanRequest {
+            instances: Some(vec![inst("claude", "claudeAgent", Some("denied"))]),
+            ..blocked_req.clone()
+        };
+        let denied = scan(&denied_req);
+        assert!(
+            denied["accessRequests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["provider"] != "claude"),
+            "denied instances are not re-asked: {denied}"
+        );
     }}

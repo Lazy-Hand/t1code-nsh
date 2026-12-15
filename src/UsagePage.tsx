@@ -26,16 +26,18 @@ import {
   formatPercentShare,
   formatTokenCount,
   formatUsd,
-  loadLiteLlmRates,
   loadPriceOverrides,
-  mergeRawUsageScans,
-  ratesForModel,
+  mergeUsageSummaries,
+  bucketMsOf,
   scanUsageEnvironments,
   savePriceOverrides,
+  summaryRefreshing,
+  usageWindowForDays,
   type AggregatedUsage,
   type ModelRates,
   type PriceOverrides,
-  type RawUsageScan,
+  type UsageSummary,
+  type UsageWindow,
   type UsageEnvironmentScan,
   type UsageModelTotal,
 } from "./usageScan";
@@ -402,11 +404,11 @@ export function UsagePage(props: {
   environments?: EnvironmentRecord[];
 }) {
   const prefs = signal<UsagePagePreferences>(DEFAULT_PREFS);
-  const scan = signal<RawUsageScan | null>(null);
+  const scan = signal<UsageSummary | null>(null);
+  const usageWindow = signal<UsageWindow | null>(null);
   /** Per-environment scans; the filter picks one or merges them all. */
   const envScans = signal<UsageEnvironmentScan[]>([]);
   const selectedEnv = signal<string>("all");
-  const rates = signal<Record<string, ModelRates>>({});
   const overrides = signal<PriceOverrides>({});
   const aggregated = signal<AggregatedUsage | null>(null);
   const loading = signal(true);
@@ -449,13 +451,21 @@ export function UsagePage(props: {
     }
   };
 
-  const selectedScan = (): RawUsageScan | null => {
+  const accessNoticeText = (): string | null => {
+    const requests = scan()?.accessRequests ?? [];
+    if (!requests.length) return null;
+    const providers = [...new Set(requests.map((r) => PROVIDER_LABELS[r.provider] ?? r.provider))];
+    return t("Usage access is not granted for %{providers}. Enable it in Settings > Providers.", {
+      providers: providers.join(", "),
+    });
+  };
+  const selectedScan = (): UsageSummary | null => {
     const list = envScans();
     if (!list.length) return scan();
     if (selectedEnv() === "all") {
-      return mergeRawUsageScans(list.map((entry) => entry.scan));
+      return mergeUsageSummaries(list.map((entry) => entry.summary));
     }
-    return list.find((entry) => entry.id === selectedEnv())?.scan ?? null;
+    return list.find((entry) => entry.id === selectedEnv())?.summary ?? null;
   };
   /** Limits loaded for at least one Codex account (ChatGPT manages them). */
   const limitsHasCodex = () =>
@@ -476,9 +486,7 @@ export function UsagePage(props: {
       aggregated.set(null);
       return;
     }
-    aggregated.set(
-      aggregateUsage(s, rates(), overrides(), new Set(prefs().hiddenProviders)),
-    );
+    aggregated.set(aggregateUsage(s, new Set(prefs().hiddenProviders)));
   };
 
   const loadAll = async (forceRates: boolean) => {
@@ -490,23 +498,23 @@ export function UsagePage(props: {
     loadError.set("");
     try {
       const nextOverrides = await loadPriceOverrides();
-      const [memoryScans, nextRates] = await Promise.all([
-        scanUsageEnvironments(prefs().windowDays, props.environments ?? [], nextOverrides, {
-          fromMemory: true,
-        }),
-        loadLiteLlmRates(forceRates),
-      ]);
+      const win = usageWindowForDays(prefs().windowDays);
+      usageWindow.set(win);
+      const memoryScans = await scanUsageEnvironments(
+        prefs().windowDays,
+        props.environments ?? [],
+        { window: win, provisional: true },
+      );
       const applyScans = (scans: UsageEnvironmentScan[]) => {
         envScans.set(scans);
-        scan.set(mergeRawUsageScans(scans.map((entry) => entry.scan)));
-        rates.set(nextRates);
+        scan.set(mergeUsageSummaries(scans.map((entry) => entry.summary)));
         overrides.set(nextOverrides);
         if (!scans.some((entry) => entry.id === selectedEnv())) {
           selectedEnv.set("all");
         }
         const local = scans.find((entry) => entry.id === "local");
-        const missing = scans.filter((entry) => entry.scan === null).length;
-        if (!local || local.scan === null) {
+        const missing = scans.filter((entry) => entry.summary === null).length;
+        if (!local || local.summary === null) {
           loadError.set(t("Could not read local usage history."));
         } else if (missing > 0) {
           loadError.set(
@@ -517,11 +525,11 @@ export function UsagePage(props: {
         }
       };
       applyScans(memoryScans);
-      if (memoryScans.find((entry) => entry.id === "local")?.scan?.refreshing) {
+      if (summaryRefreshing(memoryScans.find((entry) => entry.id === "local")?.summary ?? null)) {
         const freshScans = await scanUsageEnvironments(
           prefs().windowDays,
           props.environments ?? [],
-          nextOverrides,
+          { window: win, awaitRefresh: true },
         );
         applyScans(freshScans);
       }
@@ -620,9 +628,10 @@ export function UsagePage(props: {
   const chart = () => {
     const a = agg();
     const sc = scan();
-    if (!a || !sc) return null;
-    const hourly = sc.hourly;
-    const periods = enumeratePeriods(sc.startMs, sc.nowMs, hourly);
+    const win = usageWindow();
+    if (!a || !sc || !win) return null;
+    const hourly = win.hourly;
+    const periods = enumeratePeriods(win.startMs, win.untilMs, hourly);
     const byBucket = new Map(a.buckets.map((b) => [b.bucketMs, b]));
     const providers = activeProviders();
     const series: ChartSeries[] = providers.map((p) => {
@@ -714,7 +723,7 @@ export function UsagePage(props: {
   const chartView = () => {
     const c = chart();
     if (!c) return <View />;
-    const hourly = Boolean(scan()?.hourly);
+    const hourly = Boolean(usageWindow()?.hourly);
     const l = loc() ?? "";
     const fmtPeriod = (ms: number) => (hourly ? formatHourShort(ms, l) : formatDayShort(ms, l));
     const hoverIdx = hoverBucket();
@@ -776,7 +785,7 @@ export function UsagePage(props: {
                 }
               >
                 <Text class="text-xs text-muted-foreground mb-1">
-                  {formatTooltipPeriod(col.bucketMs, scan()?.nowMs ?? Date.now(), hourly, l)}
+                  {formatTooltipPeriod(col.bucketMs, usageWindow()?.untilMs ?? Date.now(), hourly, l)}
                 </Text>
                 {c.providers.map((provider) => (
                   <View class="flex-row items-center justify-between gap-3">
@@ -1049,10 +1058,13 @@ export function UsagePage(props: {
 
   const timeTable = () => {
     const a = agg()!;
-    const sc = scan()!;
-    const hourly = sc.hourly;
     const l = loc() ?? "";
-    const periods = enumeratePeriods(sc.startMs, sc.nowMs, hourly);
+    const hourly = usageWindow()?.hourly ?? false;
+    const periods = enumeratePeriods(
+      usageWindow()?.startMs ?? Date.now(),
+      usageWindow()?.untilMs ?? Date.now(),
+      hourly,
+    );
     const byBucket = new Map(a.buckets.map((b) => [b.bucketMs, b]));
     const providers = activeProviders();
     const reversed = [...periods].reverse();
@@ -1105,7 +1117,7 @@ export function UsagePage(props: {
 
   const overviewView = () => {
     const a = agg()!;
-    const hourly = Boolean(scan()?.hourly);
+    const hourly = Boolean(usageWindow()?.hourly);
     const totals = a.totals;
     const sch = scheme();
     const typeSegs: ShareSegment[] =
@@ -1314,7 +1326,7 @@ export function UsagePage(props: {
                 <Text class="flex-1" style={{ numberOfLines: 1 }}>
                   {entry.id === "local" ? t("This machine (local scan)") : entry.label}
                 </Text>
-                {entry.scan === null ? (
+                {entry.summary === null ? (
                   <Text class="text-xs text-muted-foreground">{t("Unavailable")}</Text>
                 ) : null}
               </MenuItem>
@@ -1424,7 +1436,12 @@ export function UsagePage(props: {
                   <Text class="text-sm text-muted-foreground">{loadError()}</Text>
                 </View>
               ) : agg() ? (
-                overviewView()
+                <View class="flex-col gap-6">
+                  {accessNoticeText() ? (
+                    <Text class="text-sm text-muted-foreground">{accessNoticeText()}</Text>
+                  ) : null}
+                  {overviewView()}
+                </View>
               ) : null}
             </View>
           </View>
@@ -1433,8 +1450,8 @@ export function UsagePage(props: {
       {selectedModel() ? (
         <UsageModelDialog
           model={selectedModel()!}
-          scan={scan()}
-          rates={rates()}
+          summary={scan()}
+          window={usageWindow()}
           overrides={overrides()}
           metric={metric() === "tokens" ? "tokens" : "cost"}
           shareText={
@@ -1460,8 +1477,8 @@ export function UsagePage(props: {
 
 function UsageModelDialog(props: {
   model: UsageModelTotal;
-  scan: RawUsageScan | null;
-  rates: Record<string, ModelRates>;
+  summary: UsageSummary | null;
+  window: UsageWindow | null;
   overrides: PriceOverrides;
   metric: "cost" | "tokens";
   shareText: string | null;
@@ -1473,7 +1490,7 @@ function UsageModelDialog(props: {
   const editing = signal(false);
   const dialogPlotWidth = signal(656);
   const current = props.overrides[props.model.model] ?? null;
-  const fallback = props.rates[props.model.model] ?? null;
+  const fallback = null as ModelRates | null;
   const inDraft = signal(current ? String(current.input) : fallback ? String(fallback.input) : "");
   const outDraft = signal(current ? String(current.output) : fallback ? String(fallback.output) : "");
   const readDraft = signal(
@@ -1523,21 +1540,23 @@ function UsageModelDialog(props: {
   if (hitRate !== null) stats.push([t("Cache hit"), formatPercentShare(hitRate)]);
 
   const dialogChart = () => {
-    const sc = props.scan;
-    if (!sc) return <View />;
-    const hourly = sc.hourly;
-    const periods = enumeratePeriods(sc.startMs, sc.nowMs, hourly);
+    const sc = props.summary;
+    const win = props.window;
+    if (!sc || !win) return <View />;
+    const hourly = win.hourly;
+    const periods = enumeratePeriods(win.startMs, win.untilMs, hourly);
     const useTokens = !m.costKnown || props.metric === "tokens";
     const byBucket = new Map<number, number>();
-    for (const b of sc.providers[m.provider]?.buckets ?? []) {
-      if (b.model !== m.model) continue;
-      const r = ratesForModel(b.model, props.rates, props.overrides);
+    for (const b of sc.buckets) {
+      if (b.provider !== m.provider || b.model !== m.model) continue;
       const v = useTokens
-        ? b.input + b.cachedInput + b.cacheWrite + b.output
-        : r
-          ? (b.input * r.input + b.cachedInput * r.cacheRead + b.cacheWrite * r.cacheWrite + b.output * r.output) / 1e6
-          : 0;
-      byBucket.set(b.bucketMs, (byBucket.get(b.bucketMs) ?? 0) + v);
+        ? b.totals.uncachedInputTokens +
+          b.totals.cachedInputTokens +
+          b.totals.cacheCreationTokens +
+          b.totals.outputTokens
+        : b.costUsd;
+      const ms = bucketMsOf(b);
+      byBucket.set(ms, (byBucket.get(ms) ?? 0) + v);
     }
     const values = periods.map((ms) => byBucket.get(ms) ?? 0);
     const c = buildChart(
