@@ -5323,3 +5323,7 @@ Claude 专属过滤面，未改；composer 富文本/Markdown 双模式（f48fb5
 即 Markdown 源（既有偏差）；trackpad 滑动导航 NSH 类型面无手势钩子。
 验证：nsh check 0；新增星标提示集成用例；model picker 全组、thread management、
 sidebar 全组、right panel 全表面、side thread open target 通过；全量结果见提交。
+
+选择器分组回退（2026-12-15 续）：OpenCode 子提供商（opencode 与 opencode-go）
+折叠分区是原版 v0.1.6 之后的功能（#29388 subProviderSections）；v0.1.6 原版
+为单列表 + 每行来源徽章。NSH 撤掉分区渲染与展开状态，恢复单列表（徽章保留）。

@@ -59,7 +59,7 @@ export function ModelPicker(props: {
   const rail = signal("");
   const highlighted = signal(0);
   const highlightInit = signal(false);
-  const expandedSubs = signal<Record<string, boolean>>({});
+
   effect(() => {
     const env = props.env;
     let cancelled = false;
@@ -326,16 +326,9 @@ export function ModelPicker(props: {
     let jump = 0;
     for (const provider of visibleProviders()) {
       if (rail !== "favorites" && railKeyFor(provider.id) !== rail) continue;
-      // Collapsed sub-provider sections (OpenCode rail, not searching)
-      // hide their models from the visible list, like the original.
-      if (
-        rail === "opencode" &&
-        !q &&
-        isOpenCodeSubProvider(provider.id) &&
-        expandedSubs()[provider.id] !== true
-      ) {
-        continue;
-      }
+      // OpenCode sub-providers (opencode / opencode-go) share one rail
+      // and one flat list with source badges, as in original v0.1.6;
+      // collapsible sub-provider sections arrived after 0.1.6 (#29388).
       for (const model of modelsForProvider(provider)) {
         const key = `${provider.id}/${model.id}`;
         if (rail === "favorites" && !props.favorites.includes(key)) continue;
@@ -396,10 +389,6 @@ export function ModelPicker(props: {
       }),
     );
   };
-  const groupingActive = () =>
-    effectiveRail() === "opencode" &&
-    query().trim() === "" &&
-    visibleProviders().filter((p) => railKeyFor(p.id) === "opencode").length > 1;
   effect(() => {
     if (highlightInit()) return;
     const rows = visibleRows();
@@ -436,10 +425,6 @@ export function ModelPicker(props: {
     }
     highlighted.set(idx >= 0 ? idx : 0);
     highlightInit.set(true);
-    const sel = props.selected;
-    if (sel && isOpenCodeSubProvider(sel.providerID)) {
-      expandedSubs.set({ [sel.providerID]: true });
-    }
   });
   const renderModelRow = (row: ReturnType<typeof visibleRows>[number]) => {
                 const provider = row.provider;
@@ -690,60 +675,13 @@ export function ModelPicker(props: {
               </View>
             ) : !catalog() ? (
               <Text class="text-sm text-muted-foreground px-2 py-3">{t("Loading models…")}</Text>
-            ) : groupingActive() ? (
-              <View>
-              {visibleProviders()
-                .filter((p) => railKeyFor(p.id) === "opencode")
-                .map((provider) => {
-                  const groupRows = visibleRows().filter(
-                    (r) => r.provider.id === provider.id && !r.model.isLegacy,
-                  );
-                  const expanded = expandedSubs()[provider.id] === true;
-                  const count = modelsForProvider(provider).length;
-                  return (
-                    <View>
-                      <Button
-                        class="w-full flex-row items-center gap-2 rounded-md px-2 h-8 hover:bg-accent"
-                        accessibilityLabel={provider.name}
-                        aria-expanded={expanded}
-                        onPress={() =>
-                          expandedSubs.set({
-                            ...expandedSubs(),
-                            [provider.id]: !expanded,
-                          })
-                        }
-                      >
-                        <View class="flex-1 min-w-0">
-                          <Text
-                            class="text-sm text-foreground"
-                            style={{ numberOfLines: 1 }}
-                          >
-                            {provider.name}
-                          </Text>
-                          <Text class="text-xs text-muted-foreground">
-                            {count === 1
-                              ? t("%{count} model", { count: "1" })
-                              : t("%{count} models", { count: String(count) })}
-                          </Text>
-                        </View>
-                        <Icon
-                          name={expanded ? "chevron-down" : "chevron-right"}
-                          size={16}
-                        />
-                      </Button>
-                      {expanded ? groupRows.map(renderModelRow) : null}
-                    </View>
-                  );
-                })}
-              {legacySection()}
-              </View>
             ) : (
               <View>
                 {visibleRows().filter((r) => !r.model.isLegacy).map(renderModelRow)}
                 {legacySection()}
               </View>
             )}
-            {catalog() && !error() && !groupingActive() && visibleRows().length === 0 ? (
+            {catalog() && !error() && visibleRows().length === 0 ? (
               <Text class="text-xs text-muted-foreground px-2 py-2">
                 {effectiveRail() === "favorites"
                   ? t("No favorites yet")

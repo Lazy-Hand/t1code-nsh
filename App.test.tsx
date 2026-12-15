@@ -1333,7 +1333,7 @@ test("model picker search filter then click selects the row", async () => {
   );
 });
 
-test("model picker opencode rail groups sub-providers into collapsible sections", async () => {
+test("model picker rails switch between providers", async () => {
   const { CATALOG_STORAGE_KEY } = await import("./src/agent");
   const app = await open("./App.tsx", {
     width: 1600,
@@ -1342,26 +1342,26 @@ test("model picker opencode rail groups sub-providers into collapsible sections"
       [CATALOG_STORAGE_KEY]: JSON.stringify({
         providers: [
           {
-            id: "anthropic",
-            name: "Anthropic",
+            id: "claudeAgent",
+            name: "Claude Agent",
             models: [
               { id: "a1", label: "A One" },
               { id: "a2", label: "A Two" },
             ],
           },
           {
-            id: "openai",
-            name: "OpenAI",
+            id: "codex",
+            name: "Codex",
             models: [{ id: "o1", label: "O One" }],
           },
         ],
-        connected: ["anthropic", "openai"],
+        connected: ["claudeAgent", "codex"],
         defaults: {},
       }),
       [MODEL_PREFS_KEY]: JSON.stringify({
         models: {
           "t-desktop-rewrite": {
-            providerID: "anthropic",
+            providerID: "claudeAgent",
             modelID: "a1",
             label: "A One",
           },
@@ -1372,10 +1372,9 @@ test("model picker opencode rail groups sub-providers into collapsible sections"
     },
   });
   await app.press("Model picker");
-  await app.waitUntil(() => app.texts().includes("Anthropic"));
   await app.waitUntil(() => app.texts().includes("A One"));
   expect(app.texts().some((x) => x.includes("O One"))).toBe(false);
-  await app.press("OpenAI");
+  await app.press("Codex");
   await app.waitUntil(() => app.texts().some((x) => x.includes("O One")));
 });
 
@@ -8654,11 +8653,9 @@ test("model picker shows sub-provider source badges", async () => {
   await app.waitUntil(() => app.texts().includes("Big Pickle"), { timeout: 15000 });
   expect(app.texts().includes("OpenCode API")).toBe(true);
   expect(app.texts().includes("OpenCode Go")).toBe(true);
-  // The other sub-provider section starts collapsed (original default:
-  // only the selected model's section is expanded).
-  expect(app.texts().includes("DeepSeek V4 Pro")).toBe(false);
-  await app.press("OpenCode Go");
-  await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
+  // v0.1.6: one flat list — both sub-providers' models are visible
+  // immediately, distinguished only by the source badges.
+  expect(app.texts().includes("DeepSeek V4 Pro")).toBe(true);
   // Favorite star is hover-only for non-favorites; ⌘N jump labels
   // sit at the row's right edge for the first nine visible models.
   expect(
