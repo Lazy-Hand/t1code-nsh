@@ -2095,9 +2095,15 @@ test("stdio transports: acp/codex/claude pure helpers", async () => {
   });
   expect(codexTurnPolicy("supervised")).toEqual({
     approvalPolicy: "untrusted",
+    approvalsReviewer: "user",
     sandboxPolicy: { type: "readOnly" },
   });
   expect(codexTurnPolicy("auto-edits").approvalPolicy).toBe("on-request");
+  expect(codexTurnPolicy("auto")).toEqual({
+    approvalPolicy: "on-request",
+    approvalsReviewer: "auto_review",
+    sandboxPolicy: { type: "workspaceWrite" },
+  });
   expect(codexTurnPolicy("full").sandboxPolicy).toEqual({ type: "dangerFullAccess" });
   expect(codexApprovalDecision("once")).toBe("accept");
   expect(codexApprovalDecision("always")).toBe("acceptForSession");
@@ -2105,6 +2111,7 @@ test("stdio transports: acp/codex/claude pure helpers", async () => {
   // Claude helpers.
   expect(claudePermissionModeFor("supervised")).toBe("default");
   expect(claudePermissionModeFor("auto-edits")).toBe("acceptEdits");
+  expect(claudePermissionModeFor("auto")).toBe("auto");
   expect(claudePermissionModeFor("full")).toBe("bypassPermissions");
   const allow = claudeControlResponse("r1", "once", { a: 1 }) as any;
   expect(allow.response.response.behavior).toBe("allow");
