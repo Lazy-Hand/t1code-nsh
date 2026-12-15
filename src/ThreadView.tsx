@@ -16,7 +16,7 @@ import {
   windowSize,
 } from "nsh";
 import { Button, DiffView, Input, Menu, MenuItem, Popover, TextView } from "nsh/base";
-import { projectMonogramStyle, threadPendingApproval, type Message, type Project, type Thread } from "./data";
+import { projectMonogramStyle, SCRATCH_PROJECT_ID, threadPendingApproval, type Message, type Project, type Thread } from "./data";
 import { brandIconName, Icon } from "./Icon";
 import { ModelPicker } from "./ModelPicker";
 import {
@@ -448,6 +448,9 @@ export function ThreadView(props: {
   onFork: (messageId: string) => void;
   /** Open a markdown link (http(s) to the browser panel, relative paths to Files). */
   onOpenLink?: (url: string) => void;
+  /** Hero "or start without a project" (original DraftHeroHeadline): turn the
+   * empty draft into a no-project (scratch) draft. */
+  onStartWithoutProject?: () => void;
   /** Revert to just before this user message and restore its text as the draft. */
   onEditFromHere?: (messageId: string) => void;
   onUndo: (messageId: string) => void;
@@ -2243,14 +2246,36 @@ export function ThreadView(props: {
         <View class="flex-1 items-center justify-center px-6">
           <View class="w-full gap-5" style={{ maxWidth: props.chatMaxWidth }}>
             <View class="items-center gap-2">
-              <Text class="text-[28px] font-medium text-foreground text-center">
-                {t("What should we build in %{project}?", {
-                  project: props.project.name,
-                })}
-              </Text>
-              <Text class="text-sm text-muted-foreground">
-                {t("or start without a project")}
-              </Text>
+              {props.project.id === SCRATCH_PROJECT_ID ? (
+                <>
+                  <Text class="text-[28px] font-medium text-foreground text-center">
+                    {t("What should we work on?")}
+                  </Text>
+                  <Text class="text-sm text-muted-foreground">{t("No project")}</Text>
+                </>
+              ) : (
+                <>
+                  <Text class="text-[28px] font-medium text-foreground text-center">
+                    {t("What should we build in %{project}?", {
+                      project: props.project.name,
+                    })}
+                  </Text>
+                  {props.onStartWithoutProject ? (
+                    <Button
+                      accessibilityLabel={t("or start without a project")}
+                      onPress={props.onStartWithoutProject}
+                    >
+                      <Text class="text-sm text-muted-foreground">
+                        {t("or start without a project")}
+                      </Text>
+                    </Button>
+                  ) : (
+                    <Text class="text-sm text-muted-foreground">
+                      {t("or start without a project")}
+                    </Text>
+                  )}
+                </>
+              )}
             </View>
 {composerBlock}
           </View>

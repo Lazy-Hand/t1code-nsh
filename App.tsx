@@ -2,6 +2,7 @@ import { appInfo, colorScheme, effect, keymap, LayoutAnimation, locale, mount, N
 import { Button, Checkbox, Input, ResizablePanel, ResizablePanelGroup, Scrollbar, Switch } from "nsh/base";
 import { Application, Window, currentWindow } from "nsh/desktop";
 import { homedir } from "os";
+import { mkdir } from "fs/promises";
 import {
   ensureOpenCode,
   fetchModelCatalog,
@@ -95,9 +96,10 @@ import {
   botsLoaded,
   flashSettingsToast,
   type BotTemplateId,
+  appDataDir,
 } from "./src/bots";
-import { foldSearchQuery, foldInPlace, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
-import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projects, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
+import { foldSearchQuery, foldInPlace, newThreadNoProjectIndex, rankPaletteItems, RECENT_THREAD_LIMIT, PALETTE_THREAD_LIMIT, PALETTE_MESSAGE_LIMIT, type SearchRange } from "./src/paletteSearch";
+import { demoFiles, demoPatch, deriveThreadTitle, initialThreads, projectMonogramStyle, projects, SCRATCH_PROJECT_ID, threadPendingApproval, type Message, type Project, type ProjectIconColor, type Thread } from "./src/data";
 import {
   DetailsCard,
   resolveThreadDetailsCardMode,
@@ -1726,6 +1728,17 @@ function App() {
     withProjectOverrides([...projects, ...userProjects().map(userProjectOf)]);
   const allProjects = (): Project[] => {
     const list = [...mergedSettingsProjects(), ...bots().map(botProjectOf)];
+    // The no-project pseudo-project exists only once a thread uses it (it is
+    // a picker row, not a sidebar section of its own from the start).
+    if (threads().some((t) => t.projectId === SCRATCH_PROJECT_ID)) {
+      list.push({
+        id: SCRATCH_PROJECT_ID,
+        name: t("No project"),
+        path: appDataDir() + "/scratch",
+        initials: "",
+        badgeColor: "gray",
+      });
+    }
     // Manual project order: listed projects first, the rest keep their order.
     return general().sidebarProjectSortOrder === "manual"
       ? orderProjectsByIds(list, general().sidebarProjectOrder)
@@ -1733,6 +1746,13 @@ function App() {
   };
   for (let i = 1; i <= 9; i++) {
     keymap.bind(`mod+${i}`, () => {
+      // While the project picker is open, ⌘1-9 pick its rows (original
+      // palette jump numbers); otherwise they jump between threads.
+      if (paletteOpen() && paletteMode() === "new-thread-in") {
+        const item = paletteFiltered().items[i - 1];
+        if (item) runPaletteCommand(item);
+        return;
+      }
       const target = orderThreadsForJump(threads(), Date.now())[i - 1];
       if (target) selectThread(target.id);
     });
@@ -1758,7 +1778,10 @@ function App() {
     () => {
       if (pullRequestsOpen() || issuesOpen()) closeGitHubPages();
       else if (usageOpen()) usageOpen.set(false);
-      else if (paletteOpen()) paletteOpen.set(false);
+      else if (paletteOpen()) {
+        paletteOpen.set(false);
+        paletteMode.set("root");
+      }
       else if (settingsOpen()) settingsOpen.set(false);
       else if (activeStreams.has(selectedId())) {
         void stopGeneration(selectedId(), workspaceEnvForProject(selected().projectId));
@@ -1805,6 +1828,7 @@ function App() {
     "palette.toggle": () => {
       paletteOpen.set(!paletteOpen());
       if (paletteOpen()) {
+        paletteMode.set("root");
         paletteQuery.set("");
         paletteSel.set(0);
       }
@@ -1815,7 +1839,16 @@ function App() {
       openRightTab("terminal");
       setColumnOpen(true);
     },
-    "chat.new": () => newThread(),
+    "chat.new": () => requestNewThread(),
+    "chat.newLocal": () => newThread(),
+    "chat.newWithoutProject": () => {
+      if (paletteOpen() && paletteMode() === "new-thread-in") {
+        const item = paletteFiltered().items.find((i) => i.noProject);
+        if (item) runPaletteCommand(item);
+        return;
+      }
+      startScratchThread();
+    },
     "thread.previous": () => cycleThreadByKey(-1),
     "thread.next": () => cycleThreadByKey(1),
     "thread.settle": () => {
@@ -1857,7 +1890,7 @@ function App() {
     }
   });
   // Chat: New also keeps the original's second default key.
-  keymap.bind("mod+shift+o", () => newThread());
+  keymap.bind("mod+shift+o", () => requestNewThread());
 
   const requestedPreview = signal<{ seq: number; url: string } | null>(null);
   let previewReqSeq = 0;
@@ -2188,6 +2221,9 @@ function App() {
   const previewFile = signal<{ path: string; kind: string; content: string; absPath: string; truncated: boolean } | null>(null);
   const filePickerOpen = signal(false);
   const paletteOpen = signal(false);
+  /** Palette page: root results, or the "new-thread-in" project picker the
+   * original opens from chat.new (CommandPalette open: "new-thread-in"). */
+  const paletteMode = signal<"root" | "new-thread-in">("root");
   const botDeleteTarget = signal<string | null>(null);
   const threadConfirmTarget = signal<{
     kind: "delete" | "archive" | "unpin" | "terminal-close" | "remove-project";
@@ -3889,6 +3925,12 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     label: string;
     hint: string;
     icon?: string;
+    /** Secondary line under the label (project-picker rows). */
+    sub?: string;
+    /** Project whose monogram badge the row shows instead of an icon. */
+    badgeProject?: Project;
+    /** The picker's "No project" row (⌥⌘N target). */
+    noProject?: boolean;
     ranges?: SearchRange[];
     run: () => void;
   };
@@ -3896,7 +3938,12 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
   const paletteCoreItems = (): PaletteItem[] => {
     const sel = threads().find((t) => t.id === selectedId());
     return [
-      { label: t("New thread"), hint: "", icon: "square-pen", run: () => newThread() },
+      {
+        label: t("New thread"),
+        hint: "",
+        icon: "square-pen",
+        run: () => openNewThreadPicker(),
+      },
       {
         label: t("Toggle sidebar"),
         hint: "mod+b",
@@ -4038,6 +4085,66 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         else newThread(p.id);
       },
     }));
+  /** The "new-thread-in" picker rows (original CommandPalette submenu):
+   * preferred (current) project first, then pinned, then the rest in
+   * sidebar order; "No project" inserted per newThreadNoProjectIndex and
+   * excluded from the ⌘1-9 numbering (rows renumber as shown). */
+  const newThreadPickerItems = (): PaletteItem[] => {
+    const projectsList = allProjects().filter(
+      (p) => !p.archived && p.id !== SCRATCH_PROJECT_ID,
+    );
+    const preferredId =
+      threads().find((t) => t.id === selectedId())?.projectId ?? projectsList[0]?.id;
+    const preferred = projectsList.find((p) => p.id === preferredId);
+    const rest = projectsList.filter((p) => p !== preferred);
+    const entries = [
+      ...(preferred ? [preferred] : []),
+      ...rest.filter((p) => p.pinned),
+      ...rest.filter((p) => !p.pinned),
+    ];
+    const indexEntries = entries.map((p) => ({
+      isScratch: false,
+      pinned: p.pinned === true,
+      isPreferred: p.id === preferredId,
+    }));
+    if (preferredId === SCRATCH_PROJECT_ID) {
+      indexEntries.unshift({ isScratch: true, pinned: false, isPreferred: true });
+    }
+    const noAt = newThreadNoProjectIndex(indexEntries);
+    const items: PaletteItem[] = [];
+    const pushProject = (p: Project) => {
+      const location = p.envId
+        ? (environments().find((e) => e.id === p.envId)?.label ?? t("Remote"))
+        : t("Local");
+      items.push({
+        label: p.name,
+        sub:
+          (p.id === preferredId ? t("Current") + " · " : "") + location + " · " + p.path,
+        hint: "",
+        badgeProject: p,
+        run: () => newThread(p.id),
+      });
+    };
+    entries.slice(0, noAt).forEach(pushProject);
+    items.push({
+      label: t("No project"),
+      hint: "⌥⌘N",
+      icon: "message-square-dashed",
+      noProject: true,
+      run: () => startScratchThread(),
+    });
+    entries.slice(noAt).forEach(pushProject);
+    const query = foldSearchQuery(paletteQuery());
+    const filtered = query
+      ? items.filter((i) => foldInPlace(i.label + " " + (i.sub ?? "")).includes(query))
+      : items;
+    let jump = 0;
+    return filtered.map((i) => {
+      if (i.noProject) return i;
+      jump += 1;
+      return jump <= 9 ? { ...i, hint: "⌘" + String(jump) } : i;
+    });
+  };
   const paletteGroups = (): PaletteGroup[] => {
     const raw = paletteQuery();
     const trimmed = raw.trim();
@@ -4051,6 +4158,12 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         return out;
       });
     };
+    if (paletteMode() === "new-thread-in") {
+      const items = newThreadPickerItems();
+      return withStarts(
+        items.length ? [{ id: "projects", label: t("Projects"), items, start: 0 }] : [],
+      );
+    }
     if (!folded) {
       const groups: PaletteGroup[] = [
         { id: "actions", label: t("Actions"), items: paletteCoreItems(), start: 0 },
@@ -4176,6 +4289,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
   const runPaletteCommand = (item: PaletteItem | undefined) => {
     if (!item) return;
     paletteOpen.set(false);
+    paletteMode.set("root");
     paletteQuery.set("");
     paletteSel.set(0);
     item.run();
@@ -4183,6 +4297,55 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
   const runPaletteItem = () => {
     const filtered = paletteFiltered();
     runPaletteCommand(filtered.items[filtered.sel]);
+  };
+  /** Opens the palette on its project-picker page (original
+   * openCommandPalette({ open: "new-thread-in" })). */
+  const openNewThreadPicker = () => {
+    paletteOpen.set(true);
+    paletteMode.set("new-thread-in");
+    paletteQuery.set("");
+    paletteSel.set(0);
+  };
+  /**
+   * Original chat.new (chatRouteCommands + Sidebar shouldCreateNewThread-
+   * InCurrentProject): a one-project sidebar scope, or at most one open
+   * project, creates directly; otherwise the project picker opens first.
+   * The folder-sidebar/shift-click picker forcing is not ported (NSH press
+   * events carry no shift state) — see PLAN.md.
+   */
+  const requestNewThread = (scopeProjectId?: string) => {
+    if (scopeProjectId) {
+      newThread(scopeProjectId);
+      return;
+    }
+    const openCount = allProjects().filter(
+      (p) => !p.archived && p.id !== SCRATCH_PROJECT_ID,
+    ).length;
+    if (openCount <= 1) {
+      newThread();
+      return;
+    }
+    openNewThreadPicker();
+  };
+  /** Original startScratchThread (projects.openScratch): a no-project draft
+   * in the app-owned scratch folder, NSH's local stand-in for the server
+   * scratch root. */
+  const startScratchThread = () => {
+    void mkdir(appDataDir() + "/scratch", { recursive: true }).catch(() => {});
+    newThread(SCRATCH_PROJECT_ID);
+  };
+  /** Hero "or start without a project": replace the empty draft with a
+   * no-project one (original DraftHeroHeadline startScratch). */
+  const startScratchFromDraft = () => {
+    const cur = selected();
+    if (cur.projectId === SCRATCH_PROJECT_ID) return;
+    if (cur.draft && cur.messages.length === 0) {
+      threads.set(threads().filter((t) => t.id !== cur.id));
+      const nextDrafts = { ...drafts() };
+      delete nextDrafts[cur.id];
+      drafts.set(nextDrafts);
+    }
+    startScratchThread();
   };
   const newThread = (pidOverride?: string) => {
     const id = `t-new-${Date.now()}`;
@@ -4245,7 +4408,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               selectedId={selectedId()}
               agentNote={agentNote()}
               onSelect={selectThread}
-              onNewThread={newThread}
+              onNewThread={requestNewThread}
               onOpenSettings={() => openSettingsAt("appearance")}
               onArchiveThread={requestArchiveThread}
               onTogglePinThread={requestTogglePinThread}
@@ -4403,6 +4566,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                   allProjects().find((p) => p.id === selected().projectId) ?? projects[0]
                 }
                 onSend={send}
+                onStartWithoutProject={startScratchFromDraft}
                 onSteerQueued={steerNextQueued}
                 onSideChat={(text) => {
                   const from = selected();
@@ -5305,7 +5469,21 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         >
           <View class="w-[560px] max-w-[94%] bg-background border border-border rounded-lg overflow-hidden">
             <View class="flex-row items-center gap-2 px-3 py-2 border-b border-border">
-              <Icon name="search" size={15} />
+              {paletteMode() === "new-thread-in" ? (
+                <Button
+                  class="size-8 items-center justify-center rounded-md hover:bg-accent"
+                  accessibilityLabel={t("Back")}
+                  onPress={() => {
+                    paletteMode.set("root");
+                    paletteQuery.set("");
+                    paletteSel.set(0);
+                  }}
+                >
+                  <Icon name="arrow-left" size={15} />
+                </Button>
+              ) : (
+                <Icon name="search" size={15} />
+              )}
               <Input
                 autoFocus
                 value={paletteQuery()}
@@ -5315,14 +5493,25 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 }}
                 onKeyPress={(e) => {
                   const count = paletteFiltered().items.length;
-                  if (e.key === "down" && count) {
+                  if (
+                    paletteMode() === "new-thread-in" &&
+                    e.key === "backspace" &&
+                    !paletteQuery()
+                  ) {
+                    paletteMode.set("root");
+                    paletteSel.set(0);
+                  } else if (e.key === "down" && count) {
                     paletteSel.set((paletteFiltered().sel + 1) % count);
                   } else if (e.key === "up" && count) {
                     paletteSel.set((paletteFiltered().sel - 1 + count) % count);
                   }
                 }}
                 onSubmit={() => runPaletteItem()}
-                placeholder={t("Search commands, projects, and threads...")}
+                placeholder={
+                  paletteMode() === "new-thread-in"
+                    ? t("Search...")
+                    : t("Search commands, projects, and threads...")
+                }
                 accessibilityLabel={t("Command palette")}
                 class="flex-1 text-sm px-1 py-1.5"
               />
@@ -5344,14 +5533,49 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                     {group.items.map((item, idx) => (
                       <Button
                         class={
-                          "h-8 flex-row items-center gap-2 rounded-md px-2 " +
+                          (item.sub ? "py-1.5 " : "h-8 ") +
+                          "flex-row items-center gap-2 rounded-md px-2 " +
                           (group.start + idx === paletteFiltered().sel ? "bg-accent" : "hover:bg-accent")
                         }
                         accessibilityLabel={item.label}
                         onPress={() => runPaletteCommand(item)}
                       >
-                        {item.icon ? <Icon name={item.icon} size={16} /> : null}
-                        {item.ranges && item.ranges.length ? (
+                        {item.badgeProject ? (
+                          <View
+                            class="size-5 shrink-0 items-center justify-center rounded"
+                            style={{
+                              backgroundColor: projectMonogramStyle(
+                                item.badgeProject.name,
+                                colorScheme(),
+                              ).bg,
+                            }}
+                          >
+                            <Text
+                              class="font-mono text-[10px] font-bold leading-none"
+                              style={{
+                                color: projectMonogramStyle(item.badgeProject.name, colorScheme())
+                                  .fg,
+                              }}
+                            >
+                              {projectMonogramStyle(item.badgeProject.name, colorScheme()).text}
+                            </Text>
+                          </View>
+                        ) : item.icon ? (
+                          <Icon name={item.icon} size={16} />
+                        ) : null}
+                        {item.sub ? (
+                          <View class="flex-1 min-w-0">
+                            <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                              {item.label}
+                            </Text>
+                            <Text
+                              class="text-xs text-muted-foreground"
+                              style={{ numberOfLines: 1 }}
+                            >
+                              {item.sub}
+                            </Text>
+                          </View>
+                        ) : item.ranges && item.ranges.length ? (
                           <View class="flex-1 min-w-0 flex-row items-center">
                             {paletteSegments(item).map((seg) => (
                               <Text
@@ -5385,13 +5609,23 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 ))}
                 {paletteFiltered().items.length ? null : (
                   <Text class="px-2 py-10 text-center text-sm text-muted-foreground">
-                    {paletteQuery().trim().startsWith(">")
-                      ? t("No matching actions.")
-                      : t("No matching commands, projects, or threads.")}
+                    {paletteMode() === "new-thread-in"
+                      ? t("No matching projects.")
+                      : paletteQuery().trim().startsWith(">")
+                        ? t("No matching actions.")
+                        : t("No matching commands, projects, or threads.")}
                   </Text>
                 )}
               </View>
             </Scroll>
+            {paletteMode() === "new-thread-in" ? (
+              <View class="flex-row items-center gap-4 px-3 py-2 border-t border-border">
+                <Text class="text-xs text-muted-foreground">{"↑↓ " + t("Move")}</Text>
+                <Text class="text-xs text-muted-foreground">{"Enter " + t("Select")}</Text>
+                <Text class="text-xs text-muted-foreground">{"Backspace " + t("Back")}</Text>
+                <Text class="text-xs text-muted-foreground">{"Esc " + t("Close")}</Text>
+              </View>
+            ) : null}
           </View>
         </View>
       ) : null}

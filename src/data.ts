@@ -108,6 +108,10 @@ export interface Thread {
   messages: Message[];
 }
 
+/** Pseudo-project for no-project drafts (original scratch project opened by
+ * projects.openScratch; NSH synthesizes it under the app data dir). */
+export const SCRATCH_PROJECT_ID = "__scratch__";
+
 /** Pending permission approval on this thread (approval message not yet resolved). */
 /** Whether a failure was a provider usage/rate limit (original
  * lastErrorClass "usage_limit": the hover card says "Usage limit reached"). */

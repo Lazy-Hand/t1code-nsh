@@ -1814,6 +1814,9 @@ _version: 2
 "Local":
   en: "Local"
   zh: "本地"
+"Remote":
+  en: "Remote"
+  zh: "远程"
 "Worktree":
   en: "Worktree"
   zh: "Worktree"
@@ -3623,6 +3626,27 @@ _version: 2
 "Blue & orange":
   en: "Blue & orange"
   zh: "蓝色与橙色"
+"Current":
+  en: "Current"
+  zh: "当前"
+"Select":
+  en: "Select"
+  zh: "选择"
+"Search...":
+  en: "Search..."
+  zh: "搜索..."
+"No project":
+  en: "No project"
+  zh: "无项目"
+"What should we work on?":
+  en: "What should we work on?"
+  zh: "我们要做些什么？"
+"Chat: New Local":
+  en: "Chat: New Local"
+  zh: "新建会话（本地项目）"
+"Chat: New Without Project":
+  en: "Chat: New Without Project"
+  zh: "新建会话（无项目）"
 "Move":
   en: "Move"
   zh: "移动"

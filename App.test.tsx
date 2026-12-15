@@ -942,7 +942,11 @@ test("thread management: search, auto-title, copy, fork, undo", async () => {
     app.texts().some((x) => x.includes("Review approval flow")),
   );
   // New thread: first completed turn auto-titles from the user text.
+  // With two seed projects open, chat.new shows the project picker first;
+  // Enter takes the current (preferred) project.
   await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
   const userText = "Please refactor the sidebar grouping logic completely now";
   await app.type("Ask anything. @ files, $ skills, / commands", userText);
   await app.press("Send message");
@@ -3333,6 +3337,8 @@ test("worktree naming and target path helpers", async () => {
 test("new thread env chip switches to worktree and send degrades gracefully", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
   await app.waitUntil(() => app.texts().includes("Worktree"));
   await app.press("Worktree");
   await app.type("Ask anything. @ files, $ skills, / commands", "hello from worktree");
@@ -3355,6 +3361,13 @@ test("new thread stays a draft until the first message is sent", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
   await app.press("New thread");
+  // With more than one project open, chat.new first shows the project
+  // picker (original new-thread-in page): current project marked, a
+  // "No project" row, then Enter takes the preferred project.
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  expect(app.texts().some((x) => x === "No project")).toBe(true);
+  expect(app.texts().some((x) => x.includes("Current · Local"))).toBe(true);
+  await app.keyboard.press("Enter");
   // The draft opens in the main pane without a sidebar record or a
   // persisted thread (original DraftThreadState before promotion).
   await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
@@ -3379,6 +3392,24 @@ test("new thread stays a draft until the first message is sent", async () => {
     (JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? []).some(
       (t: { title: string; draft?: boolean }) =>
         t.title === "Draft preview sentence here" && !t.draft,
+    ),
+  );
+  // Picking "No project" starts a scratch draft instead.
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.press("No project");
+  await app.waitUntil(() => app.texts().some((x) => x === "What should we work on?"));
+  await app.type("Ask anything. @ files, $ skills, / commands", "Scratch hello");
+  await app.press("Send message");
+  await app.waitUntil(
+    () =>
+      app.texts().some((x) => x.includes("Demo reply")) ||
+      app.texts().some((x) => x.includes("OpenCode unavailable")),
+    { timeout: 30000 },
+  );
+  await app.waitUntil(() =>
+    (JSON.parse(app.storage()[STORAGE_KEY] ?? "{}").threads ?? []).some(
+      (t: { title?: string; projectId?: string }) => t.projectId === "__scratch__",
     ),
   );
 });
@@ -6648,6 +6679,29 @@ test("palette search folding and ranking tiers follow the original classes", asy
   );
   expect(ranked.map((r) => r.item)).toEqual(["Settings", "Thread settings"]);
   expect(ranked[1].ranges).toEqual([{ start: 7, end: 15 }]);
+  // "No project" placement among picker projects (original
+  // newThreadNoProjectIndex): preferred scratch leads; otherwise after the
+  // pinned projects and the first unpinned one.
+  const at = (over: { isScratch?: boolean; pinned?: boolean; isPreferred?: boolean } = {}) => ({
+    isScratch: false,
+    pinned: false,
+    isPreferred: false,
+    ...over,
+  });
+  expect(
+    P.newThreadNoProjectIndex([
+      at({ isScratch: true, isPreferred: true }),
+      at(),
+      at(),
+      at(),
+    ]),
+  ).toBe(0);
+  expect(
+    P.newThreadNoProjectIndex([at({ isScratch: true, pinned: true }), at(), at()]),
+  ).toBe(0);
+  expect(P.newThreadNoProjectIndex([at({ pinned: true }), at(), at()])).toBe(2);
+  expect(P.newThreadNoProjectIndex([at({ pinned: true }), at({ pinned: true }), at()])).toBe(3);
+  expect(P.newThreadNoProjectIndex([at(), at()])).toBe(1);
 });
 
 test("command palette: grouped root, ranked search, actions-only filter", async () => {
@@ -6817,6 +6871,8 @@ test("keybindings: new thread, pin and thread cycle wired", async () => {
   const rawThreads = () => JSON.parse(app.storage()[STORAGE_KEY] ?? "{}");
   await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
   await app.keyboard.press("mod+n");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
   // A new thread is an unsent draft: no sidebar record until it is sent.
   await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
   // Only the chat header names it; no sidebar row yet.
@@ -6837,6 +6893,8 @@ test("keybindings: new thread, pin and thread cycle wired", async () => {
     ),
   );
   await app.keyboard.press("mod+n");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
   await app.waitUntil(() => app.texts().some((x) => x.includes("What should we build in")));
   const selBefore = rawThreads().selectedId as string;
   await app.keyboard.press("mod+shift+]");
@@ -8150,6 +8208,8 @@ test("composer context strip only on new thread; chat header drops extra icons",
   expect(app.texts().filter((x) => x === "Current checkout").length).toBe(1);
   expect(app.count("label:Find in thread")).toBe(0);
   await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
   await app.waitUntil(
     () => app.texts().filter((x) => x === "Current checkout").length >= 2,
   );

@@ -28,6 +28,8 @@ export const KEYBINDING_COMMANDS: readonly KeybindingCommand[] = [
   { id: "rightPanel.toggle", label: "Right Panel: Toggle", key: "mod+alt+b" },
   { id: "rightPanel.newTerminal", label: "Right Panel: New", key: "mod+t" },
   { id: "chat.new", label: "Chat: New", key: "mod+n" },
+  { id: "chat.newLocal", label: "Chat: New Local", key: "mod+shift+n" },
+  { id: "chat.newWithoutProject", label: "Chat: New Without Project", key: "mod+alt+n" },
   { id: "thread.previous", label: "Thread: Previous", key: "mod+shift+[" },
   { id: "thread.next", label: "Thread: Next", key: "mod+shift+]" },
   { id: "thread.settle", label: "Thread: Settle", key: "mod+shift+s" },

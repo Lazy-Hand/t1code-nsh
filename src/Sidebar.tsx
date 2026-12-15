@@ -402,7 +402,10 @@ export function Sidebar(props: {
   selectedId: string;
   agentNote: string;
   onSelect: (id: string) => void;
-  onNewThread: () => void;
+  /** New thread, optionally scoped to the sidebar's single scoped project
+   * (original resolveScopedNewThreadProjectRef: a one-project scope skips
+   * the project picker). */
+  onNewThread: (projectId?: string) => void;
   onOpenSettings: () => void;
   onArchiveThread: (id: string) => void;
   onTogglePinThread: (id: string) => void;
@@ -1429,7 +1432,7 @@ export function Sidebar(props: {
         <Button
           class="rounded-md px-1 py-0.5 hover:bg-sidebar-row-hover"
           accessibilityLabel={t("T3 Code home")}
-          onPress={props.onNewThread}
+          onPress={() => props.onNewThread(scopedProjectId() ?? undefined)}
         >
           <Text class="text-sm font-medium tracking-tight text-sidebar-foreground">
             t1code-nsh
@@ -1621,7 +1624,7 @@ export function Sidebar(props: {
         <Button
           class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-sidebar-row-hover"
           accessibilityLabel={t("New thread")}
-          onPress={props.onNewThread}
+          onPress={() => props.onNewThread(scopedProjectId() ?? undefined)}
         >
           <Icon name="square-pen" size={15} />
         </Button>

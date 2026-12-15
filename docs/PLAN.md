@@ -5117,3 +5117,28 @@ sidecar 分发与更新（2026-12-14）：
   过滤器可见范围内）；草稿行仍复用线程行菜单（原版为单独草稿菜单）。
   验证：nsh check 0；新增 "new thread stays a draft until the first message is sent"；
   env chip 与 keybindings 用例按新语义调整（发送提升后才落盘）；sidebar 17/draft 3 全过。
+
+新建会话先弹选项目（2026-12-15）：
+  用户反馈：原版点新建先弹出选项目，NSH 直接在当前项目建草稿。原版参考：
+  apps/web/src/shortcuts/chatRouteCommands.ts（chat.new：侧栏限定单项目则直建；
+  shouldCreateNewThreadInCurrentProject 为假时 openCommandPalette({open:"new-thread-in"})）、
+  apps/web/src/components/Sidebar.logic.ts（shouldCreateNewThreadInCurrentProject /
+  resolveScopedNewThreadProjectRef）、apps/web/src/components/CommandPalette.tsx（new-thread-in
+  子页：preferred 项目置顶、无项目行按 newThreadNoProjectIndex 插入、⌘1-9 编号跳过无项目行、
+  ⌥⌘N 无项目快捷键）、apps/web/src/components/chat/DraftHeroHeadline.tsx（hero 的
+  "or start without a project" 按钮与 scratch 标题 "What should we work on?"）。
+  NSH 实现：paletteMode 新增 "new-thread-in" 页（返回箭头回根列表、Backspace 空查询返回、
+  页脚 Move/Select/Back/Close 提示）；requestNewThread 按原规则决策（侧栏限定单项目直建 →
+  开放项目数 ≤1 直建 → 否则开选择器），侧栏两个新建按钮把 scopedProjectId 传入；
+  ⌘1-9 在选择器打开时选行、否则仍跳线程；新增 chat.newLocal（⌘⇧N 直建）与
+  chat.newWithoutProject（⌥⌘N 无项目；选择器开时选无项目行）命令；No project 建
+  __scratch__ 伪项目草稿（dataDir/scratch，allProjects 仅在有线程使用时包含它），
+  hero 对 scratch 显示 "What should we work on?" + "No project"，非 scratch 时
+  "or start without a project" 可点击切换；newThreadNoProjectIndex 原样移植到
+  src/paletteSearch.ts 并加单测。
+  偏差：Shift 点击强制开选择器未移植（NSH 按压事件无 shift 状态）；hero 项目下拉
+  （DraftHeroProjectPicker）未移植，项目在创建时由选择器决定、之后用侧栏移动菜单；
+  scratch 路径为本地 dataDir 而非服务端 scratch root；命令面板根没有原版的
+  "New thread in {当前项目}" 直达行（由 ⌘⇧N 覆盖）。
+  验证：nsh check 0；macOS 宿主截图核对选择器（返回/搜索/Projects/当前置顶/无项目行/
+  ⌘编号/页脚）；new thread 4、palette 6、keybindings 2 全过。
