@@ -7313,3 +7313,12 @@ _version: 2
 "Unarchive %{name}":
   en: "Unarchive %{name}"
   zh: "取消归档 %{name}"
+"Delete side chat":
+  en: "Delete side chat"
+  zh: "删除侧聊"
+"Ask a side question without interrupting this thread.":
+  en: "Ask a side question without interrupting this thread."
+  zh: "在不打断当前线程的情况下提个侧问题。"
+"Ask a side question…":
+  en: "Ask a side question…"
+  zh: "问个侧问题…"

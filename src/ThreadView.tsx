@@ -1527,6 +1527,17 @@ export function ThreadView(props: {
     const text = props.draft.trim();
     if (text.length > MAX_PROMPT_CHARS) return;
     if (!text && props.attachments.length === 0) return;
+    // Typed "/side <prompt>" starts a side chat instead of sending
+    // here (original ChatComposer side-chat command).
+    const sideMatch =
+      props.onSideChat && props.attachments.length === 0
+        ? /^\/(?:side|btw)(?:\s+([\s\S]+))?$/.exec(text)
+        : null;
+    if (sideMatch) {
+      props.onDraftChange("");
+      props.onSideChat!(sideMatch[1]?.trim() ?? "");
+      return;
+    }
     props.onDraftChange("");
     props.onSend(text, flip);
   };

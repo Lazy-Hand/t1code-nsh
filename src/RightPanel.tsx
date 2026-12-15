@@ -1150,7 +1150,12 @@ export function RightColumn(props: {
   onGitQuickPress?: () => void;
   relatedThreads?: Thread[];
   onSelectThread?: (id: string) => void;
-  onInsertDraft?: (text: string) => void;
+  /** Start a side chat from the pane input (original useSideChat.open). */
+  onStartSideChat?: (text: string) => void;
+  /** Send a prompt to the thread shown in the pane. */
+  onSendSideChat?: (threadId: string, text: string) => void;
+  /** Delete the thread shown in the pane (original side-chat trash). */
+  onDeleteSideChat?: (threadId: string) => void;
   deviceHosts?: DeviceHostsState;
   onProbeSshHost?: (host: SshDeviceHost) => Promise<SshProbeResult>;
   onOpenDevicesSettings?: () => void;
@@ -1189,7 +1194,7 @@ export function RightColumn(props: {
       sideMode.set(requested);
     }
   });
-  const sideScratchNotes = signal<string[]>([]);
+
   const sideInput = signal("");
 
   const openOrActivateTab = (tab: RightTab) => props.onOpenTab(tab);
@@ -1472,6 +1477,15 @@ export function RightColumn(props: {
 
   const activeSideThread = () =>
     (props.relatedThreads ?? []).find((th) => th.id === sideMode()) ?? null;
+
+  const submitSideInput = () => {
+    const txt = sideInput().trim();
+    if (!txt) return;
+    sideInput.set("");
+    const active = activeSideThread();
+    if (active) props.onSendSideChat?.(active.id, txt);
+    else props.onStartSideChat?.(txt);
+  };
 
   const totalDevices = () => {
     const d = props.deviceHosts;
@@ -2483,17 +2497,7 @@ props.tab === "terminal" ? (
           <View class="flex-row items-center gap-1.5">
             <Scroll horizontal scrollbar={false} class="flex-1">
               <View class="flex-row items-center gap-1">
-                <Button
-                  class={`px-2.5 h-7 rounded-md items-center justify-center border ${
-                    sideMode() === "scratchpad"
-                      ? "bg-accent border-border"
-                      : "border-transparent hover:bg-accent/60"
-                  }`}
-                  accessibilityLabel={t("Side scratchpad")}
-                  onPress={() => sideMode.set("scratchpad")}
-                >
-                  <Text class="text-xs text-foreground">{t("Side scratchpad")}</Text>
-                </Button>
+
                 {(props.relatedThreads ?? []).map((th) => (
                   <Button
                     class={`px-2.5 h-7 rounded-md items-center justify-center border ${
@@ -2522,6 +2526,20 @@ props.tab === "terminal" ? (
                 <Text class="text-xs text-foreground">{t("Open in main view")}</Text>
               </Button>
             ) : null}
+            {activeSideThread() && props.onDeleteSideChat ? (
+              <Button
+                class="size-7 rounded-md border border-border hover:bg-accent items-center justify-center shrink-0"
+                accessibilityLabel={t("Delete side chat")}
+                tooltip={t("Delete side chat")}
+                onPress={() => {
+                  const id = activeSideThread()!.id;
+                  sideMode.set("scratchpad");
+                  props.onDeleteSideChat!(id);
+                }}
+              >
+                <Icon name="trash-2" size={13} />
+              </Button>
+            ) : null}
           </View>
           {activeSideThread() ? (
             <Scroll class="flex-1">
@@ -2543,57 +2561,31 @@ props.tab === "terminal" ? (
               </View>
             </Scroll>
           ) : (
-            <>
-              <Scroll class="flex-1">
-                <View class="gap-2 pb-2">
-                  {sideScratchNotes().map((note) => (
-                    <View class="rounded-xl border border-border bg-card p-2.5 gap-1.5">
-                      <Text class="text-xs leading-relaxed text-foreground">{note}</Text>
-                      {props.onInsertDraft ? (
-                        <Button
-                          class="self-end h-6 px-2 rounded border border-border hover:bg-accent items-center justify-center"
-                          accessibilityLabel={t("Send to main composer")}
-                          onPress={() => props.onInsertDraft!(note)}
-                        >
-                          <Text class="text-[11px] text-foreground">{t("Send to main composer")}</Text>
-                        </Button>
-                      ) : null}
-                    </View>
-                  ))}
-                </View>
-              </Scroll>
-              <View class="flex-row items-center gap-1.5 pt-1 border-t border-border/60">
-                <Input
-                  testID="side-chat-input"
-                  value={sideInput()}
-                  onChange={(e) => sideInput.set(e.value)}
-                  onSubmit={() => {
-                    const txt = sideInput().trim();
-                    if (!txt) return;
-                    sideScratchNotes.set([...sideScratchNotes(), txt]);
-                    sideInput.set("");
-                  }}
-                  placeholder={t("Add note or side prompt…")}
-                  class="flex-1 h-8 rounded-md border border-border bg-card px-2.5 text-xs"
-                />
-                {props.onInsertDraft ? (
-                  <Button
-                    class="h-8 px-2.5 rounded-md bg-primary items-center justify-center"
-                    accessibilityLabel={t("Send to main composer")}
-                    onPress={() => {
-                      const txt = sideInput().trim();
-                      if (!txt) return;
-                      sideScratchNotes.set([...sideScratchNotes(), txt]);
-                      props.onInsertDraft!(txt);
-                      sideInput.set("");
-                    }}
-                  >
-                    <Icon name="arrow-up" size={13} color="#ffffff" />
-                  </Button>
-                ) : null}
-              </View>
-            </>
+            <View class="flex-1 items-center justify-center gap-1 px-3">
+              <Text class="text-sm font-medium text-foreground">{t("Side chat")}</Text>
+              <Text class="text-xs text-muted-foreground text-center">
+                {t("Ask a side question without interrupting this thread.")}
+              </Text>
+            </View>
           )}
+          <View class="flex-row items-center gap-1.5 pt-1 border-t border-border/60">
+            <Input
+              testID="side-chat-input"
+              value={sideInput()}
+              onChange={(e) => sideInput.set(e.value)}
+              onSubmit={submitSideInput}
+              placeholder={t("Ask a side question…")}
+              class="flex-1 h-8 rounded-md border border-border bg-card px-2.5 text-xs"
+            />
+            <Button
+              testID="side-chat-send"
+              class="h-8 px-2.5 rounded-md bg-primary items-center justify-center"
+              accessibilityLabel={t("Send message")}
+              onPress={submitSideInput}
+            >
+              <Icon name="arrow-up" size={13} color="#ffffff" />
+            </Button>
+          </View>
         </View>
       )}
     </View>

@@ -2177,6 +2177,16 @@ function App() {
   };
   const closeRightTab = (tab: RightTab, force = false) => {
     notePanelUserAction();
+    if (tab === "side-chat") {
+      // Closing the side-chat tab discards a still-empty side fork of
+      // the current thread (original onlyIfUnused delete).
+      const sourceId = selected()?.id;
+      if (sourceId) {
+        threads.set(
+          threads().filter((x) => !(x.sideChatPending && x.sideChatOf === sourceId)),
+        );
+      }
+    }
     if (
       tab === "terminal" &&
       !force &&
@@ -3603,6 +3613,59 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
     selectedId.set(id);
   };
 
+  /** Side chats (original useSideChat.open): fork the current thread
+   * at its latest point into a new "Side chat" thread, optionally send
+   * the first prompt there, and open the side-chat tab without
+   * changing the main selection. The first turn runs supervised
+   * (original runtimeMode approval-required) whatever the inherited
+   * mode; NSH has no per-turn mode, so the side thread keeps it. */
+  const startSideChat = (prompt?: string) => {
+    const source = selected();
+    if (!source) return;
+    const id = "t-side-" + Date.now();
+    const text = prompt?.trim() ?? "";
+    const fork: Thread = {
+      ...source,
+      id,
+      title: t("Side chat"),
+      status: "idle",
+      updatedAt: "now",
+      activityLabel: undefined,
+      changedFiles: undefined,
+      draft: false,
+      unread: undefined,
+      lastError: undefined,
+      runStartedAt: undefined,
+      sideChatOf: source.id,
+      sideChatPending: text === "",
+      messages: source.messages.map((m) => ({ ...m })),
+    };
+    const at = threads().findIndex((x) => x.id === source.id);
+    const next = [...threads()];
+    next.splice(at + 1, 0, fork);
+    threads.set(next);
+    modelPrefs.set({
+      ...modelPrefs(),
+      modes: { ...modelPrefs().modes, [id]: "supervised" },
+    });
+    if (text) startTurn(id, text, []);
+    requestedSideThreadId.set(id);
+    openRightTab("side-chat");
+  };
+  const sendSideChat = (threadId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (threads().find((x) => x.id === threadId)?.sideChatPending) {
+      threads.set(
+        threads().map((x) => (x.id === threadId ? { ...x, sideChatPending: false } : x)),
+      );
+    }
+    startTurn(threadId, trimmed, []);
+  };
+  const deleteSideChat = (threadId: string) => {
+    threads.set(threads().filter((x) => x.id !== threadId));
+  };
+
   /** Undo: drop the turn containing the given message, restore its user text as the draft. */
   const undoTurn = (threadId: string, messageId: string) => {
     const thread = threads().find((x) => x.id === threadId);
@@ -4825,11 +4888,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 previousWorktreeLabel={previousWorktreeLabelFor(selectedId())}
                 onUsePreviousWorktree={usePreviousWorktreeForDraft}
                 onSteerQueued={steerNextQueued}
-                onSideChat={(text) => {
-                  const from = selected();
-                  newThread(from.projectId);
-                  if (text) drafts.set({ ...drafts(), [selectedId()]: text });
-                }}
+                onSideChat={(text) => startSideChat(text || undefined)}
                 snapShotEnabled={snapShotSettings().enabled}
                 onTakeSnapshot={takeSnapshot}
                 speechLanguage={general().speechLanguage}
@@ -5266,14 +5325,10 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               )}
               onSelectThread={openRelatedThread}
               requestedSideThreadId={requestedSideThreadId()}
+              onStartSideChat={(text) => startSideChat(text)}
+              onSendSideChat={(threadId, text) => sendSideChat(threadId, text)}
+              onDeleteSideChat={(threadId) => deleteSideChat(threadId)}
               sideThreadOpenTarget={general().sideThreadOpenTarget}
-              onInsertDraft={(text) => {
-                const tid = selected().id;
-                drafts.set({
-                  ...drafts(),
-                  [tid]: drafts()[tid] ? drafts()[tid] + "\n" + text : text,
-                });
-              }}
               deviceHosts={deviceHosts()}
               onProbeSshHost={(host) => probeSshDeviceHost(host)}
               onOpenDevicesSettings={() => openSettingsAt("devices")}

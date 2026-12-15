@@ -71,6 +71,11 @@ export interface Thread {
   archivedAt?: number;
   /** Archived threads leave the sidebar lists and live on the Archived settings page. */
   archived?: boolean;
+  /** Side chat forked from this thread (original forkSideChat source). */
+  sideChatOf?: string;
+  /** True until the first side prompt is sent; closing the side-chat
+   * tab discards the still-empty fork (original onlyIfUnused delete). */
+  sideChatPending?: boolean;
   /** Pinned threads sort to the top of the sidebar list. */
   pinned?: boolean;
   /** Settled threads collect in the sidebar Settled shelf (original thread-settled state). */

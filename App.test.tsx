@@ -8118,8 +8118,11 @@ test("right panel: all 8 surfaces open, tab strip switches and closes, PR/side-c
   await openPanelTab(app);
   await app.press("Side chat");
   await app.type("id:side-chat-input", "side note alpha");
-  await app.press("label:Send to main composer");
-  await app.waitUntil(() => (app.value("id:composer-input") ?? "").includes("side note alpha"));
+  await app.press("id:side-chat-send");
+  // The prompt starts a real side chat fork and lands in the pane;
+  // the main composer stays untouched.
+  await app.waitUntil(() => app.texts().includes("side note alpha"));
+  expect((app.value("id:composer-input") ?? "").includes("side note alpha")).toBe(false);
 
   // Close the 4 opened tabs to return to the Open panel launcher. The strip
   // re-lays out after each close, so let it settle before the next press.
