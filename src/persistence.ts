@@ -167,7 +167,7 @@ export function parseModelPrefs(raw: string | null): ModelPrefs {
     const modes: Record<string, PermissionMode> = {};
     if (typeof data.modes === "object" && data.modes !== null) {
       for (const [k, v] of Object.entries(data.modes)) {
-        if (v === "supervised" || v === "auto-edits" || v === "full") modes[k] = v;
+        if (v === "supervised" || v === "auto-edits" || v === "auto" || v === "full") modes[k] = v;
       }
     }
     const favorites = Array.isArray(data.favorites)
@@ -1010,6 +1010,7 @@ function parseProjectDefaults(v: unknown): ProjectDefaults {
     permissionMode:
       r.permissionMode === "supervised" ||
       r.permissionMode === "auto-edits" ||
+      r.permissionMode === "auto" ||
       r.permissionMode === "full"
         ? r.permissionMode
         : null,
@@ -1268,6 +1269,7 @@ export function parseThreadDefaults(raw: string | null): ThreadDefaults {
       permissionMode:
         r.permissionMode === "supervised" ||
         r.permissionMode === "auto-edits" ||
+      r.permissionMode === "auto" ||
         r.permissionMode === "full"
           ? r.permissionMode
           : "full",
@@ -1496,6 +1498,7 @@ export function parseScheduledTasks(raw: string | null): ScheduledTasksState {
         permissionMode:
           r.permissionMode === "supervised" ||
           r.permissionMode === "auto-edits" ||
+      r.permissionMode === "auto" ||
           r.permissionMode === "full"
             ? r.permissionMode
             : null,

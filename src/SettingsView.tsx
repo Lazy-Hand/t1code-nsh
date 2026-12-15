@@ -10162,7 +10162,7 @@ const renderThreads = () => {
             <MiniSelect
               value={tdMixed("permissionMode") ? null : td().permissionMode}
               placeholder={t("Mixed")}
-              options={(["supervised", "auto-edits", "full"] as PermissionMode[]).map((m) => ({
+              options={(["supervised", "auto-edits", "auto", "full"] as PermissionMode[]).map((m) => ({
                 value: m,
                 label: t(PERMISSION_MODE_LABELS[m]),
               }))}

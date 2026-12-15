@@ -952,6 +952,58 @@ function App() {
       })
       .catch(() => switchBranchNow(name));
   };
+  /** Strip branch pick (original BranchToolbarBranchSelector): a worktree
+   * draft only records its base branch (the worktree is created at send);
+   * other threads check the branch out via requestSwitchBranch. */
+  const stripSelectBranch = (name: string, create = false) => {
+    const t = selected();
+    if (t.draft && (t.envMode ?? "local") === "worktree") {
+      threads.set(threads().map((x) => (x.id === t.id ? { ...x, branch: name } : x)));
+      return;
+    }
+    requestSwitchBranch(name, create);
+  };
+  /** Latest worktree thread of the draft's project (original previous-
+   * worktree seed; NSH takes the last match in list order). */
+  const previousWorktreeSeedFor = (threadId: string) => {
+    const t = threads().find((x) => x.id === threadId);
+    if (!t || !t.draft || t.workspacePath) return null;
+    return (
+      [...threads()]
+        .reverse()
+        .find(
+          (x) =>
+            x.id !== t.id &&
+            x.projectId === t.projectId &&
+            Boolean(x.workspacePath) &&
+            !x.archived,
+        ) ?? null
+    );
+  };
+  const previousWorktreeLabelFor = (threadId: string) => {
+    const seed = previousWorktreeSeedFor(threadId);
+    if (!seed) return null;
+    return seed.branch
+      ? t("Previous worktree (%{branch})", { branch: seed.branch })
+      : t("Previous worktree");
+  };
+  const usePreviousWorktreeForDraft = () => {
+    const t = selected();
+    const seed = previousWorktreeSeedFor(t.id);
+    if (!seed?.workspacePath) return;
+    threads.set(
+      threads().map((x) =>
+        x.id === t.id
+          ? {
+              ...x,
+              envMode: "worktree" as const,
+              workspacePath: seed.workspacePath,
+              branch: seed.branch ?? x.branch,
+            }
+          : x,
+      ),
+    );
+  };
   /** SnapShot: capture the screen and attach it to the composer. */
   const takeSnapshot = () => {
     void captureScreenSnapshot()
@@ -4567,6 +4619,13 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
                 }
                 onSend={send}
                 onStartWithoutProject={startScratchFromDraft}
+                branches={branches()}
+                branchesLoading={branchesLoading()}
+                branchesError={branchesError()}
+                onLoadBranches={loadBranches}
+                onSelectBranch={stripSelectBranch}
+                previousWorktreeLabel={previousWorktreeLabelFor(selectedId())}
+                onUsePreviousWorktree={usePreviousWorktreeForDraft}
                 onSteerQueued={steerNextQueued}
                 onSideChat={(text) => {
                   const from = selected();

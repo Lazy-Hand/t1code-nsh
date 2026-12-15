@@ -4934,7 +4934,7 @@ async function ensureAcpSession(
     const mode =
       opts.permissionMode === "full"
         ? "full-access"
-        : opts.permissionMode === "auto-edits"
+        : opts.permissionMode === "auto-edits" || opts.permissionMode === "auto"
           ? "auto"
           : "ask";
     try {
@@ -5133,8 +5133,10 @@ export function codexApprovalDecision(reply: PermissionReply): string {
 /** Runtime-mode defaults (CodexAdapterV2 codexRuntimeModeTurnDefaults). */
 export function codexTurnPolicy(mode: PermissionMode): {
   approvalPolicy: unknown;
+  approvalsReviewer: unknown;
   sandboxPolicy: unknown;
 } {
+  // Original CodexAdapterV2 runtimeMode -> turn policy mapping.
   switch (mode) {
     case "full":
       return {
@@ -5147,16 +5149,25 @@ export function codexTurnPolicy(mode: PermissionMode): {
             skill_approval: false,
           },
         },
+        approvalsReviewer: "user",
         sandboxPolicy: { type: "dangerFullAccess" },
+      };
+    case "auto":
+      return {
+        approvalPolicy: "on-request",
+        approvalsReviewer: "auto_review",
+        sandboxPolicy: { type: "workspaceWrite" },
       };
     case "auto-edits":
       return {
         approvalPolicy: "on-request",
+        approvalsReviewer: "user",
         sandboxPolicy: { type: "workspaceWrite" },
       };
     default:
       return {
         approvalPolicy: "untrusted",
+        approvalsReviewer: "user",
         sandboxPolicy: { type: "readOnly" },
       };
   }
@@ -5685,6 +5696,7 @@ async function codexPromptStreaming(
         ? { cwd: expandWorkspaceCwd(opts.workspace) }
         : {}),
       approvalPolicy: policy.approvalPolicy,
+      approvalsReviewer: policy.approvalsReviewer,
       sandboxPolicy: policy.sandboxPolicy,
       ...(model && model !== "default" ? { model } : {}),
       ...(effort && effort !== "default" ? { effort } : {}),
@@ -5785,8 +5797,14 @@ async function fetchCodexModels(
 export function claudePermissionModeFor(mode: PermissionMode): string {
   // Simplified from ClaudeAdapterV2 permissionModeForClaudeRuntimePolicy:
   // supervised→default (can_use_tool cards), auto-edits→acceptEdits,
-  // full→bypassPermissions.
-  return mode === "full" ? "bypassPermissions" : mode === "auto-edits" ? "acceptEdits" : "default";
+  // auto→auto, full→bypassPermissions.
+  return mode === "full"
+    ? "bypassPermissions"
+    : mode === "auto"
+      ? "auto"
+      : mode === "auto-edits"
+        ? "acceptEdits"
+        : "default";
 }
 
 export function claudeControlResponse(
@@ -9799,12 +9817,32 @@ export async function fetchModelCatalog(opts?: {
   }
 }
 
-export type PermissionMode = "supervised" | "auto-edits" | "full";
+export type PermissionMode = "supervised" | "auto-edits" | "auto" | "full";
 
 export const PERMISSION_MODE_LABELS: Record<PermissionMode, TranslationKey> = {
   supervised: "Supervised",
   "auto-edits": "Auto-accept edits",
+  auto: "Auto",
   full: "Full access",
+};
+
+/** Composer permission menu presentation (original runtimeModeConfig):
+ * icon + description per mode. */
+export const PERMISSION_MODE_META: Record<
+  PermissionMode,
+  { icon: string; description: TranslationKey }
+> = {
+  supervised: { icon: "lock", description: "Ask before commands and file changes." },
+  "auto-edits": {
+    icon: "pen-line",
+    description: "Auto-approve edits, ask before other actions.",
+  },
+  auto: {
+    icon: "shield-check",
+    description:
+      "Supported providers approve routine actions; others still ask.",
+  },
+  full: { icon: "shield-off", description: "Allow commands and edits without prompts." },
 };
 
 /** Ruleset per mode, from the original adapter's runtime-policy mapping:

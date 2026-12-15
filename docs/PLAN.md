@@ -5142,3 +5142,37 @@ sidecar 分发与更新（2026-12-14）：
   "New thread in {当前项目}" 直达行（由 ⌘⇧N 覆盖）。
   验证：nsh check 0；macOS 宿主截图核对选择器（返回/搜索/Projects/当前置顶/无项目行/
   ⌘编号/页脚）；new thread 4、palette 6、keybindings 2 全过。
+
+聊天框下方上下文条三选择器对齐（2026-12-15）：
+  用户对比截图：NSH 条为静态文本（分支在左、权限点击循环切换带箭头、标题栏另有
+  本地/Worktree 芯片），原版为三个选择器。原版参考：
+  apps/web/src/components/BranchToolbar.tsx（composer 布局：左工作区选择器、右侧
+  分支选择器 ml-auto、末尾 trailing 权限）、BranchToolbarEnvModeSelector.tsx（Workspace
+  菜单、locked 静态行）、BranchToolbar.logic.ts（resolveCurrentWorkspaceLabel/
+  resolveLockedWorkspaceLabel/resolvePreviousWorktreeLabel）、
+  BranchToolbarBranchSelector.tsx（BranchPicker 触发器 "Branch: {branch}"）、
+  ComposerContextPermissions.tsx + chat/ComposerFooterControls.tsx 的
+  ComposerPermissionsSection + chat/runtimeModeConfig.ts（四模式 Supervised/
+  Auto-accept edits/Auto/Full access 及描述/图标）、适配器映射
+  CodexAdapterV2.ts（auto = on-request + auto_review + workspaceWrite）、
+  ClaudeAdapterV2.ts permissionModeForClaudeRuntimePolicy（auto → "auto"）、
+  packages/provider-opencode/src/server/v2/adapter.ts sessionRules（非 full-access
+  时仅 auto-accept-edits 放行 edit，auto 与 supervised 同为 ask）。
+  NSH 改动：条重排为 [工作区选择器/锁定行][弹性][diff(既有)][分支选择器][权限菜单]；
+  工作区菜单含 Current checkout/New worktree/Previous worktree（种子为同项目最近
+  worktree 线程，NSH 用列表末尾匹配近似原版 updatedAt 排序）；删除标题栏
+  Local/Worktree 芯片与 Worktree 徽章（切换统一进条内菜单）；分支菜单接 App 既有
+  branches/loadBranches/switchBranchNow（搜索、当前勾选、创建分支行；
+  worktree 草稿只记录分支名，本地草稿与已提升线程直接 checkout）；
+  权限改为原版式菜单（分段图标 + 模式名/描述、无箭头触发器图标随模式），
+  PermissionMode 新增 "auto" 并贯通 agent 映射（OpenCode 同 supervised 规则、
+  Codex auto_review、Claude "auto"、fx 同 auto-edits 的 "auto"）/持久化校验/
+  设置默认选择器/ModelPicker MODE_ORDER；"Current checkout" zh 校正为原版
+  当前工作副本。
+  偏差：权限菜单的 hover 预览未移植（NSH 无 hover 回调，描述恒显当前模式）；
+  分支创建对本地草稿即时 checkout（原版发送时由服务端生效）；上下文条可见性
+  仍为 NSH 既有（空线程或 composerContext 设置），未按原版 git 仓库判定；
+  移动端 @xl 紧凑布局未移植。
+  验证：nsh check 0；新增 composer strip 三选择器 UI 用例（工作区菜单、权限菜单
+  选 Supervised、分支菜单搜索）；env chip 用例改走条内工作区菜单；macOS 宿主
+  截图核对条与权限菜单。

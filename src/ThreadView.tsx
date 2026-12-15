@@ -41,7 +41,8 @@ import {
   type PermissionMode,
 } from "./agent";
 import { speakText, stopSpeaking } from "./agent";
-import { PERMISSION_MODE_LABELS } from "./agent";
+import { PERMISSION_MODE_LABELS, PERMISSION_MODE_META } from "./agent";
+import { branchNameProblem, filterBranches, type BranchInfo } from "./branchPicker";
 import { formatDateTimeTimestamp, formatDayAwareTimestamp, formatDuration, t } from "./i18n";
 import { diffStats, searchProjectFiles } from "./workspace";
 import { searchSlashRankItems, type SlashRankItem } from "./slashSearch";
@@ -472,6 +473,16 @@ export function ThreadView(props: {
   onSelectModel: (sel: ModelSelection) => void;
   onToggleFavorite: (key: string) => void;
   onPermissionMode: (mode: PermissionMode) => void;
+  /** Branch picker (original BranchToolbarBranchSelector): local branches of
+   * this checkout, loaded when the strip's branch menu opens. */
+  branches?: BranchInfo[];
+  branchesLoading?: boolean;
+  branchesError?: string | null;
+  onLoadBranches?: () => void;
+  onSelectBranch?: (name: string, create?: boolean) => void;
+  /** Previous-worktree seed for drafts (original BranchToolbarEnvModeSelector). */
+  previousWorktreeLabel?: string | null;
+  onUsePreviousWorktree?: () => void;
   providerInstances?: ProviderInstance[];
   /** SSH environment of the thread's project; undefined = local. */
   env?: EnvironmentRecord;
@@ -481,6 +492,31 @@ export function ThreadView(props: {
   // guards the Send button for 500ms after the turn actually ends.
   type StopPhase = "pending" | "timedOut" | "landed" | null;
   const stopPhase = signal<StopPhase>(null);
+  const branchQuery = signal("");
+  // Composer context strip (original BranchToolbar): workspace selector at
+  // the start; branch selector and permissions at the end.
+  const stripIsScratch = () => props.project.id === SCRATCH_PROJECT_ID;
+  const workspaceIcon = () =>
+    (props.thread.envMode ?? "local") === "worktree"
+      ? "folder-git-2"
+      : props.workspacePath
+        ? "folder-git"
+        : "folder";
+  const workspaceLabel = () =>
+    (props.thread.envMode ?? "local") === "worktree"
+      ? t("New worktree")
+      : props.workspacePath
+        ? t("Current worktree")
+        : t("Current checkout");
+  const workspaceLocked = () =>
+    props.thread.messages.length > 0 && Boolean(props.workspacePath);
+  const lockedWorkspaceLabel = () =>
+    (props.workspacePath ?? "").split("/").filter(Boolean).pop() ?? t("Local checkout");
+  const stripBranchLabel = () => {
+    const th = props.thread;
+    if (th.draft && (th.envMode ?? "local") === "worktree") return th.branch;
+    return props.branches?.find((b) => b.current)?.name || th.branch;
+  };
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
   const armStopTimer = (phase: StopPhase) => {
     if (stopTimer) {
@@ -2066,19 +2102,72 @@ export function ThreadView(props: {
             </View>
           </View>
           {props.thread.messages.length === 0 || props.composerContext ? (
-          <View class="flex-row items-center gap-4 px-1 pt-1">
-            <View class="flex-row items-center gap-1.5">
-              <Icon name="folder" size={12} />
-              <Text class="text-xs text-muted-foreground">
-                {(props.workspacePath ?? "").split("/").filter(Boolean).pop() || t("Current checkout")}
-              </Text>
-            </View>
-            {props.thread.branch ? (
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="git-branch" size={12} />
-                <Text class="text-xs text-muted-foreground">{props.thread.branch}</Text>
+          <View class="flex-row items-center gap-1 px-1 pt-1">
+            {stripIsScratch() ? null : workspaceLocked() ? (
+              <View
+                class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5"
+                tooltip={props.workspacePath ?? undefined}
+              >
+                <Icon name={workspaceIcon()} size={12} />
+                <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                  {lockedWorkspaceLabel()}
+                </Text>
               </View>
-            ) : null}
+            ) : props.onEnvModeChange ? (
+              <Menu
+                trigger={
+                  <View
+                    class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+                    accessibilityLabel={t("Workspace")}
+                    tooltip={workspaceLabel()}
+                  >
+                    <Icon name={workspaceIcon()} size={12} />
+                    <Text class="text-xs text-muted-foreground">{workspaceLabel()}</Text>
+                  </View>
+                }
+                popupClass="min-w-48 rounded-lg bg-popover border border-border p-1 shadow-lg"
+              >
+                <Text class="px-2 pt-1.5 pb-1 text-xs font-medium text-muted-foreground">
+                  {t("Workspace")}
+                </Text>
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                  onSelect={() => props.onEnvModeChange!("local")}
+                >
+                  <Icon name={props.workspacePath ? "folder-git" : "folder"} size={12} />
+                  <Text class="flex-1">
+                    {props.workspacePath ? t("Current worktree") : t("Current checkout")}
+                  </Text>
+                  {(props.thread.envMode ?? "local") === "local" ? (
+                    <Icon name="check" size={12} />
+                  ) : null}
+                </MenuItem>
+                <MenuItem
+                  class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                  onSelect={() => props.onEnvModeChange!("worktree")}
+                >
+                  <Icon name="folder-git-2" size={12} />
+                  <Text class="flex-1">{t("New worktree")}</Text>
+                  {(props.thread.envMode ?? "local") === "worktree" ? (
+                    <Icon name="check" size={12} />
+                  ) : null}
+                </MenuItem>
+                {props.previousWorktreeLabel && props.onUsePreviousWorktree ? (
+                  <MenuItem
+                    class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground hover:bg-accent focus:bg-accent"
+                    onSelect={() => props.onUsePreviousWorktree!()}
+                  >
+                    <Icon name="folder-git" size={12} />
+                    <Text class="flex-1">{props.previousWorktreeLabel}</Text>
+                  </MenuItem>
+                ) : null}
+              </Menu>
+            ) : (
+              <View class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5">
+                <Icon name={workspaceIcon()} size={12} />
+                <Text class="text-xs text-muted-foreground">{workspaceLabel()}</Text>
+              </View>
+            )}
             <View class="flex-1" />
             {props.composerContext ? (
               <Button
@@ -2095,21 +2184,136 @@ export function ThreadView(props: {
                 </Text>
               </Button>
             ) : null}
-            <Button
-              class="flex-row items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-accent"
-              accessibilityLabel={t(PERMISSION_MODE_LABELS[props.permissionMode])}
-              onPress={() => {
-                const modes = ["supervised", "auto-edits", "full"] as const;
-                const idx = modes.indexOf(props.permissionMode);
-                props.onPermissionMode(modes[(idx + 1) % modes.length]);
-              }}
+            {stripIsScratch() ? null : props.onSelectBranch ? (
+              <Menu
+                trigger={
+                  <View
+                    class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+                    accessibilityLabel={t("Branch: %{branch}", {
+                      branch: stripBranchLabel() || t("(detached HEAD)"),
+                    })}
+                  >
+                    <Icon name="git-branch" size={12} />
+                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>
+                      {stripBranchLabel() || t("(detached HEAD)")}
+                    </Text>
+                  </View>
+                }
+                placement="top"
+                align="end"
+                onOpenChange={(event: { open: boolean }) => {
+                  if (event.open) {
+                    branchQuery.set("");
+                    props.onLoadBranches?.();
+                  }
+                }}
+                popupClass="w-80 rounded-lg bg-popover border border-border p-1 shadow-lg"
+              >
+                <View class="px-1.5 py-1">
+                  <Input
+                    value={branchQuery()}
+                    onChange={(e) => branchQuery.set(e.value)}
+                    placeholder={t("Search branches")}
+                    accessibilityLabel={t("Search branches")}
+                    class="h-7 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  />
+                </View>
+                {props.branchesLoading ? (
+                  <MenuItem disabled class="px-2.5 py-1.5">
+                    <Text class="text-sm text-muted-foreground">{t("Loading branches…")}</Text>
+                  </MenuItem>
+                ) : props.branchesError ? (
+                  <MenuItem disabled class="px-2.5 py-1.5">
+                    <Text class="text-sm text-muted-foreground">{props.branchesError}</Text>
+                  </MenuItem>
+                ) : (
+                  <>
+                    {filterBranches(props.branches ?? [], branchQuery()).map((branch) => (
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        accessibilityLabel={branch.name}
+                        onSelect={() => props.onSelectBranch!(branch.name)}
+                      >
+                        <Icon name="git-branch" size={13} />
+                        <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                          {branch.name}
+                        </Text>
+                        {branch.current || branch.name === props.thread.branch ? (
+                          <Icon name="check" size={13} />
+                        ) : null}
+                      </MenuItem>
+                    ))}
+                    {branchNameProblem(branchQuery()) === null &&
+                    !(props.branches ?? []).some(
+                      (b) => b.name === branchQuery().trim(),
+                    ) ? (
+                      <MenuItem
+                        class="flex-row items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground hover:bg-accent focus:bg-accent"
+                        accessibilityLabel={t("Create branch") + ": " + branchQuery().trim()}
+                        onSelect={() => props.onSelectBranch!(branchQuery().trim(), true)}
+                      >
+                        <Icon name="git-branch-plus" size={13} />
+                        <Text class="flex-1" style={{ numberOfLines: 1 }}>
+                          {t("Create branch")}: {branchQuery().trim()}
+                        </Text>
+                      </MenuItem>
+                    ) : null}
+                  </>
+                )}
+              </Menu>
+            ) : props.thread.branch ? (
+              <View class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5">
+                <Icon name="git-branch" size={12} />
+                <Text class="text-xs text-muted-foreground">{props.thread.branch}</Text>
+              </View>
+            ) : null}
+            <Menu
+              trigger={
+                <View
+                  class="flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-accent"
+                  accessibilityLabel={t("Permissions: %{label}", {
+                    label: t(PERMISSION_MODE_LABELS[props.permissionMode]),
+                  })}
+                  tooltip={t("Permissions")}
+                >
+                  <Icon name={PERMISSION_MODE_META[props.permissionMode].icon} size={12} />
+                  <Text class="text-xs text-muted-foreground">
+                    {t(PERMISSION_MODE_LABELS[props.permissionMode])}
+                  </Text>
+                </View>
+              }
+              placement="top"
+              align="end"
+              popupClass="w-72 rounded-lg bg-popover border border-border p-1 shadow-lg"
             >
-              <Icon name="shield" size={12} />
-              <Text class="text-xs text-muted-foreground">
-                {t(PERMISSION_MODE_LABELS[props.permissionMode])}
-              </Text>
-              <Icon name="chevron-down" size={11} />
-            </Button>
+              <View class="gap-1.5 px-2 py-1.5">
+                <Text class="text-xs font-medium text-muted-foreground">{t("Permissions")}</Text>
+                <View class="flex-row rounded-lg bg-accent p-0.5">
+                  {(["supervised", "auto-edits", "auto", "full"] as PermissionMode[]).map(
+                    (mode) => (
+                      <MenuItem
+                        class={
+                          "h-6 flex-1 items-center justify-center rounded-md " +
+                          (mode === props.permissionMode
+                            ? "bg-background text-foreground"
+                            : "text-muted-foreground")
+                        }
+                        accessibilityLabel={t(PERMISSION_MODE_LABELS[mode])}
+                        onSelect={() => props.onPermissionMode(mode)}
+                      >
+                        <Icon name={PERMISSION_MODE_META[mode].icon} size={14} />
+                      </MenuItem>
+                    ),
+                  )}
+                </View>
+                <Text class="text-sm font-medium text-foreground">
+                  {t(PERMISSION_MODE_LABELS[props.permissionMode])}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t(PERMISSION_MODE_META[props.permissionMode].description)}
+                </Text>
+              </View>
+            </Menu>
           </View>
           ) : null}
         </View>
@@ -2148,35 +2352,6 @@ export function ThreadView(props: {
         </View>
         <Text class="text-sm font-medium text-muted-foreground">{props.project.name}</Text>
         <Text class="text-sm text-muted-foreground">/</Text>
-        {props.thread.messages.length === 0 && props.onEnvModeChange ? (
-          <View class="flex-row items-center rounded-full border border-border p-0.5 gap-0.5 shrink-0">
-            {(["local", "worktree"] as const).map((mode) => (
-              <Button
-                class={`h-6 px-2 items-center justify-center rounded-full ${
-                  (props.thread.envMode ?? "local") === mode
-                    ? "bg-accent"
-                    : ""
-                }`}
-                accessibilityLabel={mode === "local" ? t("Local") : t("Worktree")}
-                onPress={() => props.onEnvModeChange!(mode)}
-              >
-                <Text
-                  class={`text-xs ${
-                    (props.thread.envMode ?? "local") === mode
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  {mode === "local" ? t("Local") : t("Worktree")}
-                </Text>
-              </Button>
-            ))}
-          </View>
-        ) : props.thread.envMode === "worktree" ? (
-          <View class="rounded-full border border-border px-2 py-0.5 shrink-0">
-            <Text class="text-xs text-muted-foreground">{t("Worktree")}</Text>
-          </View>
-        ) : null}
         <Text class="flex-1 text-sm font-medium text-foreground">
           {props.thread.title}
         </Text>

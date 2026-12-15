@@ -3334,13 +3334,18 @@ test("worktree naming and target path helpers", async () => {
   expect(() => worktreeTargetPath("/home/u/proj", "b", "/elsewhere")).toThrow();
 });
 
-test("new thread env chip switches to worktree and send degrades gracefully", async () => {
+test("new thread workspace selector switches to worktree and send degrades gracefully", async () => {
   const app = await open("./App.tsx", { width: 1600, height: 900 });
   await app.press("New thread");
   await app.waitUntil(() => app.texts().includes("Projects"));
   await app.keyboard.press("Enter");
-  await app.waitUntil(() => app.texts().includes("Worktree"));
-  await app.press("Worktree");
+  // The strip's workspace selector (original BranchToolbarEnvModeSelector)
+  // switches the draft to a new worktree.
+  await app.waitUntil(() => app.texts().includes("Current checkout"));
+  await app.press("label:Workspace");
+  await app.waitUntil(() => app.texts().some((x) => x === "New worktree"));
+  await app.press("New worktree");
+  await app.waitUntil(() => app.texts().some((x) => x === "New worktree"));
   await app.type("Ask anything. @ files, $ skills, / commands", "hello from worktree");
   await app.press("Send message");
   // Headless has no process spawn: worktree creation fails with a visible
@@ -3355,6 +3360,34 @@ test("new thread env chip switches to worktree and send degrades gracefully", as
   await app.waitUntil(() =>
     (app.storage()[STORAGE_KEY] ?? "").includes('"envMode":"worktree"'),
   );
+});
+
+test("composer strip: workspace, branch and permission selectors", async () => {
+  const app = await open("./App.tsx", { width: 1600, height: 900 });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  await app.press("New thread");
+  await app.waitUntil(() => app.texts().includes("Projects"));
+  await app.keyboard.press("Enter");
+  await app.waitUntil(() => app.texts().includes("Current checkout"));
+  // Workspace menu lists both modes; the trigger names the local checkout.
+  await app.press("label:Workspace");
+  await app.waitUntil(() => app.texts().some((x) => x === "New worktree"));
+  await app.keyboard.press("Escape");
+  // Permission menu names the current mode and describes it; picking
+  // Supervised closes the menu and relabels the trigger.
+  await app.waitUntil(() => app.texts().includes("Full access"));
+  await app.press("label:Permissions: Full access");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x === "Allow commands and edits without prompts."),
+  );
+  await app.press("label:Supervised");
+  await app.waitUntil(() => app.texts().some((x) => x === "Supervised"));
+  // Branch menu opens its search field (loading or its error/headless list).
+  // Close the details card first so its branch row is not a second match.
+  await app.press("Toggle thread details");
+  await app.press("label:Branch: main");
+  await app.waitUntil(() => app.count("label:Search branches") >= 1);
+  await app.keyboard.press("Escape");
 });
 
 test("new thread stays a draft until the first message is sent", async () => {

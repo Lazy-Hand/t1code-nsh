@@ -1585,16 +1585,16 @@ _version: 2
   zh: "读取项目和会话。不能启动、发送消息或更改任何内容。"
 "Ask before commands and file changes.":
   en: "Ask before commands and file changes."
-  zh: "在命令和文件变更前询问。"
+  zh: "执行命令和修改文件前询问。"
 "Auto-approve edits, ask before other actions.":
   en: "Auto-approve edits, ask before other actions."
-  zh: "自动批准编辑，其他操作仍需询问。"
+  zh: "自动批准编辑，其他操作前询问。"
 "Supported providers approve routine actions; others still ask.":
   en: "Supported providers approve routine actions; others still ask."
-  zh: "受支持的提供商会批准常规操作；其他仍会询问。"
+  zh: "支持此模式的提供方会自动批准常规操作，其他提供方仍会询问。"
 "Allow commands and edits without prompts.":
   en: "Allow commands and edits without prompts."
-  zh: "无需提示即可运行命令和编辑。"
+  zh: "允许执行命令和编辑，无需确认。"
 "Also link %{target} back to %{source}":
   en: "Also link %{target} back to %{source}"
   zh: "同时将 %{target} 关联回 %{source}"
@@ -2321,6 +2321,12 @@ _version: 2
 "Permissions":
   en: "Permissions"
   zh: "权限"
+"Permissions: %{label}":
+  en: "Permissions: %{label}"
+  zh: "权限：%{label}"
+"Local checkout":
+  en: "Local checkout"
+  zh: "本地工作副本"
 "When":
   en: "When"
   zh: "何时"
@@ -2764,7 +2770,13 @@ _version: 2
   zh: "或不关联项目直接开始"
 "Current checkout":
   en: "Current checkout"
-  zh: "当前检出"
+  zh: "当前工作副本"
+"Previous worktree":
+  en: "Previous worktree"
+  zh: "上一个工作树"
+"Previous worktree (%{branch})":
+  en: "Previous worktree (%{branch})"
+  zh: "上一个工作树（%{branch}）"
 "Color scheme":
   en: "Color scheme"
   zh: "配色方案"

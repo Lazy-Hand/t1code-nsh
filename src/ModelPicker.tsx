@@ -29,7 +29,7 @@ function favoriteKey(sel: ModelSelection): string {
   return `${sel.providerID}/${sel.modelID}`;
 }
 
-const MODE_ORDER: PermissionMode[] = ["supervised", "auto-edits", "full"];
+const MODE_ORDER: PermissionMode[] = ["supervised", "auto-edits", "auto", "full"];
 
 export function ModelPicker(props: {
   selected: ModelSelection | null;
