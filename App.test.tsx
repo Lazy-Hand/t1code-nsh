@@ -9498,3 +9498,29 @@ test("new thread composer shows the configured default model, not the demo label
   await app.waitUntil(() => app.texts().includes("Claude Sonnet 4.5"));
   expect(app.texts().includes("opencode (demo)")).toBe(false);
 });
+
+test("project default model shows on a home draft's composer", async () => {
+  const app = await open("./App.tsx", {
+    width: 1600,
+    height: 900,
+    storage: {
+      [PROJECT_SETTINGS_KEY]: JSON.stringify({
+        "p-t1code": {
+          model: {
+            providerID: "opencode-go",
+            modelID: "deepseek-v4-pro",
+            label: "DeepSeek V4 Pro",
+          },
+        },
+      }),
+    },
+  });
+  await app.waitUntil(() => app.texts().includes("Rewrite t1-code desktop in nsh"));
+  // Sidebar title goes home: a fresh draft in the most recent project
+  // (seed list ends in t1-code) must show that project's default model.
+  await app.press("label:T3 Code home");
+  await app.waitUntil(() =>
+    app.texts().some((x) => x.includes("What should we build in t1-code?")),
+  );
+  await app.waitUntil(() => app.texts().includes("DeepSeek V4 Pro"));
+});

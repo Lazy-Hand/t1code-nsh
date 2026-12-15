@@ -779,7 +779,7 @@ function App() {
         title: "Untitled thread",
         status: "idle",
         updatedAt: "now",
-        model: "opencode (demo)",
+        model: draftModelLabelFor(src.projectId),
         messages: [],
         draft: true,
       },
@@ -951,6 +951,17 @@ function App() {
       effectiveThreadDefaults(envId, threadDefaults(), envSettings()).model
     );
   };
+  /** Effective default model label for a fresh draft in a project
+   * (project default, then thread defaults); stamped onto draft
+   * threads so fallback displays never show the demo placeholder. */
+  const draftModelLabelFor = (pid: string): string =>
+    projectSettings()[pid]?.model?.label ??
+    effectiveThreadDefaults(
+      workspaceEnvForProject(pid)?.id,
+      threadDefaults(),
+      envSettings(),
+    ).model?.label ??
+    "opencode (demo)";
   /** Pull the patch past the preview cap (the diff panel's notice button). */
   const loadFullDiff = () => {
     if (!lastRootDir) return;
@@ -1395,7 +1406,7 @@ function App() {
         status: "idle",
         updatedAt: "now",
         branch: "main",
-        model: "opencode (demo)",
+        model: draftModelLabelFor(projectId),
         messages: [],
         draft: true,
       },
@@ -1554,7 +1565,7 @@ function App() {
         status: "idle",
         updatedAt: "now",
         branch: "main",
-        model: "opencode (demo)",
+        model: draftModelLabelFor(task.projectId),
         messages: [],
       };
       threads.set([...threads(), created]);
@@ -4661,6 +4672,10 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
       projects[1].id;
     const envMode =
       projectSettings()[pid]?.envMode ?? threadDefaults().envMode;
+    // Stamp the effective default model's label on the draft so every
+    // display path (composer fallback, hover card) agrees with the
+    // project/thread defaults instead of the demo placeholder.
+    const draftModelLabel = draftModelLabelFor(pid);
     if (!opts?.fresh) {
       const existing = reusableEmptyDraft(pid);
       if (existing) {
@@ -4669,7 +4684,9 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         if (existing.id !== selectedId()) {
           threads.set(
             threads().map((t) =>
-              t.id === existing.id ? { ...t, envMode, branch: "main" } : t,
+              t.id === existing.id
+                ? { ...t, envMode, branch: "main", model: draftModelLabel }
+                : t,
             ),
           );
         }
@@ -4687,7 +4704,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
         status: "idle",
         updatedAt: "now",
         branch: "main",
-        model: "opencode (demo)",
+        model: draftModelLabel,
         messages: [],
         draft: true,
       },
