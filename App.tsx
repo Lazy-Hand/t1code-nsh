@@ -841,15 +841,21 @@ function App() {
     // until the generated one lands (original regeneration keeps the
     // title on failure); without one, fall back to the local derivation.
     if (textGenTitleFor(threadId)) {
-      void generateThreadTitle(threadId).then((generated) => {
-        if (!generated) {
-          agentNote.set(t("Could not generate a title."));
-          return;
+      setTitleRegenerating(threadId, true);
+      void (async () => {
+        try {
+          const generated = await generateThreadTitle(threadId);
+          if (!generated) {
+            agentNote.set(t("Could not generate a title."));
+            return;
+          }
+          threads.set(
+            threads().map((x) => (x.id === threadId ? { ...x, title: generated } : x)),
+          );
+        } finally {
+          setTitleRegenerating(threadId, false);
         }
-        threads.set(
-          threads().map((x) => (x.id === threadId ? { ...x, title: generated } : x)),
-        );
-      });
+      })();
       return;
     }
     const title = deriveThreadTitle(firstUser.text, firstUser.attachments ?? []);
@@ -2022,6 +2028,19 @@ function App() {
     ...(projectSettings()[selected().projectId]?.actions ?? []),
   ];  const toast = signal<{ threadId: string; title: string; body: string } | null>(null);
   let toastTimer: number | undefined;
+  /** Threads with a title generation in flight (original
+   * titleRegeneration); sidebar row titles dim while generating. */
+  const titleRegeneratingIds = signal<string[]>([]);
+  const setTitleRegenerating = (threadId: string, on: boolean) => {
+    const cur = titleRegeneratingIds();
+    titleRegeneratingIds.set(
+      on
+        ? cur.includes(threadId)
+          ? cur
+          : [...cur, threadId]
+        : cur.filter((x) => x !== threadId),
+    );
+  };
   let beepSound: Sound | null = null;
   let beepLoading: Promise<Sound> | null = null;
   const playBeep = () => {
@@ -3020,28 +3039,33 @@ function App() {
       if (!seedTitle || !textGenTitleFor(threadId)) return;
       // Original initial generation: 2 retries, exponential from 2s,
       // never for provider refusals; the seed stands on final failure.
+      setTitleRegenerating(threadId, true);
       void (async () => {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          if (attempt > 0) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, titleGenerationRetryDelayMs(attempt - 1)),
-            );
-          }
-          const result = await generateThreadTitleAttempt(threadId);
-          if (!result.ok) {
-            if (attempt < 2 && isRetryableTitleGenerationFailure(result.error)) {
-              continue;
+        try {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, titleGenerationRetryDelayMs(attempt - 1)),
+              );
             }
+            const result = await generateThreadTitleAttempt(threadId);
+            if (!result.ok) {
+              if (attempt < 2 && isRetryableTitleGenerationFailure(result.error)) {
+                continue;
+              }
+              return;
+            }
+            if (!result.title) return;
+            const generated = result.title;
+            threads.set(
+              threads().map((x) =>
+                x.id === threadId && x.title === seedTitle ? { ...x, title: generated } : x,
+              ),
+            );
             return;
           }
-          if (!result.title) return;
-          const generated = result.title;
-          threads.set(
-            threads().map((x) =>
-              x.id === threadId && x.title === seedTitle ? { ...x, title: generated } : x,
-            ),
-          );
-          return;
+        } finally {
+          setTitleRegenerating(threadId, false);
         }
       })();
     };
@@ -4600,6 +4624,7 @@ attachmentsByThread.set({ ...attachmentsByThread(), [threadId]: [] });
               onMoveThreadToProject={moveThreadToProject}
               onNewThreadOnBranch={newThreadOnBranch}
               onRegenerateTitle={regenerateThreadTitle}
+              titleRegeneratingIds={titleRegeneratingIds()}
               onDiscardDraft={discardThreadDraft}
               onOpenProjectSettings={() => openSettingsAt("projects")}
               onToggleProjectPin={(p) =>

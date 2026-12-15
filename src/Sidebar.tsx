@@ -185,6 +185,9 @@ export function SidebarRowLines(props: {
    * SidebarDraftRow: the composer's first line, or an attachment count). */
   draftPreview?: string;
   jumpIndex?: number;
+  /** Title generation in flight (original titleRegeneration): the
+   * title renders at 55% opacity until the generated title lands. */
+  titleRegenerating?: boolean;
   renderEditor?: () => JSX.Element;
 }) {
   const thread = props.thread;
@@ -235,7 +238,9 @@ export function SidebarRowLines(props: {
           <Text
             class={`text-sm leading-5 ${
               emphasized ? "font-medium text-foreground" : "font-normal text-foreground/75"
-            } ${token.form === "truncate" ? "flex-1 min-w-0" : "flex-1"}`}
+            } ${token.form === "truncate" ? "flex-1 min-w-0" : "flex-1"}${
+              props.titleRegenerating ? " opacity-55" : ""
+            }`}
             style={token.form === "truncate" ? { numberOfLines: 1 } : undefined}
           >
             {props.draftPreview ?? thread.title}
@@ -432,6 +437,8 @@ export function Sidebar(props: {
   onMoveThreadToProject: (id: string, projectId: string) => void;
   onNewThreadOnBranch: (id: string) => void;
   onRegenerateTitle: (id: string) => void;
+  /** Threads whose title is generating (original titleRegeneration). */
+  titleRegeneratingIds?: string[];
   onDiscardDraft: (id: string) => void;
   onOpenProjectSettings: () => void;
   onToggleProjectPin: (project: Project) => void;
@@ -879,6 +886,7 @@ export function Sidebar(props: {
           hasDraft={hasDraft}
           draftPreview={thread.draft ? props.draftPreviews?.[thread.id] : undefined}
           jumpIndex={jumpIndex}
+          titleRegenerating={props.titleRegeneratingIds?.includes(thread.id)}
           renderEditor={
             editing
               ? () => (
